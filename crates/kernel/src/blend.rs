@@ -1160,7 +1160,114 @@ pub fn chamfer(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body> {
     if edges.is_empty() || edges.len() > 1000 {
         return Err(KernelError::Invalid("select 1…1000 edges".into()));
     }
-    crate::blend_smlib::chamfer(body, edges, distance)
+    match crate::blend_smlib::chamfer(body, edges, distance) {
+        // SMLib refuses chamfers whose bevels would cross each other (a rib's two top edges, a
+        // hole near the outline). Where each fits alone they meet instead ([`crossing_chamfers`]).
+        Err(e @ (KernelError::TooLarge(_) | KernelError::Failed(_))) if (2..=CROSSING_MAX).contains(&edges.len()) => {
+            crossing_chamfers(body, edges, distance).ok().flatten().ok_or(e)
+        }
+        plain => plain,
+    }
+}
+
+/// The most edges [`crossing_chamfers`] tries: each is first chamfered on its own.
+const CROSSING_MAX: usize = 64;
+
+/// Chamfers that would cross each other, meeting in the valley between them (or in a ridge where
+/// they use up the face between them) instead of being refused. Each edge must chamfer on its
+/// own. The straight edges between two planes whose cutter (a prism taking everything outside
+/// the chamfer's plane near the edge) removes exactly what that edge's own chamfer does are cut
+/// with it; the others are chamfered first, together, by SMLib, and the cutters then trim where
+/// they cross them. `None` where that does not apply: SMLib's refusal stands.
+fn crossing_chamfers(body: &Body, picks: &[Vec3], distance: f64) -> Result<Option<Body>> {
+    let faces = Faces::of(body)?;
+    let (edges, _) = crate::blend_smlib::picked_edges(body, picks)?;
+    if edges.len() != picks.len() {
+        return Ok(None);
+    }
+    let before = crate::measure(body)?.volume;
+    let mut cutters = Vec::new();
+    let mut local = Vec::new();
+    for (&pick, &e) in picks.iter().zip(&edges) {
+        // Each edge alone must fit: crossing is the only refusal handled here.
+        let Ok(alone) = crate::blend_smlib::chamfer(body, &[pick], distance) else { return Ok(None) };
+        let removed = before - crate::measure(&alone)?.volume;
+        let cut = chamfer_cutter(&faces, e, distance)
+            .and_then(|c| crate::boolean(body, &c, crate::BoolOp::Cut).ok().flatten().map(|b| (c, b)))
+            .filter(|(_, b)| {
+                let r = before - crate::measure(b).map(|m| m.volume).unwrap_or(f64::NAN);
+                (r - removed).abs() <= 1e-6 * removed.abs().max(distance.powi(3))
+            });
+        match cut {
+            Some((c, _)) => cutters.push(c),
+            None => local.push(pick),
+        }
+    }
+    if cutters.is_empty() {
+        return Ok(None);
+    }
+    let mut out = if local.is_empty() {
+        body.clone()
+    } else {
+        match crate::blend_smlib::chamfer(body, &local, distance) {
+            Ok(b) => b,
+            Err(_) => return Ok(None),
+        }
+    };
+    for c in &cutters {
+        match crate::boolean(&out, c, crate::BoolOp::Cut)? {
+            Some(b) => out = b,
+            None => return Ok(None),
+        }
+    }
+    Ok(out.validity().is_empty().then_some(out))
+}
+
+/// The prism that chamfers straight edge `e` between two planar faces by `distance` as a cut:
+/// the rectangle outside the chamfer's plane, reaching past both contact lines and past the
+/// chamfered corner, swept along the edge and on past both of its ends. `None` for a curved or
+/// concave edge, or one not between two planes.
+fn chamfer_cutter(faces: &Faces, e: usize, distance: f64) -> Option<Body> {
+    use solidcore_record::{Loop2, Plane, Region2, Vec2};
+    if !faces.straight(e) {
+        return None;
+    }
+    let (a, b) = faces.ends(e)?;
+    let t = (b - a).normalized()?;
+    let len = a.dist(b);
+    let fs: Vec<u32> = faces.faces_of(e).into_iter().collect();
+    let [f1, f2] = fs.as_slice() else { return None };
+    let into = |f: u32| {
+        let u = faces.uses(f as usize).find(|u| u.edge as usize == e)?;
+        faces.direction_into_face(f as usize, u)
+    };
+    let (d1, d2) = (into(*f1)?, into(*f2)?);
+    let (n1, n2) = (faces.plane_normal(*f1 as usize)?, faces.plane_normal(*f2 as usize)?);
+    // Convex: across the edge each face runs inside the other's plane.
+    if d1.dot(n2) > -1e-9 || d2.dot(n1) > -1e-9 {
+        return None;
+    }
+    let (p1, p2) = (d1 * distance, d2 * distance);
+    let u = (p1 - p2).normalized()?;
+    // Square to the chamfer's line and the edge, towards the chamfered corner (at 0).
+    let mut w = t.cross(u).normalized()?;
+    if w.dot(p1 * -1.0) < 0.0 {
+        w = w * -1.0;
+    }
+    let (s, h) = (distance, 2.0 * distance);
+    let quad = [p1 + u * s, p2 - u * s, p2 - u * s + w * h, p1 + u * s + w * h];
+    // Sketch x = w, y = t × w, so the plane's normal x × y is the edge's direction.
+    let y = t.cross(w).normalized()?;
+    let plane = Plane { origin: a, x: w, y };
+    let mut pts: Vec<Vec2> = quad.iter().map(|q| Vec2::new(q.dot(w), q.dot(y))).collect();
+    // Counter-clockwise for the outer loop.
+    let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(p, q)| p.x * q.y - q.x * p.y).sum();
+    if area < 0.0 {
+        pts.reverse();
+    }
+    let region = Region2 { outer: Loop2::polygon(&pts), holes: vec![] };
+    let reach = 2.0 * distance;
+    crate::build::extrude(&plane, &[region], -reach, len + reach).ok()?.pop()
 }
 
 pub use solidcraft_kernel_api::ChamferSide;

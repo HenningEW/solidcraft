@@ -65,17 +65,18 @@ fn a_round_past_a_full_round_is_refused_naming_the_largest_that_fits_and_its_edg
 }
 
 /// A rib 4 mm wide: blends of its two top edges meet in its top's middle at 2 mm and past that
-/// would cross each other. Refused as too large, naming the largest size that fits.
+/// would cross each other. Rounds are refused as too large, naming the largest size that fits;
+/// chamfers meet in a ridge 1 below the top (4 mm² of section taken on each side).
 #[test]
-fn blends_crossing_each_other_are_refused_naming_the_largest_that_fits() {
+fn rounds_crossing_each_other_are_refused_and_chamfers_meet() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 40, "width": 4, "height": 20}));
     let edges = json!([[20, 0, 20], [20, 4, 20]]);
-    let e = s.execute("solid.chamfer", &json!({"edges": edges, "distance": 3})).unwrap_err().to_string();
-    assert!(e.contains("the largest distance that fits is 2 mm"), "{e}");
     let e = s.execute("solid.fillet", &json!({"edges": edges, "radius": 3})).unwrap_err().to_string();
     assert!(e.contains("the largest radius that fits is 2 mm"), "{e}");
     assert!((volume(&mut s) - 3200.0).abs() < 1e-6, "the part stays as it was");
+    run(&mut s, "solid.chamfer", json!({"edges": edges, "distance": 3}));
+    assert!((volume(&mut s) - (3200.0 - 320.0)).abs() < 1e-6, "{}", volume(&mut s));
 }
 
 /// #10849: an oversized `solid.fillet` reports SMLib's largest fitting radius directly in its
