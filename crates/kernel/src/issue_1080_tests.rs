@@ -138,3 +138,26 @@ fn a_round_through_the_wall_into_a_cavity_is_refused_and_a_smaller_one_builds() 
     let v = crate::measure(&f).unwrap().volume;
     assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
 }
+
+/// A 32 × 24.1 × 10 plate with a round cutout (radius 11.42 about (13.5, 19.5)) opening at its
+/// back: the wall left of it is 2.08 thin at its thinnest. Chamfers of 1.5 on the top's left edge
+/// and the cutout's rim cross on that wall's top; they meet instead of being refused, the whole
+/// top loop too.
+#[test]
+fn chamfers_crossing_on_a_thin_wall_beside_a_cutout_meet() {
+    let (w, d, r) = (32.0, 24.102484472058375, 11.423659658795863);
+    let b = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(w, d, 10.0)).unwrap();
+    let hole = crate::build::cylinder(Vec3::new(13.5, 19.5, -1.0), Vec3::Z, r, 12.0).unwrap();
+    let p = boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    let before = crate::measure(&p).unwrap().volume;
+    let left = Vec3::new(0.0, 12.05, 10.0);
+    let rim = Vec3::new(13.5, 19.5 - r, 10.0);
+    let back = Vec3::new(1.522, d, 10.0);
+    let top = [left, Vec3::new(16.0, 0.0, 10.0), Vec3::new(w, 12.05, 10.0), Vec3::new(27.98, d, 10.0), rim, back];
+    for picks in [&[left, rim][..], &[left, rim, back][..], &top[..]] {
+        let got = crate::chamfer(&p, picks, 1.5).unwrap_or_else(|e| panic!("{} picks: {e}", picks.len()));
+        assert!(got.validity().is_empty(), "{:?}", got.validity());
+        let v = crate::measure(&got).unwrap().volume;
+        assert!(v < before && v > before - 400.0, "{} picks: {v} of {before}", picks.len());
+    }
+}
