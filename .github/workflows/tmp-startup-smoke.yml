@@ -1,0 +1,32 @@
+# Temporary: one run of the startup smoke on Linux and macOS for both window runners.
+name: tmp startup smoke
+on:
+  push:
+    branches: [tmp-startup-smoke]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Software Vulkan and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 xvfb xauth
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the app
+        run: cargo build -p solidcraft --profile ci --locked
+      - name: Start both window runners
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 tools/startup-smoke.py target/ci/solidcraft --runs 3
+  macos:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the app
+        run: cargo build -p solidcraft --profile ci --locked
+      - name: Start both window runners
+        run: python3 tools/startup-smoke.py target/ci/solidcraft --runs 3
