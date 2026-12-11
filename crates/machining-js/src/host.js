@@ -1,0 +1,342 @@
+// The host side of a post script: the functions a post may call (write, block, comment, fmt,
+// modal, property, error) and the driver that turns a program into calls of the post's event
+// functions. Runs inside the sandbox before the post script; written for this crate.
+//
+// Nothing here touches the machine the code runs on: no files, no network, no clock.
+(function (global) {
+  "use strict";
+
+  var H = {
+    cfg: { maxLines: 0, maxBytes: 0, props: {} },
+    lines: [],
+    bytes: 0,
+    lineNo: null,
+    lineStep: 1,
+    comment: null,
+    decimals: 3,
+    modals: [],
+    ev: {},
+    program: null,
+    tool: null,
+    rpm: null,
+    coolant: false,
+    lastOp: null,
+    post: null,
+  };
+
+  var EVENTS = [
+    "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
+    "onRapid", "onLinear", "onArc", "onDwell", "onOperationEnd", "onProgramEnd",
+  ];
+
+  // ---- determinism: a post must give the same text every time -------------------------------
+  var seed = 123456789;
+  Math.random = function () {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
+  };
+  (function () {
+    var RealDate = Date;
+    var Fixed = function Date() {
+      if (!new.target) { throw new TypeError("Date is not available in a post"); }
+      var a = Array.prototype.slice.call(arguments);
+      return Reflect.construct(RealDate, a.length ? a : [0], new.target === Fixed ? RealDate : new.target);
+    };
+    Fixed.prototype = RealDate.prototype;
+    Fixed.now = function () { return 0; };
+    Fixed.UTC = RealDate.UTC;
+    Fixed.parse = RealDate.parse;
+    global.Date = Fixed;
+  })();
+
+  // ---- memory: stop the obvious ways to ask for gigabytes of string -------------------------
+  var MAX_STRING = 1 << 20;
+  (function () {
+    var repeat = String.prototype.repeat, padStart = String.prototype.padStart, padEnd = String.prototype.padEnd;
+    String.prototype.repeat = function (n) {
+      if (String(this).length * Math.max(0, +n || 0) > MAX_STRING) { throw new RangeError("string too long for a post"); }
+      return repeat.call(this, n);
+    };
+    String.prototype.padStart = function (n, f) {
+      if (+n > MAX_STRING) { throw new RangeError("string too long for a post"); }
+      return padStart.call(this, n, f);
+    };
+    String.prototype.padEnd = function (n, f) {
+      if (+n > MAX_STRING) { throw new RangeError("string too long for a post"); }
+      return padEnd.call(this, n, f);
+    };
+  })();
+
+  // ---- metering: callbacks run by Boa's native array methods escape the instruction budget, so
+  // the common ones are replaced by plain JavaScript, which the VM meters. The callback gets
+  // (element, index, array); `thisArg` is not supported. Sparse arrays are walked densely.
+  (function () {
+    function def(name, fn) {
+      Object.defineProperty(Array.prototype, name, { value: fn, writable: true, configurable: true });
+    }
+    function fun(f) { if (typeof f !== "function") { throw new TypeError(String(f) + " is not a function"); } return f; }
+    def("forEach", function (f) { fun(f); for (var i = 0; i < this.length; i++) { if (i in this) { f(this[i], i, this); } } });
+    def("map", function (f) { fun(f); var r = new Array(this.length); for (var i = 0; i < this.length; i++) { if (i in this) { r[i] = f(this[i], i, this); } } return r; });
+    def("filter", function (f) { fun(f); var r = []; for (var i = 0; i < this.length; i++) { if (i in this && f(this[i], i, this)) { r.push(this[i]); } } return r; });
+    def("some", function (f) { fun(f); for (var i = 0; i < this.length; i++) { if (i in this && f(this[i], i, this)) { return true; } } return false; });
+    def("every", function (f) { fun(f); for (var i = 0; i < this.length; i++) { if (i in this && !f(this[i], i, this)) { return false; } } return true; });
+    def("find", function (f) { fun(f); for (var i = 0; i < this.length; i++) { if (f(this[i], i, this)) { return this[i]; } } return undefined; });
+    def("findIndex", function (f) { fun(f); for (var i = 0; i < this.length; i++) { if (f(this[i], i, this)) { return i; } } return -1; });
+    def("reduce", function (f, init) {
+      fun(f);
+      var i = 0, acc = init;
+      if (arguments.length < 2) {
+        while (i < this.length && !(i in this)) { i++; }
+        if (i >= this.length) { throw new TypeError("reduce of empty array with no initial value"); }
+        acc = this[i++];
+      }
+      for (; i < this.length; i++) { if (i in this) { acc = f(acc, this[i], i, this); } }
+      return acc;
+    });
+  })();
+
+  // ---- output ---------------------------------------------------------------------------------
+  // Line breaks inside a word or comment would split the block: they become `?`. Anything else
+  // that is not printable ASCII is replaced by the host after the run (see run.rs): a regular
+  // expression per line costs more than the rest of the post.
+  function clean(text) {
+    text = String(text);
+    if (text.indexOf("\n") >= 0 || text.indexOf("\r") >= 0) {
+      text = text.split("\r\n").join("?").split("\n").join("?").split("\r").join("?");
+    }
+    return text;
+  }
+
+  function push(line) {
+    if (H.lines.length >= H.cfg.maxLines) { throw new Error("the post wrote more than " + H.cfg.maxLines + " lines"); }
+    H.bytes += line.length + 1;
+    if (H.bytes > H.cfg.maxBytes) { throw new Error("the post wrote more than " + H.cfg.maxBytes + " bytes"); }
+    H.lines.push(line);
+  }
+
+  function write(text) {
+    text = String(text);
+    if (text.indexOf("\n") < 0 && text.indexOf("\r") < 0) { push(text); return; }
+    var parts = text.split("\r\n").join("\n").split("\r").join("\n").split("\n");
+    for (var i = 0; i < parts.length; i++) { push(parts[i]); }
+  }
+
+  function present(w) { return w !== undefined && w !== null && w !== false && String(w) !== ""; }
+
+  function block() {
+    var words = [];
+    for (var i = 0; i < arguments.length; i++) {
+      if (present(arguments[i])) { words.push(String(arguments[i])); }
+    }
+    if (words.length === 0) { return; }
+    var line = words.join(" ");
+    if (H.lineNo !== null) {
+      line = "N" + H.lineNo + " " + line;
+      H.lineNo += H.lineStep;
+    }
+    push(clean(line));
+  }
+
+  function comment(text) {
+    var c = H.comment;
+    if (!c) { return; }
+    var t = clean(text);
+    var open = c.open.trim(), close = c.close.trim();
+    if (open) { t = t.split(open).join(""); }
+    if (close) { t = t.split(close).join(""); }
+    t = t.trim();
+    if (t.length > 120) { t = t.slice(0, 120).trim(); }
+    push(c.open + t + c.close);
+  }
+
+  // ---- numbers --------------------------------------------------------------------------------
+  function fmt(value, o) {
+    if (typeof value !== "number" || !isFinite(value)) { throw new Error("fmt: not a finite number: " + String(value)); }
+    if (Math.abs(value) >= 1e15) { throw new Error("fmt: number too large: " + String(value)); }
+    o = o || {};
+    var d = o.decimals === undefined ? H.decimals : o.decimals;
+    if (typeof d !== "number" || d !== Math.floor(d) || d < 0 || d > 9) { throw new Error("fmt: decimals must be 0 to 9"); }
+    var s = value.toFixed(d);
+    if (!o.trailingZeros && s.indexOf(".") >= 0) {
+      var e = s.length;
+      while (s.charCodeAt(e - 1) === 48) { e--; }
+      if (s.charCodeAt(e - 1) === 46) { e--; }
+      s = s.slice(0, e);
+    }
+    if (s.charCodeAt(0) === 45 && Number(s) === 0) { s = s.slice(1); }
+    if (o.forceDecimal && s.indexOf(".") < 0) { s += "."; }
+    if (o.forceSign && s.charAt(0) !== "-") { s = "+" + s; }
+    return s;
+  }
+
+  function modal(prefix, o) {
+    if (H.modals.length >= 1000) { throw new Error("a post may make at most 1000 modal values"); }
+    var last = null;
+    prefix = String(prefix);
+    function text(v) { return typeof v === "string" ? v : fmt(v, o); }
+    var m = {
+      format: function (v) {
+        var s = text(v);
+        if (s === last) { return ""; }
+        last = s;
+        return prefix + s;
+      },
+      force: function (v) {
+        last = text(v);
+        return prefix + last;
+      },
+      reset: function () { last = null; },
+    };
+    H.modals.push(m);
+    return m;
+  }
+
+  // ---- properties -----------------------------------------------------------------------------
+  // The script's `post`. Looked up by an indirect eval because Boa resolves a global `const`
+  // declared after this function was compiled as undefined.
+  function getPost() {
+    if (!H.post) { H.post = (0, eval)('typeof post === "object" ? post : null'); }
+    return H.post;
+  }
+
+  function defaults() {
+    var p = getPost();
+    return p && p.properties && typeof p.properties === "object" ? p.properties : {};
+  }
+
+  function property(name) {
+    var d = defaults();
+    if (Object.prototype.hasOwnProperty.call(H.cfg.props, name)) { return H.cfg.props[name]; }
+    if (Object.prototype.hasOwnProperty.call(d, name)) { return d[name]; }
+    throw new Error("unknown post property `" + name + "`");
+  }
+
+  function error(msg) { throw new Error(String(msg)); }
+
+  global.write = write;
+  global.block = block;
+  global.comment = comment;
+  global.fmt = fmt;
+  global.modal = modal;
+  global.property = property;
+  global.error = error;
+
+  // ---- driver ---------------------------------------------------------------------------------
+  function meta() {
+    H.post = null;
+    var post = getPost();
+    if (!post) { throw new Error("the script defines no `post` object"); }
+    var props = post.properties;
+    if (props !== undefined && props !== null) {
+      Object.keys(props).forEach(function (k) {
+        var t = typeof props[k];
+        if (t !== "string" && t !== "number" && t !== "boolean") { throw new Error("property `" + k + "` must be text, a number or true/false"); }
+      });
+    }
+    var events = {};
+    EVENTS.forEach(function (n) { events[n] = typeof global[n] === "function"; });
+    return JSON.stringify({
+      name: post.name, description: post.description, extension: post.extension, units: post.units,
+      lineNumbers: post.lineNumbers === undefined ? null : post.lineNumbers,
+      comment: post.comment === undefined ? null : post.comment,
+      decimals: post.decimals === undefined ? 3 : post.decimals,
+      properties: post.properties === undefined ? {} : post.properties,
+      events: events,
+    });
+  }
+
+  function call(name, a, b) {
+    var f = H.ev[name];
+    if (!f) { return false; }
+    f(a, b);
+    return true;
+  }
+
+  function need(name, what) {
+    if (!H.ev[name]) { throw new Error("the post defines no " + name + ", needed to write " + what); }
+  }
+
+  function begin(cfgJson, programJson) {
+    H.cfg = JSON.parse(cfgJson);
+    H.post = null;
+    var post = getPost();
+    if (!post) { throw new Error("the script defines no `post` object"); }
+    var defs = defaults();
+    Object.keys(H.cfg.props).forEach(function (k) {
+      if (!Object.prototype.hasOwnProperty.call(defs, k)) { throw new Error("unknown post property `" + k + "`"); }
+      if (typeof defs[k] !== typeof H.cfg.props[k]) { throw new Error("post property `" + k + "` must be a " + typeof defs[k]); }
+    });
+    H.lines = []; H.bytes = 0;
+    H.tool = null; H.rpm = null; H.coolant = false; H.lastOp = null;
+    var ln = post.lineNumbers;
+    H.lineNo = ln ? ln.start : null;
+    H.lineStep = ln ? ln.step : 1;
+    H.comment = post.comment || null;
+    H.decimals = post.decimals === undefined ? 3 : post.decimals;
+    H.ev = {};
+    EVENTS.forEach(function (n) { H.ev[n] = typeof global[n] === "function" ? global[n] : null; });
+    H.modals.forEach(function (m) { m.reset(); });
+    H.program = JSON.parse(programJson);
+    call("onProgramStart", H.program);
+  }
+
+  function operation(opJson) {
+    var op = JSON.parse(opJson);
+    var moves = op.moves;
+    delete op.moves;
+    H.lastOp = op;
+    H.modals.forEach(function (m) { m.reset(); });
+    call("onOperationStart", op);
+    if (H.tool !== op.tool.number) {
+      if (H.coolant) { call("onCoolant", false, op); H.coolant = false; }
+      call("onToolChange", op.tool, op);
+      H.tool = op.tool.number;
+      H.rpm = null;
+    }
+    if (H.rpm !== op.spindleRpm) {
+      call("onSpindle", op.spindleRpm, op);
+      H.rpm = op.spindleRpm;
+    }
+    if (H.coolant !== op.coolant) {
+      call("onCoolant", op.coolant, op);
+      H.coolant = op.coolant;
+    }
+    var from = null;
+    for (var k = 0; k < moves.length; k++) {
+      var m = moves[k];
+      var t = m[0];
+      if (t === 3) {
+        need("onDwell", "a dwell");
+        H.ev.onDwell(m[1]);
+        continue;
+      }
+      var mv = { x: m[1], y: m[2], z: m[3], from: from };
+      if (t === 0) {
+        mv.type = "rapid"; mv.feed = null;
+        need("onRapid", "a rapid move");
+        H.ev.onRapid(mv);
+      } else if (t === 1) {
+        mv.type = "linear"; mv.feed = m[4];
+        need("onLinear", "a cutting move");
+        H.ev.onLinear(mv);
+      } else {
+        mv.type = "arc"; mv.feed = m[4]; mv.cx = m[5]; mv.cy = m[6]; mv.ccw = m[7] === 1;
+        mv.i = m[8]; mv.j = m[9]; mv.sweep = m[10]; mv.plane = "XY";
+        need("onArc", "an arc");
+        H.ev.onArc(mv);
+      }
+      from = { x: mv.x, y: mv.y, z: mv.z };
+    }
+    call("onOperationEnd", op);
+  }
+
+  function end() {
+    if (H.coolant) { call("onCoolant", false, H.lastOp); H.coolant = false; }
+    call("onProgramEnd", H.program);
+    return H.lines.length ? H.lines.join("\n") + "\n" : "";
+  }
+
+  // `onLinear` etc. are called through the table so a post can also be a plain object of
+  // functions; the driver itself is reachable only through this one name.
+  Object.defineProperty(global, "__host", { value: { meta: meta, begin: begin, operation: operation, end: end } });
+})(globalThis);

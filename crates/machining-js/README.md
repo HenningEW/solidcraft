@@ -1,0 +1,165 @@
+# solidcraft-machining-js
+
+JavaScript post processors for SolidCraft CAM. A post is a small script that turns a toolpath
+program into the text a controller reads. The scripts run in a sandboxed [Boa] interpreter with no
+access to files, network, clock or randomness, under hard limits: a buggy or malicious post fails
+with an error, it does not crash or hang the app.
+
+The API is SolidCraft's own. Two reference posts are bundled and meant to be copied and adapted:
+[`posts/linuxcnc.js`](posts/linuxcnc.js) and [`posts/grbl.js`](posts/grbl.js).
+
+## Using it
+
+```rust
+let post = JsPost::builtin("linuxcnc")?;               // or JsPost::load(&source)?
+let code = post.encode(&program)?;                       // fresh sandbox, same input gives the same text
+let rb = readback(&code.text, &program, &post.readback_post())?; // checked against the toolpaths
+```
+
+`machining.post` takes `post: "linuxcnc" | "grbl"`, or the text of your own script as `source`, and
+`properties` to override the defaults of the script's options. Every result is read back and held
+against the toolpaths, so a post that writes the wrong coordinates is refused.
+
+## The `post` object
+
+```js
+const post = {
+  name: "My post",                      // required
+  description: "What it is for",
+  extension: "nc",                      // 1 to 8 letters or digits (default "nc")
+  units: "mm",                          // required: "mm" or "inch"
+  decimals: 3,                          // default decimals of fmt(), and the readback precision (0 to 6)
+  lineNumbers: null,                    // or { start: 10, step: 10 }
+  comment: { open: "(", close: ")" },   // or { open: "; ", close: "" }, or null for no comments
+  properties: { toolLengthComp: true }, // options and their defaults: text, number or true/false
+};
+```
+
+## Events
+
+Define the ones you need. `onRapid` and `onLinear` are required. The host calls them in this order:
+
+| event | called |
+|---|---|
+| `onProgramStart(program)` | once, first |
+| `onOperationStart(op)` | at the start of each operation; every `modal()` value is reset just before |
+| `onToolChange(tool, op)` | when the tool differs from the one in use (always for the first operation); an active coolant is switched off first |
+| `onSpindle(rpm, op)` | when the speed differs from the current one, and after every tool change |
+| `onCoolant(on, op)` | when the operation's coolant differs from the current state, and with `on == false` before a tool change and at program end |
+| `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
+| `onDwell(seconds)` | for each dwell |
+| `onOperationEnd(op)` | at the end of each operation |
+| `onProgramEnd(program)` | once, last |
+
+A move without a handler (an arc, but no `onArc`) is an error, never silently dropped. An
+`onSpindle` or `onCoolant` you do not define writes nothing.
+
+## Data
+
+The host converts everything to the post's units before it calls an event: lengths, coordinates and
+feeds (units per minute). Angles are radians.
+
+- `program`: `{ name, workOffset (1 to 6, for G54 to G59), operationCount, units }`
+- `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant }`
+- `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter, fluteLength, flutes, description }`
+- `move`: `{ type, x, y, z, from, feed }`. `x, y, z` is the absolute target, `from` the position
+  before it as `{ x, y, z }` (`null` for the first move of an operation), `feed` is `null` for a rapid.
+  An arc adds `cx, cy` (absolute centre), `i, j` (centre relative to the start), `ccw`, `sweep`
+  (signed radians) and `plane` (`"XY"`); a helix has a `z` different from `from.z`.
+
+## Host functions
+
+| function | what it does |
+|---|---|
+| `write(text)` | one raw line (a text with line breaks is several lines); no line number |
+| `block(...words)` | one block of the words that are not empty, `null`, `undefined` or `false`, joined by single spaces; an `N` number first when `lineNumbers` is set; nothing if no word is left |
+| `comment(text)` | a comment in the post's style. The style's delimiters are removed from the text, line breaks and non-ASCII characters become `?`, text is cut at 120 characters |
+| `fmt(value, options)` | the number as a string. Options: `decimals` (default `post.decimals`), `trailingZeros` (false), `forceSign` (false), `forceDecimal` (false, writes `5.`). `-0` is `0`. Anything but a finite number is an error |
+| `modal(prefix, options)` | `{ format(v), force(v), reset() }`. `format` gives `prefix + fmt(v, options)`, or `""` when the written value is the same as the last one; `force` always writes; `reset` forgets. A string value is compared and written as it is |
+| `property(name)` | the option's value: the user's if given, else the default in `post.properties` |
+| `error(message)` | stops the run with `message` |
+
+Everything written is printable ASCII (a tab becomes a space, anything else a `?`).
+
+## Limits and determinism
+
+`Math.random()` is a fixed sequence, `Date.now()` is `0` and `Date()` cannot be called without
+`new`, so one program gives one text. The limits (see `Limits`): source 1 MiB, output 64 MiB and two
+million lines, 5 million loop iterations per function call, 128 nested calls, and an instruction
+budget for the whole run (about 1.5 billion Boa cost units; roughly 30 seconds of Boa time, or 400 000
+moves with the bundled posts). Boa has no wall clock interrupt, so that budget is the guard
+against runaway scripts; it counts inside loops and inside recursion. Known gaps:
+
+- Boa has no memory limit. `String.prototype.repeat`, `padStart` and `padEnd` are capped, but a
+  script can still build large strings by doubling them in a loop.
+- `forEach`, `map`, `filter`, `some`, `every`, `find`, `findIndex` and `reduce` are replaced by
+  plain JavaScript so their callbacks are metered (they ignore `thisArg`). Callbacks that Boa's other
+  built-ins run (a `sort` comparator, a `replace` function, a getter read by `JSON.stringify`) are
+  not metered.
+
+## Example
+
+A complete post for a controller that wants `;` comments, line numbers and inch units:
+
+```js
+const post = {
+  name: "Example inch",
+  description: "Absolute G-code in inches with N numbers",
+  extension: "nc",
+  units: "inch",
+  decimals: 4,
+  lineNumbers: { start: 10, step: 10 },
+  comment: { open: "; ", close: "" },
+  properties: { coolant: true },
+};
+
+const motion = modal("G");
+const x = modal("X"), y = modal("Y"), z = modal("Z");
+const feed = modal("F", { decimals: 2 });
+
+function onProgramStart(program) {
+  comment(program.name);
+  block("G20", "G90", "G17", "G" + (53 + program.workOffset));
+}
+function onToolChange(tool) {
+  block("T" + tool.number, "M6");
+}
+function onSpindle(rpm) {
+  block("S" + fmt(rpm, { decimals: 0 }), "M3");
+}
+function onCoolant(on) {
+  if (property("coolant")) block(on ? "M8" : "M9");
+}
+function onRapid(m) {
+  block(motion.format(0), x.format(m.x), y.format(m.y), z.format(m.z));
+}
+function onLinear(m) {
+  block(motion.format(1), x.format(m.x), y.format(m.y), z.format(m.z), feed.format(m.feed));
+}
+function onArc(m) {
+  block(motion.format(m.ccw ? 3 : 2), x.force(m.x), y.force(m.y), z.format(m.z),
+        "I" + fmt(m.i), "J" + fmt(m.j), feed.format(m.feed));
+}
+function onDwell(seconds) {
+  block("G4", "P" + fmt(seconds));
+}
+function onProgramEnd() {
+  block("M5");
+  block("M30");
+}
+```
+
+Notes for writing a post:
+
+- Units: if you declare `"inch"`, the post must write the inch code itself (`G20`), because the
+  readback reads the units from the text.
+- The readback understands absolute `G0` to `G3` with `X Y Z I J F`, `G4 P` and `G20`/`G21`; `G91`
+  is refused. Other words (`T`, `M`, `S`, `H`, `N`, comments in `(...)` or after `;`) are skipped.
+- A modal word is compared as written: with three decimals, `1.0004` after `1` writes nothing.
+- An arc whose end rounds to its start would be read as a full circle: write it as a line, as the
+  bundled posts do.
+- Controllers with other dialects (`;` comments, `T="name"`, `CYCLE81(...)` lines, `G18`) are
+  written with `write`/`block` and `comment: { open: "; ", close: "" }`; the readback only needs the
+  motion blocks to stay in the dialect above.
+
+[Boa]: https://boajs.dev

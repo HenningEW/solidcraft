@@ -9,6 +9,7 @@ use solidcraft_machining::{
     AdaptiveParams, ContourParams, Cut, Feeds, Heights, MachineOutput, Operation, PocketParams, Post, Program, Side, Tool, ToolKind, adaptive,
     contour, pocket, readback,
 };
+use solidcraft_machining_js::JsPost;
 use solidcraft_doc::machining::{
     CamAdaptiveParams, CamContourParams, CamCut, CamFaceRef, CamGeometry, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS,
     MAX_SETUPS, MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, default_adaptive_params, default_contour_params, default_cut,
@@ -66,7 +67,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&POST_CONTRACT)
         .output(output_schema_for::<PostResult>)
         .params(
-            "setup; post?: rs274 | name of a saved post (default rs274); program?: name (default the setup's) → \
+            "setup; post?: linuxcnc | grbl (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
+             source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
+             post's `post.properties` defaults; program?: name (default the setup's) → \
              {format, extension, code, post, operations, work_offset, readback}. The code is always read back \
              and checked against the toolpaths.",
         ),
@@ -74,7 +77,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "setup → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length}]} \
          in model coordinates, arcs as short lines, for drawing in the view",
     ),
-    CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations) and saved posts"),
+    CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, built-in declarative posts and built-in JavaScript posts (js_posts)"),
 ];
 
 fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -531,9 +534,21 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if setup.operations.is_empty() {
         return Err(bad(cmd, format!("setup `{setup_name}` has no operations")));
     }
-    let post_name = str_(p, "post").unwrap_or("rs274");
-    let post = resolve_post(&s.doc.machining, post_name).map_err(|e| bad(cmd, e))?;
-    post.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    let properties = match p.get("properties") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(m)) => m.clone(),
+        Some(_) => return Err(bad(cmd, "`properties` must be an object")),
+    };
+    let post = match str_(p, "source") {
+        Some(source) => ResolvedPost::Js(JsPost::load(source).map_err(|e| bad(cmd, e.to_string()))?),
+        None => resolve_post(&s.doc.machining, str_(p, "post").unwrap_or(DEFAULT_POST)).map_err(|e| bad(cmd, e))?,
+    };
+    if let ResolvedPost::Declarative(post) = &post {
+        post.validate().map_err(|e| bad(cmd, e.to_string()))?;
+        if !properties.is_empty() {
+            return Err(bad(cmd, "`properties` only apply to JavaScript posts"));
+        }
+    }
     let program_name = str_(p, "program").unwrap_or(setup.name.as_str()).to_string();
     let mut program = Program { name: program_name, operations: Vec::new(), work_offset: Some(setup.work_offset) };
     for op in &setup.operations {
@@ -546,8 +561,12 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         };
         program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path });
     }
-    let code = post.encode(&program).map_err(|e| bad(cmd, e.to_string()))?;
-    let rb = readback(&code.text, &program, &post).map_err(|e| bad(cmd, e.to_string()))?;
+    let (code, readback_post, post_name) = match &post {
+        ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
+        ResolvedPost::Js(post) => (post.encode_with(&program, &properties), post.readback_post(), post.info().name.clone()),
+    };
+    let code = code.map_err(|e| bad(cmd, e.to_string()))?;
+    let rb = readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?;
     if !rb.within() {
         return Err(bad(cmd, format!("G-code read-back deviation {:.4} mm exceeds allowed {:.4} mm", rb.max_deviation, rb.allowed)));
     }
@@ -555,7 +574,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         format: code.format,
         extension: code.extension,
         code: code.text,
-        post: post.name,
+        post: post_name,
         operations: program.operations.len() as u64,
         work_offset: setup.work_offset,
         readback: PostReadback {
@@ -569,11 +588,30 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(result).map_err(|e| bad(cmd, e.to_string()))
 }
 
-fn resolve_post(cam: &CamSettings, name: &str) -> std::result::Result<Post, String> {
+/// The post `machining.post` writes with when none is named.
+const DEFAULT_POST: &str = "linuxcnc";
+
+/// A post by either mechanism: a declarative one (data) or a JavaScript one (a script).
+enum ResolvedPost {
+    Declarative(Post),
+    Js(JsPost),
+}
+
+/// A post saved on the design first, then the bundled JavaScript posts, then the declarative ones.
+fn resolve_post(cam: &CamSettings, name: &str) -> std::result::Result<ResolvedPost, String> {
     if let Some(p) = cam.post(name) {
-        return Ok(p.clone());
+        return Ok(ResolvedPost::Declarative(p.clone()));
     }
-    Post::builtin(name).ok_or_else(|| format!("unknown post `{name}` (built-in: {}; or save one on the design)", Post::BUILTIN.join(", ")))
+    if solidcraft_machining_js::builtin(name).is_some() {
+        return JsPost::builtin(name).map(ResolvedPost::Js).map_err(|e| e.to_string());
+    }
+    Post::builtin(name).map(ResolvedPost::Declarative).ok_or_else(|| {
+        format!(
+            "unknown post `{name}` (built-in: {}, {}; or save one on the design)",
+            solidcraft_machining_js::BUILTIN.join(", "),
+            Post::BUILTIN.join(", ")
+        )
+    })
 }
 
 struct WorkFrame {
@@ -891,6 +929,7 @@ fn list_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
         "setups": s.doc.machining.setups.iter().map(setup_json).collect::<Vec<_>>(),
         "posts": s.doc.machining.posts.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
         "builtin_posts": Post::BUILTIN,
+        "js_posts": solidcraft_machining_js::BUILTIN,
     }))
 }
 
@@ -975,6 +1014,82 @@ mod tests {
         assert!(cold.doc.format_pending.iter().any(|n| n == "machining-milling"));
         let again = run(&mut Session::new(cold.doc.as_ref().clone()), "machining.post", json!({"setup": "Top"}));
         assert!(again["readback"]["within"].as_bool().unwrap());
+    }
+
+    /// A setup with one contour, for the tests of posts.
+    fn contour_setup() -> Session {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 3}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 1, "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "bottom": -6, "stepdown": 3}),
+        );
+        s
+    }
+
+    #[test]
+    fn javascript_posts_write_verified_code() {
+        let mut s = contour_setup();
+        let default = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        assert_eq!(default["post"], "LinuxCNC");
+        assert_eq!(default["extension"], "ngc");
+        let text = default["code"].as_str().unwrap();
+        assert!(text.contains("T1 M6") && text.contains("G43 H1") && text.contains("G54") && text.contains("S8000 M3"), "{text}");
+        assert!(default["readback"]["within"].as_bool().unwrap());
+        let ngc = run(&mut s, "machining.post", json!({"setup": "Top", "post": "linuxcnc"}));
+        assert_eq!(ngc["code"], default["code"]);
+        let grbl = run(&mut s, "machining.post", json!({"setup": "Top", "post": "grbl"}));
+        let text = grbl["code"].as_str().unwrap();
+        assert!(text.contains("M0") && !text.contains("M6") && !text.contains("G43"), "{text}");
+        assert!(grbl["readback"]["within"].as_bool().unwrap());
+        assert!(grbl["readback"]["max_deviation"].as_f64().unwrap() <= grbl["readback"]["allowed"].as_f64().unwrap());
+        // The declarative posts still work next to them.
+        for name in ["rs274"] {
+            let old = run(&mut s, "machining.post", json!({"setup": "Top", "post": name}));
+            assert!(old["readback"]["within"].as_bool().unwrap(), "{name}");
+        }
+        // Options of the post.
+        let tuned = run(&mut s, "machining.post", json!({"setup": "Top", "properties": {"toolLengthComp": false}}));
+        assert!(!tuned["code"].as_str().unwrap().contains("G43"));
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "properties": {"nope": 1}})).is_err());
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "rs274", "properties": {"a": 1}})).is_err());
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "nonesuch"})).is_err());
+        let listed = run(&mut s, "machining.list", json!({}));
+        assert_eq!(listed["js_posts"], json!(["linuxcnc", "grbl"]));
+    }
+
+    #[test]
+    fn a_custom_script_posts_and_a_hostile_one_is_refused() {
+        let mut s = contour_setup();
+        let mine = "const post = { name: 'Mine', extension: 'txt', units: 'mm', comment: null, properties: {} };\n\
+                    function onProgramStart(p) { block('G21', 'G90', 'G17'); }\n\
+                    function onRapid(m) { block('G0', 'X' + fmt(m.x), 'Y' + fmt(m.y), 'Z' + fmt(m.z)); }\n\
+                    function onLinear(m) { block('G1', 'X' + fmt(m.x), 'Y' + fmt(m.y), 'Z' + fmt(m.z), 'F' + fmt(m.feed)); }\n\
+                    function onArc(m) { block(m.ccw ? 'G3' : 'G2', 'X' + fmt(m.x), 'Y' + fmt(m.y), 'I' + fmt(m.i), 'J' + fmt(m.j), 'F' + fmt(m.feed)); }\n\
+                    function onProgramEnd() { block('M30'); }";
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top", "source": mine}));
+        assert_eq!((posted["post"].as_str(), posted["extension"].as_str()), (Some("Mine"), Some("txt")));
+        assert!(posted["code"].as_str().unwrap().starts_with("G21 G90 G17\n"));
+        assert!(posted["readback"]["within"].as_bool().unwrap());
+        // An endless loop is an error and returns quickly, never a hang.
+        let started = std::time::Instant::now();
+        for body in ["while (true) {}", "function f() { return f() + 1; } f();", "for (;;) { write('x'); }"] {
+            let hostile = format!("{mine}\nfunction onOperationStart() {{ {body} }}");
+            let err = s.execute("machining.post", &json!({"setup": "Top", "source": hostile})).unwrap_err().to_string();
+            assert!(err.contains("machining.post"), "{err}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "took {:?}", started.elapsed());
+        // Scripts that are not posts, and code the readback cannot accept.
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "source": "const post = {"})).is_err());
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "source": "1"})).is_err());
+        let wrong = mine.replace("fmt(m.x)", "fmt(m.x + 1)");
+        assert!(s.execute("machining.post", &json!({"setup": "Top", "source": wrong})).is_err());
     }
 
     #[test]

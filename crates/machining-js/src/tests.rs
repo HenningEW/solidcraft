@@ -1,0 +1,573 @@
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+use cad_values::{Loop2, Region2, Vec2, Vec3};
+use solidcraft_machining::{
+    ContourParams, Cut, Feeds, Heights, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
+};
+
+use super::*;
+
+fn v(x: f64, y: f64) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
+    Region2 { outer: Loop2::polygon(&[v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1)]), holes: vec![] }
+}
+
+fn tool(number: u32, d: f64) -> Tool {
+    Tool::new(number, ToolKind::FlatEndmill, d, 20.0)
+}
+
+fn cut(bottom: f64, stepdown: f64) -> Cut {
+    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown }
+}
+
+fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
+    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant, path }
+}
+
+/// A contour round a plate with a round island (true arcs) and a pocket, two tools.
+fn machining_program() -> Program {
+    let island = Loop2::circle(v(30.0, 20.0), 5.0);
+    let plate = Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] };
+    let c = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let contour_path = contour(&[plate], &tool(1, 6.0), &c, &cut(-4.0, 2.0)).unwrap();
+    let p = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let pocket_path = pocket(&[rect(10.0, 10.0, 40.0, 30.0)], &tool(2, 4.0), &p, &cut(-3.0, 1.5)).unwrap();
+    Program {
+        name: "Plate (rev 2)".into(),
+        work_offset: Some(2),
+        operations: vec![op("Contour", tool(1, 6.0), true, contour_path), op("Pocket", tool(2, 4.0), false, pocket_path)],
+    }
+}
+
+/// Rapids, a line and two arcs, a path the arc tests can check I and J against.
+fn arc_program() -> Program {
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let path = Toolpath {
+        moves: vec![
+            Move::Rapid { to: at(0.0, 0.0, 10.0) },
+            Move::Rapid { to: at(10.0, 0.0, 2.0) },
+            Move::Feed { to: at(10.0, 0.0, -1.0), feed: 200.0 },
+            // Quarter circle round (0, 0): from (10, 0) to (0, 10).
+            Move::Arc { to: at(0.0, 10.0, -1.0), center: v(0.0, 0.0), ccw: true, feed: 600.0 },
+            // Clockwise round (0, 20): from (0, 10) to (10, 20), three quarters of a turn.
+            Move::Arc { to: at(10.0, 20.0, -1.0), center: v(0.0, 20.0), ccw: false, feed: 600.0 },
+            Move::Rapid { to: at(10.0, 20.0, 10.0) },
+        ],
+    };
+    Program { name: "arcs".into(), work_offset: None, operations: vec![op("Arcs", tool(1, 6.0), false, path)] }
+}
+
+/// A script with `post` metadata and the two needed events, then `extra`.
+fn script(extra: &str) -> String {
+    format!(
+        r#"const post = {{ name: "T", extension: "nc", units: "mm", decimals: 3, properties: {{ a: 1, s: "x", on: true }},
+        comment: {{ open: "(", close: ")" }} }};
+        function onRapid(m) {{ block("G0", "X" + fmt(m.x), "Y" + fmt(m.y), "Z" + fmt(m.z)); }}
+        function onLinear(m) {{ block("G1", "X" + fmt(m.x), "Y" + fmt(m.y), "Z" + fmt(m.z), "F" + fmt(m.feed)); }}
+        function onArc(m) {{ block(m.ccw ? "G3" : "G2", "X" + fmt(m.x), "Y" + fmt(m.y), "I" + fmt(m.i), "J" + fmt(m.j)); }}
+        {extra}"#
+    )
+}
+
+fn small() -> Limits {
+    Limits { max_cost: 200_000_000, loop_iterations: 200_000, ..Limits::default() }
+}
+
+fn load(extra: &str) -> JsPost {
+    JsPost::load_with(&script(extra), small()).unwrap()
+}
+
+fn text_of(post: &JsPost, program: &Program) -> String {
+    post.encode(program).unwrap().text
+}
+
+fn error_of(post: &JsPost, program: &Program) -> String {
+    post.encode(program).unwrap_err().to_string()
+}
+
+#[test]
+fn bundled_posts_load_and_describe_themselves() {
+    assert_eq!(BUILTIN, ["linuxcnc", "grbl"]);
+    for name in BUILTIN {
+        assert!(builtin(name).is_some());
+        let post = JsPost::builtin(name).unwrap();
+        let info = post.info();
+        assert!(!info.name.is_empty() && !info.description.is_empty());
+        assert_eq!(info.units, Units::Mm);
+        assert_eq!(info.comment, Some(CommentDelimiters { open: "(".into(), close: ")".into() }));
+    }
+    let info = JsPost::builtin("LinuxCNC").unwrap().info().clone();
+    assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals), ("LinuxCNC", "ngc", 3));
+    assert_eq!(info.properties.get("toolLengthComp"), Some(&json!(true)));
+    assert!(JsPost::builtin("nope").is_err() && builtin("nope").is_none());
+}
+
+#[test]
+fn metadata_is_validated() {
+    let ok = JsPost::load(&script("")).unwrap();
+    assert_eq!(ok.info().line_numbers, None);
+    let numbered = script("").replace("decimals: 3,", "decimals: 3, lineNumbers: { start: 10, step: 5 },");
+    assert_eq!(JsPost::load(&numbered).unwrap().info().line_numbers, Some(solidcraft_machining::LineNumbers { start: 10, step: 5 }));
+    for (from, to) in [
+        ("units: \"mm\"", "units: \"furlong\""),
+        ("units: \"mm\"", "units: 1"),
+        ("extension: \"nc\"", "extension: \"toolongextension\""),
+        ("extension: \"nc\"", "extension: \"a.b\""),
+        ("decimals: 3", "decimals: 12"),
+        ("name: \"T\"", "name: \"\""),
+        ("on: true", "on: () => 1"),
+        ("decimals: 3,", "decimals: 3, lineNumbers: { start: 1, step: 0 },"),
+        ("comment: { open: \"(\"", "comment: { open: \"\""),
+    ] {
+        assert!(JsPost::load(&script("").replace(from, to)).is_err(), "{from} -> {to}");
+    }
+    assert!(JsPost::load(&script("").replace("function onLinear", "function other")).is_err());
+}
+
+#[test]
+fn hostile_sources_are_errors() {
+    assert!(JsPost::load("const post = {").is_err(), "syntax error");
+    assert!(JsPost::load("1 + 1").unwrap_err().to_string().contains("post"), "no post object");
+    let e = JsPost::load("throw new Error('boom at load');").unwrap_err().to_string();
+    assert!(e.contains("boom at load"), "{e}");
+    assert!(JsPost::load("const post = 5;").is_err());
+    assert!(JsPost::load("const post = null;").is_err());
+    assert!(JsPost::load(&" ".repeat((1 << 20) + 1)).is_err(), "source size");
+    assert!(JsPost::load("").is_err());
+    // Not allowed to reach the host.
+    for probe in ["require('fs')", "process.exit(1)", "fetch('http://x')", "console.log(1)", "XMLHttpRequest"] {
+        assert!(JsPost::load_with(&script(probe), small()).is_err(), "{probe}");
+    }
+}
+
+#[test]
+fn a_throwing_event_reports_its_message() {
+    let post = load("function onProgramStart() { error('no tool changer here'); }");
+    let e = error_of(&post, &arc_program());
+    assert!(e.contains("no tool changer here"), "{e}");
+    let post = load("function onSpindle() { throw new TypeError('bad ' + undefinedName); }");
+    assert!(post.encode(&arc_program()).is_err());
+}
+
+#[test]
+fn an_endless_loop_stops_quickly() {
+    // With the default limits too, not only the small ones of the other tests.
+    for (limits, what) in [(Limits::default(), "default"), (small(), "small")] {
+        for body in ["while (true) {}", "for (;;) {}", "do {} while (true);"] {
+            let started = Instant::now();
+            let post = JsPost::load_with(&script(&format!("function onProgramStart() {{ {body} }}")), limits).unwrap();
+            assert!(post.encode(&arc_program()).is_err(), "{what} {body}");
+            assert!(started.elapsed() < Duration::from_secs(20), "{what} {body} took {:?}", started.elapsed());
+        }
+    }
+    // In the top level, which `load` runs.
+    let started = Instant::now();
+    assert!(JsPost::load_with(&script("while (true) {}"), small()).is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn work_without_loops_is_metered_too() {
+    // Exponential recursion needs no loop; only the instruction budget stops it.
+    let started = Instant::now();
+    let post = load("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } function onProgramStart() { fib(60); }");
+    let e = error_of(&post, &arc_program());
+    assert!(e.contains("computing time"), "{e}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    // Many calls that each loop a little: no call is over the loop limit, the whole is.
+    let post = load("function onProgramStart() { for (let i = 0; i < 190000; i++) { for (let j = 0; j < 190000; j++) {} } }");
+    assert!(post.encode(&arc_program()).is_err());
+}
+
+#[test]
+fn a_recursion_bomb_is_an_error() {
+    let post = load("function f(n) { return f(n + 1) + 1; } function onProgramStart() { f(0); }");
+    assert!(post.encode(&arc_program()).is_err());
+    // Through a callback of a built-in array method too.
+    let post = load("function g(n) { return [1].map(() => g(n + 1)); } function onProgramStart() { g(0); }");
+    assert!(post.encode(&arc_program()).is_err());
+}
+
+#[test]
+fn huge_output_is_an_error() {
+    let limits = Limits { max_lines: 1000, max_output: 10_000, ..small() };
+    let lines = JsPost::load_with(&script("function onProgramStart() { for (let i = 0; i < 100000; i++) write('G0 X1'); }"), limits).unwrap();
+    assert!(error_of(&lines, &arc_program()).contains("lines"));
+    let bytes = JsPost::load_with(&script("function onProgramStart() { for (let i = 0; i < 100; i++) write('x'.repeat(1000)); }"), limits).unwrap();
+    assert!(error_of(&bytes, &arc_program()).contains("bytes"));
+    // One enormous string.
+    let big = load("function onProgramStart() { write('x'.repeat(2 ** 31)); }");
+    assert!(big.encode(&arc_program()).is_err());
+    let big = load("function onProgramStart() { write(''.padEnd(2 ** 31, 'ab')); }");
+    assert!(big.encode(&arc_program()).is_err());
+    // The default cap is 64 MiB and two million lines.
+    let l = Limits::default();
+    assert_eq!((l.max_output, l.max_lines, l.max_source), (64 << 20, 2_000_000, 1 << 20));
+}
+
+#[test]
+fn a_missing_handler_is_an_error_not_a_gap() {
+    let post = JsPost::load_with(&script("").replace("function onArc", "function notAnArc"), small()).unwrap();
+    let e = error_of(&post, &arc_program());
+    assert!(e.contains("onArc"), "{e}");
+}
+
+#[test]
+fn numbers_are_formatted_as_asked() {
+    let post = load(
+        r#"function onProgramStart() {
+            write(fmt(1.23456));
+            write(fmt(1.5, { decimals: 0 }) + " " + fmt(2.5, { decimals: 0 }));
+            write(fmt(10, { trailingZeros: true }) + " " + fmt(10.5, { trailingZeros: true, decimals: 2 }));
+            write(fmt(3, { forceSign: true }) + " " + fmt(-3, { forceSign: true }) + " " + fmt(0, { forceSign: true }));
+            write(fmt(5, { forceDecimal: true }) + " " + fmt(5.25, { forceDecimal: true }));
+            write(fmt(-0.0001) + " " + fmt(-0, { trailingZeros: true }));
+            write(fmt(12.345678, { decimals: 4 }) + " " + fmt(100, { decimals: 4 }));
+            write(fmt(0.1 + 0.2));
+          }"#,
+    );
+    let text = text_of(&post, &arc_program());
+    let lines: Vec<&str> = text.lines().take(8).collect();
+    assert_eq!(lines[0], "1.235");
+    assert_eq!(lines[1], "2 3");
+    assert_eq!(lines[2], "10.000 10.50");
+    assert_eq!(lines[3], "+3 -3 +0");
+    assert_eq!(lines[4], "5. 5.25");
+    assert_eq!(lines[5], "0 0.000");
+    assert_eq!(lines[6], "12.3457 100");
+    assert_eq!(lines[7], "0.3");
+}
+
+#[test]
+fn numbers_that_are_not_numbers_are_errors() {
+    for bad in ["NaN", "Infinity", "-Infinity", "'12'", "undefined", "null", "1e300", "{}"] {
+        let post = load(&format!("function onProgramStart() {{ write(fmt({bad})); }}"));
+        assert!(error_of(&post, &arc_program()).contains("fmt"), "{bad}");
+    }
+    let post = load("function onProgramStart() { write(fmt(1, { decimals: 12 })); }");
+    assert!(post.encode(&arc_program()).is_err());
+    let post = load("function onProgramStart() { write(fmt(1, { decimals: -1 })); }");
+    assert!(post.encode(&arc_program()).is_err());
+    // A program with a coordinate that is not a number never reaches the script.
+    let mut p = arc_program();
+    p.operations[0].path.moves[1] = Move::Rapid { to: Vec3::new(f64::NAN, 0.0, 0.0) };
+    assert!(JsPost::builtin("linuxcnc").unwrap().encode(&p).is_err());
+    let mut p = arc_program();
+    p.operations[0].path.moves[2] = Move::Feed { to: Vec3::new(1.0, 0.0, 0.0), feed: f64::INFINITY };
+    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+    let mut p = arc_program();
+    p.operations[0].path.moves[3] = Move::Arc { to: Vec3::new(0.0, 10.0, -1.0), center: v(f64::NAN, 0.0), ccw: true, feed: 600.0 };
+    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+    let mut p = arc_program();
+    p.operations[0].spindle_rpm = f64::NAN;
+    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+}
+
+#[test]
+fn block_skips_empty_words_and_empty_blocks() {
+    let post = load(
+        r#"function onProgramStart() {
+            block("G0", "", null, undefined, false, "X1", 0, "Y2");
+            block("", null, undefined, false);
+            block();
+            block("M30");
+            write("raw  line\nsecond");
+            write("tab\there ä");
+          }"#,
+    );
+    let text = text_of(&post, &arc_program());
+    let lines: Vec<&str> = text.lines().take(5).collect();
+    assert_eq!(lines, ["G0 X1 0 Y2", "M30", "raw  line", "second", "tab here ?"]);
+}
+
+#[test]
+fn line_numbers_count_blocks_but_not_comments() {
+    let source = script("function onProgramStart() { comment('hello'); block('G90'); write('raw'); block(''); block('G21'); }")
+        .replace("decimals: 3,", "decimals: 3, lineNumbers: { start: 10, step: 5 },");
+    let post = JsPost::load_with(&source, small()).unwrap();
+    let text = text_of(&post, &arc_program());
+    let lines: Vec<&str> = text.lines().take(4).collect();
+    assert_eq!(lines, ["(hello)", "N10 G90", "raw", "N15 G21"]);
+    assert!(text.contains("N20 G0 "));
+}
+
+#[test]
+fn numbered_programs_read_back() {
+    let source = builtin("linuxcnc").unwrap().replace("lineNumbers: null", "lineNumbers: { start: 10, step: 10 }");
+    let post = JsPost::load(&source).unwrap();
+    let program = machining_program();
+    let text = text_of(&post, &program);
+    assert!(text.contains("N10 G17 G21") && text.contains("\nN20 G55\n"), "{text}");
+    assert!(!text.contains("N10 (") && text.starts_with("(Plate"));
+    let rb = readback(&text, &program, &post.readback_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+}
+
+#[test]
+fn modal_values_are_written_only_when_they_change() {
+    let post = load(
+        r#"const g = modal("G"); const x = modal("X", { decimals: 2 }); const f = modal("F", { decimals: 0 });
+        function onProgramStart() {
+          write([g.format(1), x.format(1.5), f.format(100)].join("|"));
+          write([g.format(1), x.format(1.5), f.format(100)].join("|"));
+          write([g.format(1), x.format(1.501), f.format(100.4)].join("|"));
+          write([g.format(1), x.format(1.504), f.format(101)].join("|"));
+          write(x.force(1.504) + "|" + x.format(1.504));
+          x.reset();
+          write(x.format(1.504));
+          write(g.format("1") + "|" + g.format("2") + "|" + g.format("2"));
+        }"#,
+    );
+    let text = text_of(&post, &arc_program());
+    let lines: Vec<&str> = text.lines().take(7).collect();
+    assert_eq!(lines[0], "G1|X1.5|F100");
+    assert_eq!(lines[1], "||");
+    // Only what is written counts: 1.501 and 1.5 are the same at two decimals.
+    assert_eq!(lines[2], "||");
+    assert_eq!(lines[3], "||F101");
+    assert_eq!(lines[4], "X1.5|");
+    assert_eq!(lines[5], "X1.5");
+    assert_eq!(lines[6], "|G2|");
+}
+
+#[test]
+fn modal_values_are_forgotten_at_each_operation() {
+    let post = load("const g = modal('G'); function onOperationStart(op) { write(op.name + ' ' + g.format(1) + g.format(1)); }");
+    let text = text_of(&post, &machining_program());
+    let starts: Vec<&str> = text.lines().filter(|l| l.starts_with("Contour") || l.starts_with("Pocket")).collect();
+    assert_eq!(starts, ["Contour G1", "Pocket G1"]);
+}
+
+#[test]
+fn comments_are_made_safe() {
+    let post = load(
+        r#"function onProgramStart() {
+            comment("plain (nested) text");
+            comment("line\nbreak\r\n(and) café");
+            comment("a".repeat(300));
+            comment(42);
+          }"#,
+    );
+    let text = text_of(&post, &arc_program());
+    let lines: Vec<&str> = text.lines().take(4).collect();
+    assert_eq!(lines[0], "(plain nested text)");
+    assert_eq!(lines[1], "(line?break?and caf?)");
+    assert_eq!(lines[2], format!("({})", "a".repeat(120)));
+    assert_eq!(lines[3], "(42)");
+    // A semicolon style, and a post with no comments at all.
+    let semi = script("function onProgramStart() { comment('a ; b\\n(c)'); }").replace("{ open: \"(\", close: \")\" }", "{ open: \"; \", close: \"\" }");
+    let text = text_of(&JsPost::load_with(&semi, small()).unwrap(), &arc_program());
+    assert_eq!(text.lines().next(), Some("; a  b?(c)"));
+    let none = script("function onProgramStart() { comment('gone'); block('M0'); }").replace("comment: { open: \"(\", close: \")\" }", "comment: null");
+    let text = text_of(&JsPost::load_with(&none, small()).unwrap(), &arc_program());
+    assert_eq!(text.lines().next(), Some("M0"));
+}
+
+#[test]
+fn arcs_carry_the_right_centre_and_sweep() {
+    let post = load(
+        r#"function onArc(m) {
+            write(["ARC", m.ccw ? "ccw" : "cw", fmt(m.x), fmt(m.y), fmt(m.cx), fmt(m.cy), fmt(m.i), fmt(m.j), fmt(m.sweep, { decimals: 5 }), m.plane,
+              fmt(m.from.x) + "," + fmt(m.from.y)].join(" "));
+          }"#,
+    );
+    let text = text_of(&post, &arc_program());
+    let arcs: Vec<&str> = text.lines().filter(|l| l.starts_with("ARC")).collect();
+    assert_eq!(arcs.len(), 2);
+    // From (10, 0) round (0, 0) to (0, 10): centre relative to the start is (-10, 0), a quarter turn.
+    assert_eq!(arcs[0], "ARC ccw 0 10 0 0 -10 0 1.5708 XY 10,0");
+    // From (0, 10) round (0, 20) clockwise to (10, 20): centre (0, 20), I = 0, J = 10, three quarters of a turn.
+    assert_eq!(arcs[1], "ARC cw 10 20 0 20 0 10 -4.71239 XY 0,10");
+    // The bundled posts write the same I and J.
+    let program = arc_program();
+    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &program);
+    assert!(ngc.contains("G3 X0 Y10 I-10 J0 F600"), "{ngc}");
+    assert!(ngc.contains("G2 X10 Y20 I0 J10"), "{ngc}");
+    // The helix: Z written on the arc.
+    let mut helix = arc_program();
+    helix.operations[0].path.moves[4] = Move::Arc { to: Vec3::new(10.0, 20.0, -2.0), center: v(0.0, 20.0), ccw: false, feed: 600.0 };
+    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &helix);
+    assert!(ngc.contains("G2 X10 Y20 Z-2 I0 J10"), "{ngc}");
+}
+
+#[test]
+fn an_arc_that_rounds_to_a_full_circle_becomes_a_line() {
+    let mut p = arc_program();
+    p.operations[0].path.moves[3] = Move::Arc { to: Vec3::new(10.0, 0.0002, -1.0), center: v(0.0, 0.0), ccw: true, feed: 600.0 };
+    p.operations[0].path.moves.remove(4);
+    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &p);
+    assert!(!ngc.contains("G3 ") && !ngc.contains("G2 "), "{ngc}");
+}
+
+#[test]
+fn the_host_gives_the_events_what_the_docs_say() {
+    let post = load(
+        r#"function onProgramStart(p) { write("P " + [p.name, p.workOffset, p.operationCount, p.units].join("|")); }
+        function onOperationStart(o) { write("O " + [o.index, o.name, o.previousTool, o.spindleRpm, o.coolant].join("|")); }
+        function onToolChange(t, o) { write("T " + [t.number, t.kind, t.kindLabel, t.diameter, t.fluteLength, t.flutes, o.name].join("|")); }
+        function onSpindle(r, o) { write("S " + r + " " + o.name); }
+        function onCoolant(on, o) { write("C " + on + " " + o.name); }
+        function onOperationEnd(o) { write("E " + o.name); }
+        function onProgramEnd(p) { write("END " + p.name); }"#,
+    );
+    let text = text_of(&post, &machining_program());
+    let events: Vec<&str> = text.lines().filter(|l| l.split(' ').next().is_some_and(|w| ["P", "O", "T", "S", "C", "E", "END"].contains(&w))).collect();
+    assert_eq!(
+        events,
+        [
+            "P Plate (rev 2)|2|2|mm",
+            "O 0|Contour||12000|true",
+            "T 1|flat_endmill|flat end mill|6|20|2|Contour",
+            "S 12000 Contour",
+            "C true Contour",
+            "E Contour",
+            // Coolant goes off before the tool change, and the spindle is set again after it.
+            "O 1|Pocket|1|12000|false",
+            "C false Pocket",
+            "T 2|flat_endmill|flat end mill|4|20|2|Pocket",
+            "S 12000 Pocket",
+            "E Pocket",
+            "END Plate (rev 2)",
+        ]
+    );
+}
+
+#[test]
+fn units_are_converted_before_the_events() {
+    let source = script("function onProgramStart() { block('G20'); }").replace("units: \"mm\"", "units: \"inch\"").replace("decimals: 3", "decimals: 4");
+    let post = JsPost::load_with(&source, small()).unwrap();
+    assert_eq!(post.info().units, Units::Inch);
+    let text = text_of(&post, &arc_program());
+    // 10 mm is 0.3937 inch; 200 mm/min is 7.874 in/min.
+    assert!(text.contains("G0 X0.3937 Y0 Z0.0787"), "{text}");
+    assert!(text.contains("F7.874"), "{text}");
+    let rb = readback(&text, &arc_program(), &post.readback_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+}
+
+#[test]
+fn output_is_deterministic_and_has_no_clock_or_chance() {
+    let post = load(
+        r#"function onProgramStart() {
+            write("R " + [Math.random(), Math.random()].join(" "));
+            write("D " + Date.now() + " " + new Date().getTime() + " " + new Date(86400000).getTime());
+          }"#,
+    );
+    let a = text_of(&post, &arc_program());
+    let b = text_of(&post, &arc_program());
+    assert_eq!(a, b);
+    assert!(a.lines().nth(1).is_some_and(|l| l == "D 0 0 86400000"), "{a}");
+    let r: Vec<f64> = a.lines().next().unwrap().split(' ').skip(1).map(|s| s.parse().unwrap()).collect();
+    assert!(r.iter().all(|x| (0.0..1.0).contains(x)) && r[0] != r[1]);
+    // A loaded post is reusable and its runs do not leak state into each other.
+    let ngc = JsPost::builtin("linuxcnc").unwrap();
+    let p = machining_program();
+    let first = ngc.encode(&p).unwrap();
+    assert_eq!(first, ngc.encode(&p).unwrap());
+    assert_eq!(first, JsPost::builtin("linuxcnc").unwrap().encode(&p).unwrap());
+}
+
+#[test]
+fn properties_override_defaults_and_unknown_ones_are_refused() {
+    let post = load("function onProgramStart() { write([property('a'), property('s'), property('on')].join(' ')); }");
+    assert_eq!(text_of(&post, &arc_program()).lines().next(), Some("1 x true"));
+    let mut props = Map::new();
+    props.insert("a".into(), json!(7));
+    props.insert("on".into(), Value::Bool(false));
+    let text = post.encode_with(&arc_program(), &props).unwrap().text;
+    assert_eq!(text.lines().next(), Some("7 x false"));
+    props.insert("nope".into(), json!(1));
+    assert!(post.encode_with(&arc_program(), &props).unwrap_err().to_string().contains("nope"));
+    let mut wrong = Map::new();
+    wrong.insert("a".into(), json!("seven"));
+    assert!(post.encode_with(&arc_program(), &wrong).is_err());
+    let late = load("function onProgramStart() { property('missing'); }");
+    assert!(late.encode(&arc_program()).is_err());
+    // The bundled posts take their options this way.
+    let ngc = JsPost::builtin("linuxcnc").unwrap();
+    let mut no_comp = Map::new();
+    no_comp.insert("toolLengthComp".into(), json!(false));
+    no_comp.insert("endMove".into(), json!("g53z"));
+    let text = ngc.encode_with(&machining_program(), &no_comp).unwrap().text;
+    assert!(!text.contains("G43") && text.contains("G53 G0 Z0"), "{text}");
+    let mut bad = Map::new();
+    bad.insert("endMove".into(), json!("sideways"));
+    assert!(ngc.encode_with(&machining_program(), &bad).is_err());
+}
+
+#[test]
+fn linuxcnc_writes_the_program_the_way_the_controller_reads_it() {
+    let text = text_of(&JsPost::builtin("linuxcnc").unwrap(), &machining_program());
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "(Plate (rev 2))".replace("(rev 2)", "rev 2"));
+    assert_eq!(lines[1], "G17 G21 G40 G49 G80 G90 G94");
+    assert_eq!(lines[2], "G55");
+    assert_eq!(lines[3], "(Contour: T1 D6 flat end mill)");
+    assert_eq!(&lines[4..8], ["M5", "T1 M6", "G43 H1", "S12000 M3"]);
+    assert_eq!(lines[8], "M8");
+    assert!(text.contains("(Pocket: T2 D4 flat end mill)"));
+    let pocket_at = lines.iter().position(|l| l.starts_with("(Pocket")).unwrap();
+    // Coolant off, spindle stop, tool change, new length, spindle on.
+    assert_eq!(&lines[pocket_at + 1..pocket_at + 6], ["M9", "M5", "T2 M6", "G43 H2", "S12000 M3"]);
+    assert_eq!(&lines[lines.len() - 2..], ["M5", "M30"]);
+    // No diagonal rapids.
+    assert!(lines.iter().all(|l| !(l.starts_with("G0 ") && l.contains('X') && l.contains('Z'))), "diagonal rapid in {text}");
+    // Nothing but printable ASCII, one block per line.
+    assert!(text.is_ascii() && !text.contains("\r"));
+}
+
+#[test]
+fn grbl_pauses_for_a_manual_tool_change() {
+    let text = text_of(&JsPost::builtin("grbl").unwrap(), &machining_program());
+    assert!(text.contains("(Tool change: T2 flat end mill D4)\nM0\nS12000 M3"), "{text}");
+    assert!(text.contains("(Tool change: T1 flat end mill D6)\nM0"), "{text}");
+    assert!(!text.contains("M6") && !text.contains("G43") && !text.contains(';'), "{text}");
+    assert!(!text.contains("M8") && !text.contains("M9"));
+    assert!(text.trim_end().ends_with("M5\nM30"));
+    let mut props = Map::new();
+    props.insert("coolant".into(), json!(true));
+    props.insert("pauseForToolChange".into(), json!(false));
+    let text = JsPost::builtin("grbl").unwrap().encode_with(&machining_program(), &props).unwrap().text;
+    assert!(text.contains("M8") && text.contains("M9") && !text.contains("M0"), "{text}");
+}
+
+#[test]
+fn bundled_posts_read_back_within_tolerance() {
+    for program in [machining_program(), arc_program()] {
+        for name in BUILTIN {
+            let post = JsPost::builtin(name).unwrap();
+            let code = post.encode(&program).unwrap();
+            assert_eq!(code.extension, post.info().extension);
+            let rb = readback(&code.text, &program, &post.readback_post()).unwrap();
+            assert!(rb.within(), "{name}: {rb:?}");
+            assert!((rb.cut_length - rb.planned_cut_length).abs() < 0.1, "{name}: {rb:?}");
+            assert!(rb.max_deviation < 0.01, "{name}: {rb:?}");
+        }
+    }
+}
+
+#[test]
+fn a_post_is_a_machine_output() {
+    use solidcraft_machining::MachineOutput;
+    let post = JsPost::builtin("grbl").unwrap();
+    assert_eq!((MachineOutput::name(&post), MachineOutput::extension(&post)), ("GRBL", "nc"));
+    let boxed: Box<dyn MachineOutput> = Box::new(post);
+    assert!(boxed.encode(&arc_program()).unwrap().text.contains("G3"));
+}
+
+#[test]
+fn a_program_the_post_cannot_hold_is_refused() {
+    let post = JsPost::builtin("linuxcnc").unwrap();
+    let empty = Program { name: "x".into(), operations: vec![], work_offset: None };
+    assert!(post.encode(&empty).is_err());
+    let mut p = arc_program();
+    p.work_offset = Some(7);
+    assert!(post.encode(&p).is_err());
+    let mut p = arc_program();
+    p.operations[0].spindle_rpm = 0.0;
+    assert!(post.encode(&p).is_err());
+}

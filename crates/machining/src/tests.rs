@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use solidcore_record::{Loop2, Region2, Vec2, Vec3};
+use cad_values::{Loop2, Region2, Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use super::*;

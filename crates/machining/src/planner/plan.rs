@@ -12,7 +12,7 @@ use raygeo::ops::assembly::profile::{ProfileKind, ProfileRampSpec, ProfileSpec};
 use raygeo::ops::container::Ops;
 use raygeo::ops::part::part::Part;
 use raygeo::ops::types::CutDirection;
-use solidcore_record::{Region2, Vec3};
+use cad_values::{Region2, Vec3};
 
 use crate::Result;
 use crate::params::{ContourParams, Side};

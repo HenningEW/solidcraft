@@ -1,0 +1,17 @@
+[package]
+name = "solidcraft-machining-js"
+description = "SolidCraft manufacturing: JavaScript post processors (sandboxed Boa runtime) for G-code and other machine languages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidcraft-machining = { workspace = true }
+cad-values = { workspace = true }
+# Pure Rust JavaScript engine (MIT/Unlicense). No default features: no intl data, no
+# fetch/networking, no filesystem or module loaders are used.
+boa_engine = { version = "0.22", default-features = false }
+serde_json = { workspace = true }

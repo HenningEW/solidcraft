@@ -9,10 +9,20 @@ use serde::{Deserialize, Serialize};
 pub struct PostParams {
     /// The setup whose operations are posted.
     pub setup: String,
-    /// A built-in post (`rs274`, `LinuxCNC`, …) or the name of a post saved
-    /// on the design. Default: `rs274`.
+    /// A built-in JavaScript post (`linuxcnc`, `grbl`), a built-in declarative
+    /// post (`rs274`, `lnc`, …) or the name of a post saved on the design.
+    /// Default: `linuxcnc`.
     #[serde(default)]
     pub post: Option<String>,
+    /// The JavaScript text of a custom post. It wins over `post`. The script
+    /// runs in a sandbox with fixed limits and no access to files, network or
+    /// clock; see the machining-js crate for the API.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Options of a JavaScript post that override the defaults in its
+    /// `post.properties` (an unknown name is an error).
+    #[serde(default)]
+    pub properties: Option<serde_json::Map<String, serde_json::Value>>,
     /// The program's name. Default: the setup's name.
     #[serde(default)]
     pub program: Option<String>,

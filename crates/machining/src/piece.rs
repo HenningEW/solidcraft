@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use solidcore_record::{Seg2, Vec2};
+use cad_values::{Seg2, Vec2};
 use solidcraft_geom::prelude::*;
 
 /// A parameter within this of 0 or 1 counts as on the piece.

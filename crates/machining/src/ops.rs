@@ -4,7 +4,7 @@
 //! level, see [`planner`]), and checks the result with [`verify`] before
 //! returning it.
 
-use solidcore_record::{Region2, Vec3};
+use cad_values::{Region2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::check::verify;
@@ -184,7 +184,7 @@ fn prepare_stock(regions: &[Region2], stock: f64, tolerance: f64) -> Result<Vec<
             islands.extend(offset_regions(&[Region2 { outer: hole.clone(), holes: Vec::new() }], -stock, tolerance)?);
         }
         for outer in outers {
-            let inside: Vec<solidcore_record::Loop2> =
+            let inside: Vec<cad_values::Loop2> =
                 islands.iter().filter(|island| island.polyline(0.05).first().is_some_and(|p| outer.contains(*p))).cloned().collect();
             out.push(Region2 { outer, holes: inside });
         }

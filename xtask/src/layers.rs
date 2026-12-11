@@ -96,6 +96,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("render", Class::Layer(1)),
     // fork: manufacturing, toolpaths and machine code from 2D regions (no document, no kernel)
     ("machining", Class::Layer(1)),
+    // fork: JavaScript post processors for machining (sandboxed Boa); only the engine names it
+    ("machining-js", Class::Layer(2)),
     // multibody dynamics (rigid bodies, joints, forces, time integration; geom only)
     ("dynamics", Class::Layer(1)),
     ("doc", Class::Layer(2)),

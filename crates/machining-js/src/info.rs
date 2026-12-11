@@ -1,0 +1,119 @@
+//! What a post says about itself: the `post` object of its script.
+
+use serde_json::{Map, Value};
+use solidcraft_machining::{CamError, LineNumbers, Units};
+
+/// The delimiters of the post's comments: `(`…`)`, or `; ` and nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentDelimiters {
+    pub open: String,
+    pub close: String,
+}
+
+/// The `post` object of a script, checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostInfo {
+    pub name: String,
+    pub description: String,
+    /// File extension without the dot.
+    pub extension: String,
+    pub units: Units,
+    /// Decimals `fmt` writes by default, and the precision the readback allows for.
+    pub decimals: u8,
+    pub line_numbers: Option<LineNumbers>,
+    /// `None`: the post writes no comments.
+    pub comment: Option<CommentDelimiters>,
+    /// The default of every option, for the user to override.
+    pub properties: Map<String, Value>,
+}
+
+fn bad<T>(why: impl Into<String>) -> Result<T, CamError> {
+    Err(CamError::Invalid(format!("post: {}", why.into())))
+}
+
+fn text(v: &Value, field: &str, max: usize) -> Result<String, CamError> {
+    let Some(s) = v.as_str() else { return bad(format!("`{field}` must be text")) };
+    if s.chars().count() > max || s.chars().any(char::is_control) {
+        return bad(format!("`{field}` is longer than {max} characters or has control characters"));
+    }
+    Ok(s.to_string())
+}
+
+fn whole(v: &Value, field: &str, lo: u64, hi: u64) -> Result<u64, CamError> {
+    match v.as_u64() {
+        Some(n) if (lo..=hi).contains(&n) => Ok(n),
+        _ => bad(format!("`{field}` must be a whole number from {lo} to {hi}")),
+    }
+}
+
+impl PostInfo {
+    /// From the JSON `host.js` reports.
+    pub(crate) fn from_json(json: &str) -> Result<PostInfo, CamError> {
+        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(json) else { return bad("the post object could not be read") };
+        let get = |k: &str| m.get(k).filter(|v| !v.is_null());
+        let name = match get("name") {
+            Some(v) => text(v, "name", 64)?,
+            None => return bad("`name` is missing"),
+        };
+        if name.trim().is_empty() {
+            return bad("`name` is empty");
+        }
+        let description = get("description").map(|v| text(v, "description", 500)).transpose()?.unwrap_or_default();
+        let extension = match get("extension") {
+            Some(v) => text(v, "extension", 8)?,
+            None => "nc".into(),
+        };
+        if extension.is_empty() || !extension.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return bad("`extension` must be 1 to 8 letters or digits");
+        }
+        let units = match get("units").and_then(Value::as_str) {
+            Some("mm") => Units::Mm,
+            Some("inch") => Units::Inch,
+            _ => return bad("`units` must be \"mm\" or \"inch\""),
+        };
+        let decimals = match get("decimals") {
+            Some(v) => whole(v, "decimals", 0, 6)? as u8,
+            None => 3,
+        };
+        let line_numbers = match get("lineNumbers") {
+            None => None,
+            Some(Value::Object(n)) => Some(LineNumbers {
+                start: whole(n.get("start").unwrap_or(&Value::Null), "lineNumbers.start", 0, 999_999)? as u32,
+                step: whole(n.get("step").unwrap_or(&Value::Null), "lineNumbers.step", 1, 10_000)? as u32,
+            }),
+            Some(_) => return bad("`lineNumbers` must be null or { start, step }"),
+        };
+        let comment = match get("comment") {
+            None => None,
+            Some(Value::Object(c)) => {
+                let open = text(c.get("open").unwrap_or(&Value::Null), "comment.open", 8)?;
+                let close = c.get("close").map_or(Ok(String::new()), |v| text(v, "comment.close", 8))?;
+                if open.trim().is_empty() {
+                    return bad("`comment.open` must not be empty");
+                }
+                Some(CommentDelimiters { open, close })
+            }
+            Some(_) => return bad("`comment` must be null or { open, close }"),
+        };
+        let properties = match get("properties") {
+            None => Map::new(),
+            Some(Value::Object(p)) => {
+                if p.len() > 100 {
+                    return bad("a post has at most 100 properties");
+                }
+                if let Some((k, _)) = p.iter().find(|(_, v)| !(v.is_string() || v.is_number() || v.is_boolean())) {
+                    return bad(format!("property `{k}` must be text, a number or true/false"));
+                }
+                p.clone()
+            }
+            Some(_) => return bad("`properties` must be an object"),
+        };
+        let events = m.get("events").and_then(Value::as_object);
+        for needed in ["onRapid", "onLinear"] {
+            if !events.and_then(|e| e.get(needed)).and_then(Value::as_bool).unwrap_or(false) {
+                return bad(format!("the script defines no function `{needed}`"));
+            }
+        }
+        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties })
+    }
+}

@@ -1,6 +1,6 @@
 //! Safety rules every toolpath must keep, checked before a path leaves an operation.
 
-use solidcore_record::{Vec2, Vec3};
+use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::params::Heights;

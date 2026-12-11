@@ -32,7 +32,7 @@ fn cam(s: &mut Session) {
 
 #[test]
 fn schemas_and_the_key_check_agree() {
-    assert_keys(input_schema_for::<PostParams>(), &["post", "program", "setup"]);
+    assert_keys(input_schema_for::<PostParams>(), &["post", "program", "properties", "setup", "source"]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::ui_kit::{self, Container};
 pub const TAB: &str = "MANUFACTURE";
 
 /// The posts offered for output until JavaScript posts arrive.
-const POSTS: [&str; 3] = ["lnc", "grbl", "rs274"];
+const POSTS: [&str; 4] = ["linuxcnc", "grbl", "lnc", "rs274"];
 
 /// A step of the workspace, as its stage bar shows them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
