@@ -41,6 +41,7 @@ solidcraft-feature-cam = { path = "crates/feature-cam" }
 solidcraft-feature-forms = { path = "crates/feature-forms" }
 solidcraft-feature-contact = { path = "crates/feature-contact", default-features = false }
 solidcraft-sketch = { path = "crates/sketch", default-features = false }
+solidcraft-machining = { path = "crates/machining" }
 # The kernel router, and each crate that calls the kernel (the feature-*, sketch, io, exchange,
 # cadmpeg, doc, engine and mcp lines here), without their default `solidcore` feature: each app root
 # turns solidcore on in its own defaults, so the roots' `--no-default-features --features

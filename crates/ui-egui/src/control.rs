@@ -1637,6 +1637,8 @@ fn current_workspace(app: &SolveApp) -> &str {
         "drawing"
     } else if crate::render_workspace::active(app) {
         "render"
+    } else if crate::manufacture::active(app) {
+        "manufacture"
     } else {
         "design"
     }

@@ -198,6 +198,7 @@ pub mod log_file;
 mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
+pub mod manufacture;
 mod material_card_review;
 mod material_editor;
 
@@ -1026,6 +1027,7 @@ pub struct SolveApp {
     pub viewport: viewport::ViewportState,
     pub render_workspace: render_workspace::State,
     pub drawing_workspace: drawing_workspace::State,
+    pub manufacture: manufacture::State,
     pub tool: Option<tools::Tool>,
     pub(crate) ink_color: Option<[u8; 3]>,
     pub(crate) ink_diameter: f64,
@@ -1570,6 +1572,7 @@ impl SolveApp {
             viewport: viewport::ViewportState::default(),
             render_workspace,
             drawing_workspace: Default::default(),
+            manufacture: Default::default(),
             tool: None,
             ink_color: None,
             ink_diameter: solidcraft_engine::sketch::DEFAULT_INK_DIAMETER,
@@ -6380,6 +6383,9 @@ impl SolveApp {
         if render_workspace::active(self) {
             render_workspace::inspector_panel::owner_overlays(self, ui.ctx());
             render_ui::overlays(self, ui);
+        }
+        if manufacture::active(self) {
+            manufacture::overlays(self, ui);
         }
         // Refresh persistent chrome before the host's early confirmation pair.
         self.viewport.host_windows = ui_kit::Container::host_window_regions(ui.ctx());

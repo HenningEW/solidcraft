@@ -7787,6 +7787,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         visibility,
         drawings,
         next_component_color_index,
+        machining,
         plane_extents,
         view_frame,
         plugin_data,
@@ -7855,6 +7856,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *visibility == b.visibility
         && *drawings == b.drawings
         && *next_component_color_index == b.next_component_color_index
+        && *machining == b.machining
         && *plane_extents == b.plane_extents
         && *view_frame == b.view_frame
 }

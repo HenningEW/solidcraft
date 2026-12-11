@@ -6878,6 +6878,9 @@ pub struct Document {
     /// Plastic rules.
     #[serde(default, skip_serializing_if = "crate::plastic::PlasticSettings::is_empty")]
     pub plastic: crate::plastic::PlasticSettings,
+    /// Machining: tools, setups and 2D milling operations (toolpaths are not stored).
+    #[serde(default, skip_serializing_if = "crate::machining::CamSettings::is_empty")]
+    pub machining: crate::machining::CamSettings,
     /// Components that are standard parts (by component id): what to rebuild them from.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub parts: std::collections::BTreeMap<u64, StandardPart>,
@@ -7378,6 +7381,7 @@ impl Document {
             cable_routes: Vec::new(),
             sheet: Default::default(),
             plastic: Default::default(),
+            machining: Default::default(),
             configs: Default::default(),
             parts: Default::default(),
             gears: Default::default(),

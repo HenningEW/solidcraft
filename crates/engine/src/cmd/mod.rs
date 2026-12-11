@@ -284,6 +284,7 @@ pub(crate) mod joints;
 mod libraries;
 mod limit_warnings;
 mod machinability;
+mod machining;
 mod markups;
 pub mod mass_properties;
 mod material_properties;
@@ -892,6 +893,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(construct::COMMANDS.iter());
     v.extend(sheet::COMMANDS.iter());
     v.extend(plastic::COMMANDS.iter());
+    v.extend(machining::COMMANDS.iter());
     v.extend(frame::COMMANDS.iter());
     v.extend(forms_prototype::COMMANDS.iter());
     v.extend(frame_end_cap::COMMANDS.iter());

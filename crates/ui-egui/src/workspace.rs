@@ -69,6 +69,22 @@ pub fn enter(app: &mut crate::SolveApp, workspace: &str) -> Result<(), String> {
     if workspace.starts_with("plugin:") {
         return crate::plugin_workspaces::enter(app, workspace);
     }
+    // Fork: Manufacture shows the Model view with its own ribbon; any other workspace leaves it.
+    if workspace == "manufacture" {
+        if crate::manufacture::active(app) {
+            return Ok(());
+        }
+        if crate::drawing_workspace::active(app) || crate::render_workspace::active(app) {
+            enter(app, "design")?;
+        }
+        return crate::manufacture::enter(app, true);
+    }
+    if crate::manufacture::active(app) {
+        crate::manufacture::enter(app, false)?;
+        if workspace == "design" {
+            return Ok(());
+        }
+    }
     if !matches!(workspace, "design" | "render" | "drawing") {
         return Err(tr!(app, "ui.plugin_workspace.unknown").to_owned());
     }
@@ -1624,7 +1640,7 @@ pub fn sync_context(app: &mut crate::SolveApp) {
         sync_history(app);
         return;
     }
-    if crate::render_workspace::active(app) || crate::drawing_workspace::active(app) {
+    if crate::render_workspace::active(app) || crate::drawing_workspace::active(app) || crate::manufacture::active(app) {
         return;
     }
     let context = focused_sketch(app)

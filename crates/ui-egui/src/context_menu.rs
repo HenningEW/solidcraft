@@ -855,8 +855,9 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
             // Design, then Drawing (the owner's order), then Render: the workspaces there are. Ones still
             // to come aren't listed.
             let plugin = crate::plugin_workspaces::active_id(app).is_some();
+            let manufacturing = crate::manufacture::active(app);
             let mut items = vec![
-                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin {
+                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin || manufacturing {
                     ""
                 } else {
                     "current"
@@ -877,6 +878,12 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                     },
                 ),
             ];
+            items.push(
+                act("ui.workspace.manufacture", tr!(app, "manufacture.workspace"), "ws_design")
+                    .with(json!({"workspace":"manufacture"}))
+                    .key(if manufacturing { "current" } else { "" })
+                    .on(crate::workspace::switcher_available(app)),
+            );
             items.extend(crate::plugin_workspaces::switcher_items(app));
             items
         }
@@ -3090,7 +3097,7 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
                 app.preferences.library_sort = sort;
             }
         }
-        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing")
+        id if matches!(id, "ui.workspace" | "ui.workspace.design" | "ui.workspace.render" | "ui.workspace.drawing" | "ui.workspace.manufacture")
             || id.starts_with("ui.workspace.plugin:") =>
         {
             let result = p.get("workspace").and_then(Value::as_str).map_or(Ok(()), |workspace| crate::workspace::enter(app, workspace));

@@ -98,6 +98,7 @@ solidcraft-kernel = { workspace = true }
 cad-values = { workspace = true }
 cad-geom = { workspace = true }
 solidcraft-doc = { workspace = true }
+solidcraft-machining = { workspace = true }
 solidcraft-dynamics = { workspace = true }
 solidcraft-io = { workspace = true }
 # Palette-role SVG validation shared with the UI icon renderer.

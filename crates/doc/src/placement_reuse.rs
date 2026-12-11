@@ -1105,6 +1105,8 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         drawings: _,
         sheet,
         plastic,
+        // Machining settings never feed the timeline's geometry.
+        machining: _,
         parts,
         gears,
         links,
