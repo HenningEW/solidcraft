@@ -1,9 +1,9 @@
 //! #1080: fillets and chamfers that would run past the faces beside their edge. A convex blend
 //! running over a face's far edge into a pocket or a hole (a cliff) is built as if its faces went
 //! on and what it removes is cut from the body, so it never bridges the opening (the owner's
-//! blend-overflow decision, 237f0ae74); blends that would cross each other are refused as too
+//! blend-overflow decision, 237f0ae74); rounds that would cross each other are refused as too
 //! large, and the largest size that fits is found by searching ([`crate::fillet_max`],
-//! [`crate::chamfer_max`]).
+//! [`crate::chamfer_max`]); chamfers that cross meet in the valley or ridge between them.
 
 use cad_geom::det::DetMath;
 use solidcore_record::Vec3;
@@ -80,15 +80,27 @@ fn fillet_into_a_pocket_is_cut_by_it_and_one_that_fits_builds() {
 }
 
 /// A rib 4 mm wide: chamfers of its two top edges meet in the middle of its top face at 2 mm;
-/// past that they would cross each other. Neither reaches the far side's face below 4 mm,
-/// so only the two blends clash: refused as too large, and the largest that fits is 2 mm.
+/// past that they would cross each other. Rounds that would are refused as too large, the largest
+/// that fits 2 mm. Chamfers meet in a ridge: 3 on both top edges of the rib uses up its top, and
+/// the two 45° planes z = 17 + y and z = 21 − y meet 1 below it, at y = 2.
 #[test]
-fn chamfers_crossing_each_other_are_refused() {
+fn rounds_crossing_each_other_are_refused_and_chamfers_meet() {
     let rib = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 4.0, 20.0)).unwrap();
     let edges = [Vec3::new(20.0, 0.0, 20.0), Vec3::new(20.0, 4.0, 20.0)];
-    too_large(crate::chamfer(&rib, &edges, 3.0));
+    let roof = crate::chamfer(&rib, &edges, 3.0).unwrap();
+    assert!(roof.validity().is_empty(), "{:?}", roof.validity());
+    // Each side takes ∫₀² (3 − y) dy = 4 mm² of section along 40.
+    let v = crate::measure(&roof).unwrap().volume;
+    assert!((v - (3200.0 - 8.0 * 40.0)).abs() < 1e-6 * 3200.0, "{v}");
+    // At 4.5 one edge alone runs out through the far face and is cut there (10 mm² of section);
+    // both meet lower, at z = 17.5, taking ∫₀² (4.5 − y) dy = 7 mm² each.
+    let v = crate::measure(&crate::chamfer(&rib, &edges[..1], 4.5).unwrap()).unwrap().volume;
+    assert!((v - (3200.0 - 10.0 * 40.0)).abs() < 1e-6 * 3200.0, "{v}");
+    let low = crate::chamfer(&rib, &edges, 4.5).unwrap();
+    assert!(low.validity().is_empty(), "{:?}", low.validity());
+    let v = crate::measure(&low).unwrap().volume;
+    assert!((v - (3200.0 - 14.0 * 40.0)).abs() < 1e-6 * 3200.0, "{v}");
     too_large(crate::fillet(&rib, &edges, 3.0));
-    assert_eq!(crate::chamfer_max(&rib, &edges, 3.0).unwrap().map(|x| x.0), Some(2.0));
     assert_eq!(crate::fillet_max(&rib, &edges, 3.0, crate::FilletTurn::Mitre).unwrap().map(|x| x.0), Some(2.0));
     // Below half the width both build.
     let b = crate::chamfer(&rib, &edges, 1.5).unwrap();
@@ -98,6 +110,31 @@ fn chamfers_crossing_each_other_are_refused() {
     let want = 3200.0 - 2.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 2.25 * 40.0;
     let v = crate::measure(&b).unwrap().volume;
     assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
+}
+
+/// A 40 × 24 × 10 plate whose front top edge runs 1.5 from a hole of radius 10: the rim's chamfer
+/// by 1 and the front edge's cross. They meet in the valley between them, as the rim chamfered
+/// alone and then cut by the front edge's wedge (everything above the 45° plane through (y 0,
+/// z 9) and (y 1, z 10)) is, in either order of the picks, instead of being refused.
+#[test]
+fn a_rim_chamfer_crossing_a_straight_one_meets_it() {
+    use solidcore_record::{Loop2, Plane, Region2, Vec2};
+    let b = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 24.0, 10.0)).unwrap();
+    let hole = crate::build::cylinder(Vec3::new(20.0, 11.5, -1.0), Vec3::Z, 10.0, 12.0).unwrap();
+    let p = boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    let (front, rim) = (Vec3::new(5.0, 0.0, 10.0), Vec3::new(20.0, 1.5, 10.0));
+    let wedge = Region2 { outer: Loop2::polygon(&[Vec2::new(-1.0, 8.0), Vec2::new(2.0, 11.0), Vec2::new(-1.0, 11.0)]), holes: vec![] };
+    let wedge = crate::build::extrude(&Plane::YZ, &[wedge], -1.0, 41.0).unwrap().pop().unwrap();
+    let rimmed = crate::chamfer(&p, &[rim], 1.0).unwrap();
+    let want = crate::measure(&boolean(&rimmed, &wedge, BoolOp::Cut).unwrap().unwrap()).unwrap().volume;
+    let fronted = crate::measure(&crate::chamfer(&p, &[front], 1.0).unwrap()).unwrap().volume;
+    assert!(want < fronted && want < crate::measure(&rimmed).unwrap().volume);
+    for picks in [[front, rim], [rim, front]] {
+        let got = crate::chamfer(&p, &picks, 1.0).unwrap();
+        assert!(got.validity().is_empty(), "{:?}", got.validity());
+        let v = crate::measure(&got).unwrap().volume;
+        assert!((v - want).abs() < 1e-6 * want, "{v} for {want}");
+    }
 }
 
 /// Edges meeting at a corner mitre: their chamfers overlap there and are not refused for it.
@@ -142,4 +179,27 @@ fn a_round_through_the_wall_into_a_cavity_is_refused_and_a_smaller_one_builds() 
     let want = 16000.0 - 8.0 * 16.0 * 8.0 - (1.0 - std::f64::consts::FRAC_PI_4) * r * r * 20.0;
     let v = crate::measure(&f).unwrap().volume;
     assert!((v - want).abs() < 1e-6 * want, "{v} vs {want}");
+}
+
+/// A 32 × 24.1 × 10 plate with a round cutout (radius 11.42 about (13.5, 19.5)) opening at its
+/// back: the wall left of it is 2.08 thin at its thinnest. Chamfers of 1.5 on the top's left edge
+/// and the cutout's rim cross on that wall's top; they meet instead of being refused, the whole
+/// top loop too.
+#[test]
+fn chamfers_crossing_on_a_thin_wall_beside_a_cutout_meet() {
+    let (w, d, r) = (32.0, 24.102484472058375, 11.423659658795863);
+    let b = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(w, d, 10.0)).unwrap();
+    let hole = crate::build::cylinder(Vec3::new(13.5, 19.5, -1.0), Vec3::Z, r, 12.0).unwrap();
+    let p = boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    let before = crate::measure(&p).unwrap().volume;
+    let left = Vec3::new(0.0, 12.05, 10.0);
+    let rim = Vec3::new(13.5, 19.5 - r, 10.0);
+    let back = Vec3::new(1.522, d, 10.0);
+    let top = [left, Vec3::new(16.0, 0.0, 10.0), Vec3::new(w, 12.05, 10.0), Vec3::new(27.98, d, 10.0), rim, back];
+    for picks in [&[left, rim][..], &[left, rim, back][..], &top[..]] {
+        let got = crate::chamfer(&p, picks, 1.5).unwrap_or_else(|e| panic!("{} picks: {e}", picks.len()));
+        assert!(got.validity().is_empty(), "{:?}", got.validity());
+        let v = crate::measure(&got).unwrap().volume;
+        assert!(v < before && v > before - 400.0, "{} picks: {v} of {before}", picks.len());
+    }
 }
