@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::cycle::Cycle;
 use crate::path::Toolpath;
 use crate::post::Post;
 use crate::tool::Tool;
@@ -18,11 +19,18 @@ pub struct Operation {
     pub spindle_rpm: f64,
     pub coolant: bool,
     pub path: Toolpath,
+    /// The canned cycles inside `path` (drilling): which of its moves belong to which hole. A
+    /// post that knows canned cycles writes these; every other writes the plain moves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<Cycle>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     pub name: String,
+    /// A free comment for the program header (the setup's program comment); may be empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
     pub operations: Vec<Operation>,
     /// The work coordinate system the program runs in, numbered 1 to 6. Each
     /// backend maps the number to its own convention (a G-code post writes

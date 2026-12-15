@@ -15,8 +15,18 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod chamfer;
+mod chain;
 mod check;
+mod cutting;
+mod cycle;
+mod drill;
+mod face;
 mod gcode;
+mod lead;
+mod library;
+mod link;
+mod machine;
 mod offset;
 mod ops;
 mod params;
@@ -26,14 +36,23 @@ mod planner;
 mod post;
 mod program;
 mod readback;
+pub mod silhouette;
 mod tool;
 
-pub use check::verify;
+pub use check::{verify, verify_linked};
+pub use cutting::{Cutting, solve};
 pub use gcode::{emit, parse, work_offset_code};
+pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
+pub use machine::{Coolants, MACHINES_FORMAT, MAX_MACHINES, Machine, MachineLibrary, ROTARY_AXES, valid_key};
 pub use offset::offset_regions;
-pub use ops::{adaptive, contour, pocket};
-pub use params::{AdaptiveParams, ContourParams, Cut, Feeds, Heights, PocketParams, Side};
-pub use path::{Move, PathStats, Toolpath, arc_sweep};
+pub use chamfer::{ChamferPlan, chamfer, plan as chamfer_plan};
+pub use cycle::{CHIP_RETRACT, Cycle, CycleKind, PECK_CLEARANCE, expand as expand_cycle};
+pub use drill::{check_tool as check_drill_tool, drill, hole_depth, tip_length, tool_warning as drill_tool_warning};
+pub use face::face;
+pub use chain::{Chain, contour_chains};
+pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
+pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side};
+pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep};
 pub use post::{CommentStyle, LineNumbers, Post, Units};
 pub use program::{MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback};

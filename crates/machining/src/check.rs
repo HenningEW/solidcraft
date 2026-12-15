@@ -4,7 +4,7 @@ use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::params::Heights;
-use crate::path::{MAX_MOVES, Move, Toolpath};
+use crate::path::{CompMode, MAX_MOVES, Move, Toolpath};
 use crate::{CamError, Result};
 
 const TOL: f64 = 1e-6;
@@ -20,12 +20,19 @@ fn xy(p: Vec3) -> Vec2 {
 /// Checks the rules:
 /// - every coordinate is finite and every feed is above zero;
 /// - the path starts with a rapid to the clearance height or above;
-/// - a rapid that moves in XY stays at the retract height or above;
+/// - a rapid that moves in XY stays at the retract height or above (a level one may be lower when links are lifted);
 /// - a rapid below the retract height is vertical and stops above the deepest point already
 ///   cut at that position (a drill returning into its hole);
 /// - no move goes below the bottom height;
 /// - an arc starts and ends at the same distance from its centre.
 pub fn verify(path: &Toolpath, h: &Heights) -> Result<()> {
+    verify_linked(path, h, false)
+}
+
+/// [`verify`] for a path with lifted links: with `lifted`, a level rapid below the retract height
+/// (a link lifted a little above the cut) is allowed too. The link pass only writes one where it
+/// proved the move clear of the part and of uncut material.
+pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
     if path.moves.len() > MAX_MOVES {
         return Err(CamError::TooLarge(format!("the toolpath has more than {MAX_MOVES} moves")));
     }
@@ -51,7 +58,8 @@ pub fn verify(path: &Toolpath, h: &Heights) -> Result<()> {
                     continue;
                 };
                 if xy(from).dist(xy(to)) > 1e-9 {
-                    if from.z < h.retract - TOL || to.z < h.retract - TOL {
+                    let level = lifted && (from.z - to.z).abs() <= 1e-9;
+                    if (from.z < h.retract - TOL || to.z < h.retract - TOL) && !level {
                         return fail(i, "a rapid moves sideways below the retract height");
                     }
                     cut_here = None;
@@ -83,6 +91,11 @@ pub fn verify(path: &Toolpath, h: &Heights) -> Result<()> {
             Move::Dwell { seconds } => {
                 if !(seconds >= 0.0) || !seconds.is_finite() {
                     return fail(i, "a dwell must be 0 seconds or longer");
+                }
+            }
+            Move::Compensate { mode, d } => {
+                if mode != CompMode::Off && d == 0 {
+                    return fail(i, "cutter compensation needs the tool's offset number");
                 }
             }
         }

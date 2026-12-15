@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam tab tool</title>
+  <path d="M26 6L38 6L38 26L26 26Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22 26L42 26L42 56L22 56Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22 36L42 28M22 46L42 38M22 56L42 48" fill="none" stroke="#b9ddf8" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam setup</title>
+  <path d="M4.72 33.79L32 49.54L32 58.99L4.72 43.24Z" fill="#b8c3cf"/>
+  <path d="M59.28 33.79L32 49.54L32 58.99L59.28 43.24Z" fill="#8e9faf"/>
+  <path d="M32 18.04L59.28 33.79L32 49.54L4.72 33.79Z" fill="#e2e8ef"/>
+  <path d="M32 18.04L59.28 33.79L59.28 43.24L32 58.99L4.72 43.24L4.72 33.79Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4.72 33.79L32 49.54L59.28 33.79" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 49.54L32 58.99" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 27.49L47.46 36.41" fill="none" stroke="#34465b" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 27.49L16.54 36.41" fill="none" stroke="#34465b" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 27.49L32 5.44" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47.46 36.41L39.65 35.95L43.15 29.88Z" fill="#34465b"/>
+  <path d="M16.54 36.41L20.85 29.88L24.35 35.95Z" fill="#34465b"/>
+  <path d="M32 5.44L35.5 12.44L28.5 12.44Z" fill="#236ead"/>
+  <circle cx="32" cy="27.49" r="3.4" fill="#34465b"/>
+</svg>

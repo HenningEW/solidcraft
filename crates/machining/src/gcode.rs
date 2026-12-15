@@ -4,7 +4,8 @@
 use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
-use crate::path::{Move, arc_sweep};
+use crate::cycle::{Cycle, CycleKind, expand as expand_cycle};
+use crate::path::{CompMode, Move, arc_sweep};
 use crate::post::{CommentStyle, Post, Values, fill};
 use crate::program::Program;
 use crate::{CamError, Result, invalid};
@@ -265,6 +266,20 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                     let dwell = fill(&post.dwell, &values)?;
                     w.block(&dwell);
                 }
+                Move::Compensate { mode, d } => {
+                    if !post.cutter_compensation {
+                        return Err(CamError::Unsupported(format!(
+                            "post `{}` has no cutter radius compensation (G41/G42): let SolidCraft compensate in operation `{}`",
+                            plain(&post.name),
+                            plain(&op.name)
+                        )));
+                    }
+                    match mode {
+                        CompMode::Left => w.block(&format!("G41 D{d}")),
+                        CompMode::Right => w.block(&format!("G42 D{d}")),
+                        CompMode::Off => w.block("G40"),
+                    }
+                }
             }
         }
     }
@@ -310,7 +325,7 @@ fn words(line: &str, n: usize) -> Result<Vec<(char, f64)>> {
 }
 
 /// Reads the motion of a G-code program in absolute coordinates: `G0`–`G3` with `X Y Z I J F`,
-/// `G4 P`, `G20`/`G21`. Everything else (spindle, tools, coolant, offsets) is skipped. The
+/// `G4 P`, `G20`/`G21`, and the compensation codes `G40`/`G41`/`G42`. Everything else (spindle, tools, coolant, offsets) is skipped. The
 /// result is in millimetres and mm/min.
 pub fn parse(text: &str) -> Result<Vec<Move>> {
     let mut units = 1.0;
@@ -319,6 +334,10 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
     let (mut x, mut y, mut z): (Option<f64>, Option<f64>, Option<f64>) = (None, None, None);
     let mut pos: Option<Vec3> = None;
     let mut moves = Vec::new();
+    // Canned cycle state: the active cycle, its modal R, Q and P words and bottom, and G99.
+    let mut canned: Option<CycleKind> = None;
+    let (mut cr, mut cq, mut cp, mut cz): (Option<f64>, f64, f64, Option<f64>) = (None, 0.0, 0.0, None);
+    let mut to_r = false;
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
         if n > MAX_LINES {
@@ -326,6 +345,7 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
         }
         let ws = words(line, n)?;
         let mut dwell = false;
+        let mut comp: Option<CompMode> = None;
         for &(c, v) in &ws {
             if c != 'G' {
                 continue;
@@ -336,13 +356,30 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
                 20 => mode = Some(2),
                 30 => mode = Some(3),
                 40 => dwell = true,
+                400 => comp = Some(CompMode::Off),
+                410 => comp = Some(CompMode::Left),
+                420 => comp = Some(CompMode::Right),
                 200 => units = 25.4,
                 210 => units = 1.0,
+                800 => {
+                    canned = None;
+                    mode = None;
+                }
+                980 => to_r = false,
+                990 => to_r = true,
+                g if CycleKind::from_g_code(g / 10).is_some() && g % 10 == 0 => {
+                    canned = CycleKind::from_g_code(g / 10);
+                    mode = None;
+                }
                 910 => return Err(CamError::Parse(n, "not supported yet: incremental coordinates (G91)".into())),
                 _ => {}
             }
         }
         let word = |letter: char| ws.iter().find(|(c, _)| *c == letter).map(|(_, v)| *v);
+        if let Some(mode) = comp {
+            let d = word('D').map_or(0, |v| v.max(0.0).round() as u32);
+            moves.push(Move::Compensate { mode, d: if mode == CompMode::Off { 0 } else { d } });
+        }
         if dwell {
             // `G4 P` in seconds as this crate's own posts write it, or `G04 X` in seconds.
             moves.push(Move::Dwell { seconds: word('X').or(word('P')).unwrap_or(0.0).max(0.0) });
@@ -352,6 +389,46 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
             feed = Some(f * units);
         }
         let (tx, ty, tz, ti, tj) = (word('X'), word('Y'), word('Z'), word('I'), word('J'));
+        if let Some(kind) = canned {
+            if tx.is_none() && ty.is_none() && tz.is_none() {
+                continue;
+            }
+            x = tx.map(|v| v * units).or(x);
+            y = ty.map(|v| v * units).or(y);
+            cz = tz.map(|v| v * units).or(cz);
+            cr = word('R').map(|v| v * units).or(cr);
+            cq = word('Q').map_or(cq, |v| v * units);
+            cp = word('P').map_or(cp, |v| v.max(0.0));
+            let (Some(px), Some(py), Some(pz), Some(r), Some(bottom)) = (x, y, z, cr, cz) else {
+                return Err(CamError::Parse(n, "a canned cycle needs X, Y, Z, R and the current height".into()));
+            };
+            let Some(f) = feed.filter(|f| *f > 0.0) else { return Err(CamError::Parse(n, "a cutting move without a feed rate".into())) };
+            let cycle = Cycle {
+                kind,
+                x: px,
+                y: py,
+                clearance: pz,
+                retract: r,
+                top: r,
+                bottom,
+                peck: cq,
+                chip_retract: crate::cycle::CHIP_RETRACT,
+                dwell: cp,
+                feed: f,
+                pitch: None,
+                return_to_r: to_r,
+                first_move: 0,
+                move_count: 0,
+                expanded: false,
+            };
+            let part = expand_cycle(&cycle, pos);
+            if let Some(end) = part.iter().rev().find_map(Move::target) {
+                z = Some(end.z);
+                pos = Some(end);
+            }
+            moves.extend(part);
+            continue;
+        }
         if tx.is_none() && ty.is_none() && tz.is_none() && ti.is_none() && tj.is_none() {
             continue;
         }

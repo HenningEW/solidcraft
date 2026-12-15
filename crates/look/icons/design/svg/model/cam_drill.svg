@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam drill</title>
+  <path d="M1.52 35.58L32 53.18L32 61.98L1.52 44.38Z" fill="#b8c3cf"/>
+  <path d="M62.48 35.58L32 53.18L32 61.98L62.48 44.38Z" fill="#8e9faf"/>
+  <path d="M32 17.98L62.48 35.58L32 53.18L1.52 35.58Z" fill="#e2e8ef"/>
+  <path d="M32 17.98L62.48 35.58L62.48 44.38L32 61.98L1.52 44.38L1.52 35.58Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25.32 35.58A6.68 3.86 0 1 0 38.68 35.58A6.68 3.86 0 1 0 25.32 35.58Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.77 3.9L28.77 14.46A3.23 1.87 0 0 0 35.23 14.46L35.23 3.9Z" fill="#b8c3cf"/>
+  <path d="M33.13 3.9L33.13 16.21A3.23 1.87 0 0 0 35.23 14.46L35.23 3.9Z" fill="#8e9faf"/>
+  <path d="M28.77 3.9L28.77 14.46A3.23 1.87 0 0 0 35.23 14.46L35.23 3.9Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.77 3.9A3.23 1.87 0 1 0 35.23 3.9A3.23 1.87 0 1 0 28.77 3.9Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.77 14.46L28.77 30.3A3.23 1.87 0 0 0 35.23 30.3L35.23 14.46Z" fill="#328bd3"/>
+  <path d="M33.13 14.46L33.13 32.05A3.23 1.87 0 0 0 35.23 30.3L35.23 14.46Z" fill="#236ead"/>
+  <path d="M28.77 14.46L28.77 30.3A3.23 1.87 0 0 0 35.23 30.3L35.23 14.46Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.77 14.46A3.23 1.87 0 1 0 35.23 14.46A3.23 1.87 0 1 0 28.77 14.46Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.93 17.01L35.07 15.23" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.93 21.76L35.07 19.98" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.93 26.51L35.07 24.73" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.77 30.3L35.23 30.3L32 36.02Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

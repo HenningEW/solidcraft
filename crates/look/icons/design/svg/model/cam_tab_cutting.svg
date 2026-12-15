@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam tab cutting</title>
+  <path d="M43.2 15.1A18 18 0 1 0 50 32" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M50 22L56 33L44 33Z" fill="#236ead"/>
+  <circle cx="32" cy="32" r="6" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

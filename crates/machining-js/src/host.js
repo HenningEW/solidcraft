@@ -26,7 +26,7 @@
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onDwell", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -283,7 +283,9 @@
   function operation(opJson) {
     var op = JSON.parse(opJson);
     var moves = op.moves;
+    var cycles = op.cycles || [];
     delete op.moves;
+    delete op.cycles;
     H.lastOp = op;
     H.modals.forEach(function (m) { m.reset(); });
     call("onOperationStart", op);
@@ -302,7 +304,36 @@
       H.coolant = op.coolant;
     }
     var from = null;
+    var nextCycle = 0;
+    var handledEnd = -1;
+    // A tap written as single blocks: the move that feeds back out, where the spindle turns round.
+    var tapOut = -1;
     for (var k = 0; k < moves.length; k++) {
+      var cyc = nextCycle < cycles.length ? cycles[nextCycle] : null;
+      if (cyc && cyc.first === k) {
+        nextCycle++;
+        if (cyc.expanded) {
+          // Single blocks: the post never sees a cycle, only its moves (a tap also its reversal).
+          tapOut = -1;
+          if (cyc.type === "tap") {
+            for (var q = k + cyc.count - 1; q >= k; q--) {
+              if (moves[q][0] === 1) { tapOut = q; break; }
+            }
+          }
+        } else if (H.ev.onCycle) {
+          cyc.repeat = cyc.repeat && handledEnd === k;
+          cyc.from = from;
+          var handled = H.ev.onCycle(cyc);
+          if (handled !== false) {
+            var lastMove = moves[k + cyc.count - 1];
+            if (lastMove && lastMove.length > 3 && lastMove[0] !== 3) { from = { x: lastMove[1], y: lastMove[2], z: lastMove[3] }; }
+            else { from = { x: cyc.x, y: cyc.y, z: cyc.endZ }; }
+            handledEnd = k + cyc.count;
+            k += cyc.count - 1;
+            continue;
+          }
+        }
+      }
       var m = moves[k];
       var t = m[0];
       if (t === 3) {
@@ -310,7 +341,16 @@
         H.ev.onDwell(m[1]);
         continue;
       }
+      if (t === 4) {
+        need("onCompensation", "cutter radius compensation (G41/G42): let SolidCraft compensate in this operation, or use a post that supports it");
+        H.ev.onCompensation({ mode: ["off", "left", "right"][m[1]], d: m[2], from: from });
+        continue;
+      }
       var mv = { x: m[1], y: m[2], z: m[3], from: from };
+      if (k === tapOut) {
+        need("onSpindleReverse", "tapping as single blocks (the spindle turns round at the bottom)");
+        H.ev.onSpindleReverse(true, H.lastOp);
+      }
       if (t === 0) {
         mv.type = "rapid"; mv.feed = null;
         need("onRapid", "a rapid move");
@@ -326,6 +366,7 @@
         H.ev.onArc(mv);
       }
       from = { x: mv.x, y: mv.y, z: mv.z };
+      if (k === tapOut) { H.ev.onSpindleReverse(false, H.lastOp); }
     }
     call("onOperationEnd", op);
   }

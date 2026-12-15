@@ -270,6 +270,38 @@ fn segmented_click_changes_selection_and_keeps_all_choices_visible() {
     }
 }
 
+/// Page tabs are always tabs, never the dropdown the other choices fall back to when their words do
+/// not fit, with their words or with a symbol each; a click on any tab changes the page.
+#[test]
+fn page_tabs_stay_tabs_when_narrow_and_a_click_changes_the_page() {
+    let labels = ["Werkzeug", "Konturen", "Höhen", "Optionen"];
+    let targets = ["tabs:a", "tabs:b", "tabs:c", "tabs:d"];
+    for icons in [&[][..], &["cam_machine"; 4][..]] {
+        let ctx = crate::test_support::context();
+        registry::clear_handles();
+        let mut selected = 0;
+        let mut draw = |ui: &mut Ui| {
+            ui.allocate_ui(egui::vec2(90.0, 60.0), |ui| {
+                segmented(
+                    ui,
+                    &mut selected,
+                    &labels,
+                    Segments { page_switch: true, targets: &targets, icons, icon_only: !icons.is_empty(), ..Default::default() },
+                );
+            });
+        };
+        frame(&ctx, vec![], &mut draw);
+        frame(&ctx, vec![], &mut draw);
+        for target in targets {
+            assert!(registry::handle_at(target).is_some(), "{target} is a tab, icons {}", icons.len());
+        }
+        let pos = registry::handle_at("tabs:c").expect("tab");
+        frame(&ctx, pointer(pos, true), &mut draw);
+        frame(&ctx, pointer(pos, false), &mut draw);
+        assert_eq!(selected, 2, "icons {}", icons.len());
+    }
+}
+
 #[test]
 fn optional_field_keeps_empty_default_and_options_use_two_columns() {
     let ctx = crate::test_support::context();

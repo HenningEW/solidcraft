@@ -4,11 +4,23 @@
     "2D Pocket": "2D Pocket",
     "Adaptive Clear": "Adaptive Clear",
     "CAM Setup": "CAM Setup",
+    "Chamfer": "Chamfer",
     "Define Tool": "Define Tool",
+    "Drilling": "Drilling",
+    "Face Milling": "Face Milling",
+    "Find Holes": "Find Holes",
     "List CAM": "List CAM",
+    "List Machines": "List Machines",
+    "List Posts": "List Posts",
+    "List Tool Library": "List Tool Library",
     "Post Process": "Post Process",
     "Remove CAM Operation": "Remove CAM Operation",
-    "Remove Tool": "Remove Tool"
+    "Remove Machine": "Remove Machine",
+    "Remove Tool": "Remove Tool",
+    "Remove Tool from Library": "Remove Tool from Library",
+    "Save Machine": "Save Machine",
+    "Save Tool to Library": "Save Tool to Library",
+    "Tapping": "Tapping"
   },
   "ar": {
     "2D Contour": "كنتور ثنائي الأبعاد",
@@ -64,5 +76,19 @@
     "Post Process": "后处理",
     "Remove CAM Operation": "移除 CAM 操作",
     "Remove Tool": "移除刀具"
+  },
+  "de": {
+    "Chamfer": "Fasen",
+    "Drilling": "Bohren",
+    "Face Milling": "Planfräsen",
+    "Find Holes": "Bohrungen finden",
+    "List Machines": "Maschinen auflisten",
+    "List Posts": "Postprozessoren auflisten",
+    "List Tool Library": "Werkzeugbibliothek auflisten",
+    "Remove Machine": "Maschine entfernen",
+    "Remove Tool from Library": "Werkzeug aus Bibliothek entfernen",
+    "Save Machine": "Maschine speichern",
+    "Save Tool to Library": "Werkzeug in Bibliothek speichern",
+    "Tapping": "Gewindebohren"
   }
 }

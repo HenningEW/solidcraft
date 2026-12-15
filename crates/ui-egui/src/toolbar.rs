@@ -1536,7 +1536,7 @@ fn ribbon_tabs(app: &mut SolveApp, ui: &mut egui::Ui, row: Rect) -> Option<bool>
 }
 
 pub(crate) fn shell_cards(app: &SolveApp, available: Rect) -> crate::ui_kit::Cards {
-    if crate::render_workspace::active(app) || crate::manufacture::active(app) {
+    if crate::render_workspace::active(app) {
         crate::ui_kit::StageBar::cards(available, app.ui.layout)
     } else {
         crate::ui_kit::Cards::new(available, app.ui.layout, reserved_height(app), WORKSPACE_WIDTH)
@@ -1589,7 +1589,7 @@ pub(crate) fn pop_out_ribbon(app: &mut SolveApp, ui: &mut egui::Ui, content: Rec
     let t = Tokens::get();
     let layout = app.ui.layout;
     let floating = Container::for_layout(layout, Surface::Panel).floating();
-    let render = crate::render_workspace::active(app) || crate::manufacture::active(app);
+    let render = crate::render_workspace::active(app);
     let (height, margin) = if render {
         (crate::ui_kit::StageBar::HEIGHT, crate::ui_kit::StageBar::gap(layout))
     } else {
@@ -2226,7 +2226,7 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
             } else if render {
                 "ws_render"
             } else if manufacture {
-                "ws_design"
+                "ws_manufacture"
             } else if drawing {
                 "ws_drawing"
             } else {
@@ -2238,7 +2238,7 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
             floating,
             labels,
             folded,
-            stage: render || manufacture,
+            stage: render,
             accent: if render { solidcraft_theme::TabAccent::current(ui.ctx()).color } else { t.accent },
             handle_rect: "workspace_switcher",
             handle_target: "ribbon:workspace",
@@ -2256,10 +2256,6 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
         }
         if render {
             crate::render_ui::stage_bar(app, ui, cards.ribbon);
-            return None;
-        }
-        if manufacture {
-            crate::manufacture::stage_bar(app, ui, cards.ribbon);
             return None;
         }
         let tab_click = ribbon_tabs(app, ui, Rect::from_min_max(pos2(ribbon_left, r.top()), pos2(r.right(), r.top() + TAB_ROW_HEIGHT)));

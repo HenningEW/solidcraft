@@ -2,94 +2,62 @@
 //! toolpaths drawn over the view, and machine code out. Everything it changes goes through the
 //! `machining.*` commands, so a script or an agent does exactly what its buttons do.
 
-use egui::{Color32, Rect, Stroke, vec2};
+use egui::{Color32, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::SolveApp;
-use crate::ui_kit::{self, Container};
 
-/// The ribbon tab the workspace holds while it is shown.
-pub const TAB: &str = "MANUFACTURE";
-
-/// The posts offered for output until JavaScript posts arrive.
-const POSTS: [&str; 4] = ["linuxcnc", "grbl", "lnc", "rs274"];
-
-/// A step of the workspace, as its stage bar shows them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Stage {
-    #[default]
-    Setup,
-    Operations,
-    Output,
-}
-
-impl Stage {
-    const ALL: [Stage; 3] = [Stage::Setup, Stage::Operations, Stage::Output];
-
-    fn label(self) -> &'static str {
-        match self {
-            Stage::Setup => "manufacture.stage_setup",
-            Stage::Operations => "manufacture.stage_operations",
-            Stage::Output => "manufacture.stage_output",
-        }
-    }
-}
+/// The ribbon tab the workspace opens on; its others are [`crate::workspace::MANUFACTURE_TABS`].
+pub const TAB: &str = "CAM SETUP";
 
 /// One operation's toolpath as the view draws it, in model coordinates.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShownOp {
+    /// The setup the operation belongs to.
+    pub setup: String,
     pub name: String,
-    pub tool: u64,
     pub error: Option<String>,
     pub rapid: Vec<Vec<[f64; 3]>>,
     pub feed: Vec<Vec<[f64; 3]>>,
+    /// The feed moves that change height (plunges, ramps), which are also in `feed`.
+    pub plunge: Vec<Vec<[f64; 3]>>,
     pub cut_length: f64,
-}
-
-/// A new tool as typed into the Setup row.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ToolDraft {
-    pub number: u32,
-    pub diameter: f64,
-    pub flutes: u32,
-    pub rpm: f64,
-    pub feed: f64,
-}
-
-impl Default for ToolDraft {
-    fn default() -> Self {
-        Self { number: 1, diameter: 6.0, flutes: 3, rpm: 8000.0, feed: 800.0 }
-    }
+    /// The openings of the holes a drilling operation works on.
+    pub holes: Vec<[f64; 3]>,
 }
 
 /// Window-local state of the workspace; the setups themselves live in the design.
 #[derive(Default)]
 pub struct State {
-    pub(crate) stage: Stage,
     pub(crate) previous_tab: Option<String>,
     /// The design revision the shown toolpaths were made for.
     shown_revision: Option<u64>,
     pub(crate) shown: Vec<ShownOp>,
-    pub(crate) tool: ToolDraft,
-    /// The tool new operations use.
-    pub(crate) op_tool: u32,
-    /// Depth of a pocket below its picked floor, or of a contour below the stock (mm).
-    pub(crate) extra_depth: f64,
-    pub(crate) post: usize,
-    /// The last machine code made, and where it was written.
-    pub(crate) output: Option<(String, Option<String>)>,
-    pub(crate) message: Option<(String, bool)>,
+    /// The setup (and operation) the Browser row last picked: its toolpath is drawn heavier.
+    pub(crate) picked: Option<(String, Option<String>)>,
+    /// The tools of the tool library file, as `machining.library.list` gave them when a window
+    /// that offers them was last opened.
+    pub(crate) library: Vec<Value>,
+    /// The tool library window, while it is open.
+    pub(crate) library_window: Option<crate::manufacture_library::Window>,
+    /// The machines of the machine list file, as `machining.machines.list` gave them when a window
+    /// that offers them was last opened.
+    pub(crate) machines: Vec<Value>,
+    /// The machine list window, while it is open.
+    pub(crate) machines_window: Option<crate::manufacture_machines::Window>,
+    /// The post files of the posts folder, as `machining.posts.list` gave them.
+    pub(crate) posts: Vec<Value>,
 }
 
 pub fn active(app: &SolveApp) -> bool {
-    app.ui.tab == TAB
+    crate::workspace::manufacture_tab(&app.ui.tab)
 }
 
 /// Enter or leave the workspace. It shows the Model view, so the other workspaces are left first.
 pub fn enter(app: &mut SolveApp, on: bool) -> Result<(), String> {
     if !on {
         if active(app) {
-            app.ui.tab = app.manufacture.previous_tab.take().filter(|tab| tab != TAB).unwrap_or_else(|| "MODEL".into());
+            app.ui.tab = app.manufacture.previous_tab.take().filter(|tab| !crate::workspace::manufacture_tab(tab)).unwrap_or_else(|| "MODEL".into());
         }
         return Ok(());
     }
@@ -105,15 +73,6 @@ pub fn enter(app: &mut SolveApp, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The design's machining data, as `machining.list` gives it.
-fn list(app: &mut SolveApp) -> Value {
-    app.run("machining.list", json!({})).unwrap_or(Value::Null)
-}
-
-fn first_setup(listing: &Value) -> Option<String> {
-    listing["setups"].as_array()?.first()?["name"].as_str().map(str::to_owned)
-}
-
 /// Remake the shown toolpaths when the design changed since they were made.
 fn refresh(app: &mut SolveApp) {
     let revision = app.session.revision;
@@ -122,342 +81,315 @@ fn refresh(app: &mut SolveApp) {
     }
     app.manufacture.shown_revision = Some(revision);
     app.manufacture.shown.clear();
-    let listing = list(app);
-    let Some(setup) = first_setup(&listing) else { return };
-    let Ok(reply) = app.run("machining.toolpaths", json!({"setup": setup})) else { return };
+    let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
     let polylines = |v: &Value| -> Vec<Vec<[f64; 3]>> { serde_json::from_value(v.clone()).unwrap_or_default() };
-    app.manufacture.shown = reply["operations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|op| ShownOp {
+    for setup in setups {
+        let Ok(reply) = app.run("machining.toolpaths", json!({"setup": setup})) else { continue };
+        let ops = reply["operations"].as_array().into_iter().flatten().map(|op| ShownOp {
+            setup: setup.clone(),
             name: op["name"].as_str().unwrap_or_default().to_owned(),
-            tool: op["tool"].as_u64().unwrap_or_default(),
             error: op["error"].as_str().map(str::to_owned),
             rapid: polylines(&op["rapid"]),
             feed: polylines(&op["feed"]),
+            plunge: polylines(&op["plunge"]),
             cut_length: op["cut_length"].as_f64().unwrap_or_default(),
-        })
-        .collect();
+            holes: polylines(&json!([op["holes"].clone()])).into_iter().next().unwrap_or_default(),
+        });
+        app.manufacture.shown.extend(ops);
+    }
 }
 
-fn report(app: &mut SolveApp, result: Result<Value, String>) {
-    app.manufacture.message = Some(match result {
-        Ok(_) => (tr!(app, "manufacture.done").to_owned(), false),
-        Err(error) => (error, true),
-    });
+/// The places of the operations (setup name, operation name) whose toolpaths the view draws.
+pub(crate) fn visible_ops<'a>(cam: &'a solidcraft_engine::doc::machining::CamSettings, ops: &'a [(&str, &str)]) -> impl Iterator<Item = usize> + 'a {
+    ops.iter().enumerate().filter(|(_, (setup, name))| cam.op_shown(setup, name)).map(|(i, _)| i)
+}
+
+/// The shown operations whose toolpaths are drawn: a hidden operation or setup draws none.
+fn painted(app: &SolveApp) -> Vec<&ShownOp> {
+    let names: Vec<(&str, &str)> = app.manufacture.shown.iter().map(|op| (op.setup.as_str(), op.name.as_str())).collect();
+    visible_ops(&app.session.doc.machining, &names).filter_map(|i| app.manufacture.shown.get(i)).collect()
+}
+
+/// Open the setup window on the first setup (or a new one) and the model shown.
+fn open_setup(app: &mut SolveApp) {
+    let picked = app.manufacture.picked.as_ref().map(|(setup, _)| setup.clone());
+    open_setup_named(app, picked.as_deref());
+}
+
+/// [`open_setup`] on the setup `name` (the first setup without one).
+fn open_setup_named(app: &mut SolveApp, name: Option<&str>) {
+    if app.dialog.is_some() || app.tool.is_some() {
+        let text = tr!(app, "manufacture.finish_first_edit").to_owned();
+        app.set_status(text, true);
+        return;
+    }
+    // A machine list that cannot be read only leaves the machines out.
+    let _ = crate::manufacture_machines::refresh(app);
+    match crate::dialogs_manufacture_setup::open_setup(app, name) {
+        Ok((kind, inputs)) => {
+            app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
+            app.view_windows.start_tool_panel(app.docs.current_tab());
+        }
+        Err(error) => app.set_status(error, true),
+    }
+}
+
+/// Run a command a Browser row's eye or menu asked for, and say so when it fails.
+pub(crate) fn run_browser_command(app: &mut SolveApp, id: &str, params: Value) {
+    if let Err(error) = app.run(id, params) {
+        app.set_status(error, true);
+    }
     app.manufacture.shown_revision = None;
 }
 
-/// A setup around every body shown: part zero on the top face at the box's least X and Y, the
-/// tool along +Z, and stock 1 mm larger than the part on every side but the bottom.
-fn setup_from_model(app: &mut SolveApp) {
-    let bounds = crate::viewport::view_bounds(app);
-    if bounds.is_empty() {
-        app.manufacture.message = Some((tr!(app, "manufacture.no_model").to_owned(), true));
-        return;
+/// Open the window of the Browser row `target`: an operation's, or its setup's.
+pub(crate) fn edit_target(app: &mut SolveApp, target: &crate::manufacture_browser::Target) {
+    match target {
+        crate::manufacture_browser::Target::Setup(setup) => open_setup_named(app, Some(setup)),
+        crate::manufacture_browser::Target::Op { setup, name } => edit_operation(app, setup, name),
     }
-    let (min, max) = (bounds.min, bounds.max);
-    let origin = [min.x, min.y, max.z];
-    let stock = json!({"min": [min.x - 1.0, min.y - 1.0, min.z], "max": [max.x + 1.0, max.y + 1.0, max.z + 1.0]});
-    let listing = list(app);
-    let name = first_setup(&listing).unwrap_or_else(|| "Setup 1".into());
-    let result = app.run("machining.setup", json!({"name": name, "work_origin": origin, "tool_axis": [0, 0, 1], "stock": stock}));
-    report(app, result);
 }
 
-fn add_tool(app: &mut SolveApp) {
-    let d = app.manufacture.tool;
-    let result = app.run(
-        "machining.tool.define",
-        json!({
-            "number": d.number, "kind": "flat_endmill", "diameter": d.diameter, "flute_length": (d.diameter * 3.0).max(10.0),
-            "flutes": d.flutes, "spindle_rpm": d.rpm, "feed": d.feed, "plunge_feed": (d.feed / 3.0).round(),
-            "description": format!("Ø{} {}F", d.diameter, d.flutes),
-        }),
-    );
-    if result.is_ok() {
-        app.manufacture.op_tool = d.number;
-        app.manufacture.tool.number = d.number.saturating_add(1);
-    }
-    report(app, result);
-}
-
-/// The planar faces picked in the view, as `{body, at}`.
-fn picked_faces(app: &SolveApp) -> Vec<(String, [f64; 3])> {
-    app.session
-        .selection
-        .iter()
-        .filter_map(|item| match item {
-            solidcraft_engine::Sel::Face { body, point, .. } => Some((body.clone(), [point.x, point.y, point.z])),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Make an operation of `kind` (`contour`, `pocket` or `adaptive`) on the faces picked. A contour
-/// cuts round the outline of a picked top face, through the stock; a pocket or adaptive clearing
-/// clears down to a picked floor face.
-fn add_operation(app: &mut SolveApp, kind: &str) {
-    let faces = picked_faces(app);
-    if faces.is_empty() {
-        app.manufacture.message = Some((tr!(app, "manufacture.pick_faces").to_owned(), true));
-        return;
-    }
-    let listing = list(app);
-    let Some(setup) = listing["setups"].as_array().and_then(|s| s.first()).cloned() else {
-        app.manufacture.message = Some((tr!(app, "manufacture.setup_first").to_owned(), true));
-        return;
-    };
-    let tools: Vec<u64> = listing["tools"].as_array().into_iter().flatten().filter_map(|t| t["number"].as_u64()).collect();
-    let tool = if tools.contains(&u64::from(app.manufacture.op_tool)) { u64::from(app.manufacture.op_tool) } else { tools.first().copied().unwrap_or(0) };
-    if tool == 0 {
-        app.manufacture.message = Some((tr!(app, "manufacture.tool_first").to_owned(), true));
-        return;
-    }
-    let top = setup["work_origin"][2].as_f64().unwrap_or(0.0);
-    let stock_bottom = setup["stock"]["min"][2].as_f64().unwrap_or(top - 10.0);
-    let extra = app.manufacture.extra_depth.max(0.0);
-    let bottom = match kind {
-        "contour" => stock_bottom - top - extra.max(0.5),
-        _ => faces.iter().map(|(_, at)| at[2]).fold(f64::INFINITY, f64::min) - top - extra,
-    };
-    let count = setup["operations"].as_array().map_or(0, Vec::len) + 1;
-    let label = match kind {
-        "contour" => tr!(app, "manufacture.contour"),
-        "pocket" => tr!(app, "manufacture.pocket"),
-        _ => tr!(app, "manufacture.adaptive"),
-    };
-    let faces: Vec<Value> = faces.into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
-    let mut params = json!({
-        "setup": setup["name"], "name": format!("{count} {label}"), "tool": tool, "faces": faces,
-        "bottom": format!("{bottom:.4} mm"),
-    });
-    if kind == "contour" {
-        params["side"] = json!("outside");
-    }
-    let result = app.run(&format!("machining.op.{kind}"), params);
-    report(app, result);
-}
-
-fn remove_operation(app: &mut SolveApp, name: &str) {
-    let listing = list(app);
-    let Some(setup) = first_setup(&listing) else { return };
-    let result = app.run("machining.op.remove", json!({"setup": setup, "name": name}));
-    report(app, result);
-}
-
-fn post(app: &mut SolveApp) {
-    let listing = list(app);
-    let Some(setup) = first_setup(&listing) else {
-        app.manufacture.message = Some((tr!(app, "manufacture.setup_first").to_owned(), true));
-        return;
-    };
-    let post = POSTS.get(app.manufacture.post).copied().unwrap_or("lnc");
-    match app.run("machining.post", json!({"setup": setup, "post": post})) {
+/// Read the tool library file again, for the windows that offer its tools. A library that cannot
+/// be read offers none, and the window that wanted it says why.
+pub(crate) fn refresh_library(app: &mut SolveApp) -> Result<(), String> {
+    match app.run("machining.library.list", json!({})) {
         Ok(reply) => {
-            let code = reply["code"].as_str().unwrap_or_default().to_owned();
-            let extension = reply["extension"].as_str().unwrap_or("nc").to_owned();
-            let written = write_code(app, &setup, &extension, &code);
-            app.manufacture.output = Some((code, written));
-            app.manufacture.message = Some((tr!(app, "manufacture.posted").to_owned(), false));
+            app.manufacture.library = reply["tools"].as_array().cloned().unwrap_or_default();
+            Ok(())
         }
-        Err(error) => app.manufacture.message = Some((error, true)),
+        Err(error) => {
+            app.manufacture.library.clear();
+            Err(error)
+        }
+    }
+}
+
+/// Open the window of the operation `name` on what is stored, for editing: OK replaces it.
+fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
+    if app.dialog.is_some() || app.tool.is_some() {
+        let text = tr!(app, "manufacture.finish_first_edit").to_owned();
+        app.set_status(text, true);
+        return;
+    }
+    // A library that cannot be read only leaves its tools out; the design's own are offered.
+    let _ = refresh_library(app);
+    let _ = crate::manufacture_machines::refresh(app);
+    match crate::dialogs_manufacture::for_operation_in(app, Some(setup), name) {
+        Ok((kind, inputs)) => {
+            app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
+            app.view_windows.start_tool_panel(app.docs.current_tab());
+        }
+        Err(error) => app.set_status(error, true),
     }
 }
 
-/// Write machine code beside the design (or in the home folder for a design never saved).
-#[cfg(not(target_arch = "wasm32"))]
-fn write_code(app: &SolveApp, setup: &str, extension: &str, code: &str) -> Option<String> {
-    let design = app.session.path.as_ref().map(std::path::PathBuf::from);
-    let folder = design.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from))?;
-    let stem = design.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "solidcraft".to_owned(), |s| s.to_string_lossy().into_owned());
-    let safe: String = setup.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let path = folder.join(format!("{stem}_{safe}.{extension}"));
-    std::fs::write(&path, code).ok()?;
-    Some(path.display().to_string())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn write_code(_: &SolveApp, _: &str, _: &str, _: &str) -> Option<String> {
-    None
-}
-
-/// The workspace's two ribbon rows: the stages with Post as the main action, then the stage's tools.
-pub(crate) fn stage_bar(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
-    crate::scenario::publish_rect("manufacture:stage_bar", rect);
-    let labels: Vec<String> = Stage::ALL.iter().map(|s| app.tr_by_id(s.label()).to_owned()).collect();
-    let selected = Stage::ALL.iter().position(|s| *s == app.manufacture.stage).unwrap_or(0);
-    let post_label = tr!(app, "manufacture.post").to_owned();
-    let actions = [ui_kit::StageAction { icon: Some("export"), label: &post_label, enabled: true, primary: true, reason: None }];
-    let choice = ui_kit::StageBar::row(ui, rect, false, |ui| {
-        ui_kit::StageBar::header(ui, selected, &labels.iter().map(String::as_str).collect::<Vec<_>>(), &actions)
-    });
-    if let Some(choice) = choice {
-        if let Some(stage) = choice.stage.and_then(|i| Stage::ALL.get(i)) {
-            app.manufacture.stage = *stage;
+/// Run a Manufacture ribbon button (`ui.manufacture.*`): `true` when `id` is one of them. They
+/// act on the design and the picked faces the way the `machining.*` commands do.
+pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
+    let Some(button) = id.strip_prefix("ui.manufacture.") else { return false };
+    match button {
+        "setup" => open_setup(app),
+        "machines" => crate::manufacture_machines::toggle(app),
+        "tool_library" => crate::manufacture_library::toggle(app),
+        // An operation's window offers the library's tools beside the design's: read the library
+        // now, and let the normal start open the window.
+        "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" => {
+            let _ = refresh_library(app);
+            let _ = crate::manufacture_machines::refresh(app);
+            return false;
         }
-        if choice.action == Some(0) {
-            post(app);
-        }
+        "post" => crate::manufacture_output::open(app),
+        _ => return false,
     }
-    ui_kit::StageBar::row(ui, rect, true, |ui| match app.manufacture.stage {
-        Stage::Setup => {
-            if ui_kit::compact_icon_label_button(ui, tr!(app, "manufacture.setup_from_model"), "body", true).clicked() {
-                setup_from_model(app);
-            }
-            ui_kit::StageBar::tool_gap(ui);
-            ui_kit::StageBar::caption(ui, tr!(app, "manufacture.tool"));
-            let d = &mut app.manufacture.tool;
-            ui.add(egui::DragValue::new(&mut d.number).range(1..=9999).prefix("T"));
-            ui.add(egui::DragValue::new(&mut d.diameter).range(0.1..=100.0).speed(0.1).prefix("Ø ").suffix(" mm"));
-            ui.add(egui::DragValue::new(&mut d.flutes).range(1..=12).suffix(" Z"));
-            ui.add(egui::DragValue::new(&mut d.rpm).range(100.0..=60000.0).speed(50.0).prefix("S"));
-            ui.add(egui::DragValue::new(&mut d.feed).range(1.0..=20000.0).speed(10.0).prefix("F"));
-            if ui_kit::compact_icon_label_button(ui, tr!(app, "manufacture.add_tool"), "add", true).clicked() {
-                add_tool(app);
-            }
-        }
-        Stage::Operations => {
-            ui_kit::StageBar::caption(ui, tr!(app, "manufacture.with_tool"));
-            ui.add(egui::DragValue::new(&mut app.manufacture.op_tool).range(1..=9999).prefix("T"));
-            ui_kit::StageBar::caption(ui, tr!(app, "manufacture.extra_depth"));
-            ui.add(egui::DragValue::new(&mut app.manufacture.extra_depth).range(0.0..=50.0).speed(0.1).suffix(" mm"));
-            ui_kit::StageBar::tool_gap(ui);
-            for (kind, label, icon) in [
-                ("contour", "manufacture.contour", "cut"),
-                ("pocket", "manufacture.pocket", "hole"),
-                ("adaptive", "manufacture.adaptive", "hole"),
-            ] {
-                if ui_kit::compact_icon_label_button(ui, app.tr_by_id(label), icon, true).clicked() {
-                    add_operation(app, kind);
-                }
-            }
-        }
-        Stage::Output => {
-            ui_kit::StageBar::caption(ui, tr!(app, "manufacture.post_label"));
-            let mut chosen = app.manufacture.post;
-            egui::ComboBox::from_id_salt("manufacture_post")
-                .selected_text(POSTS.get(chosen).copied().unwrap_or("lnc"))
-                .show_ui(ui, |ui| {
-                    for (i, name) in POSTS.iter().enumerate() {
-                        ui.selectable_value(&mut chosen, i, *name);
-                    }
-                });
-            app.manufacture.post = chosen;
-            if ui_kit::compact_icon_label_button(ui, tr!(app, "manufacture.post"), "export", true).clicked() {
-                post(app);
-            }
-        }
-    });
+    true
 }
 
-/// The workspace's card over the view: the setup, its tools and operations, and the last message.
+/// Keep the shown toolpaths up to date and show the workspace's windows. The setups and
+/// operations themselves are rows of the Browser ([`crate::manufacture_browser`]).
 pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     refresh(app);
-    let Some(viewport) = app.viewport.rect else { return };
-    let free = crate::shell::workspace_content(app, crate::shell::panel_bounds(app, viewport));
-    if !free.is_positive() {
-        return;
+    crate::manufacture_library::show(app, ui.ctx());
+    crate::manufacture_machines::show(app, ui.ctx());
+}
+
+/// What the view knows of the operation `name` of `setup`: its toolpath, or why there is none.
+pub(crate) fn shown_op<'a>(app: &'a SolveApp, setup: &str, name: &str) -> Option<&'a ShownOp> {
+    app.manufacture.shown.iter().find(|op| op.setup == setup && op.name == name)
+}
+
+/// The stock box the 3D view shows (least corner, greatest corner, in the model, or in work coordinates relative to the zero with [`frame_preview`]), while the
+/// workspace is active: what the open setup window describes (so editing it updates the view
+/// live), else the stock the first setup stores, the very box the toolpath planner reads
+/// (`CamSetup::stock`). `None` without a setup, a stock or in another workspace.
+/// The setup whose stock and work zero the view shows: the one the Browser picked, else the first.
+/// `None` when it is hidden (its eye).
+fn previewed_setup(app: &SolveApp) -> Option<&solidcraft_engine::doc::machining::CamSetup> {
+    let cam = &app.session.doc.machining;
+    let picked = app.manufacture.picked.as_ref().and_then(|(setup, _)| cam.setup(setup));
+    picked.or_else(|| cam.setups.first()).filter(|setup| cam.setup_shown(&setup.name))
+}
+
+pub(crate) fn stock_preview(app: &SolveApp) -> Option<([f64; 3], [f64; 3])> {
+    if !active(app) {
+        return None;
     }
-    let listing = list(app);
-    let t = solidcraft_theme::Tokens::get();
-    let mut remove: Option<String> = None;
-    let card = Container::navigation_card(ui.ctx(), egui::Id::unique("sc_manufacture_card"), free.left_top() + vec2(t.space_8, t.space_8), egui::Align2::LEFT_TOP, |ui| {
-        ui.set_max_width(320.0);
-        let setup = listing["setups"].as_array().and_then(|s| s.first());
-        ui.strong(tr!(app, "manufacture.setup"));
-        match setup {
-            Some(setup) => {
-                let o = &setup["work_origin"];
-                ui.label(format!(
-                    "{}  G{}  ·  {} [{:.1}, {:.1}, {:.1}]",
-                    setup["name"].as_str().unwrap_or_default(),
-                    53 + setup["work_offset"].as_u64().unwrap_or(1),
-                    tr!(app, "manufacture.zero"),
-                    o[0].as_f64().unwrap_or_default(),
-                    o[1].as_f64().unwrap_or_default(),
-                    o[2].as_f64().unwrap_or_default()
-                ));
-            }
-            None => {
-                ui.weak(tr!(app, "manufacture.no_setup"));
-            }
-        }
-        ui.add_space(t.space_4);
-        ui.strong(tr!(app, "manufacture.tools"));
-        let tools = listing["tools"].as_array().cloned().unwrap_or_default();
-        if tools.is_empty() {
-            ui.weak(tr!(app, "manufacture.no_tools"));
-        }
-        for tool in &tools {
-            ui.label(format!(
-                "T{}  Ø{} mm  {}F  S{}  F{}",
-                tool["number"].as_u64().unwrap_or_default(),
-                tool["diameter"].as_f64().unwrap_or_default(),
-                tool["flutes"].as_u64().unwrap_or_default(),
-                tool["spindle_rpm"].as_f64().unwrap_or_default(),
-                tool["feed"].as_f64().unwrap_or_default()
-            ));
-        }
-        ui.add_space(t.space_4);
-        ui.strong(tr!(app, "manufacture.operations"));
-        if app.manufacture.shown.is_empty() {
-            ui.weak(tr!(app, "manufacture.no_operations"));
-        }
-        for op in &app.manufacture.shown {
-            ui.horizontal(|ui| {
-                match &op.error {
-                    Some(error) => {
-                        ui.colored_label(t.error, format!("⚠ {}  T{}", op.name, op.tool)).on_hover_text(error);
-                    }
-                    None => {
-                        ui.label(format!("{}  T{}  {:.0} mm", op.name, op.tool, op.cut_length));
-                    }
-                }
-                if ui.small_button("✕").clicked() {
-                    remove = Some(op.name.clone());
-                }
-            });
-        }
-        if let Some((message, error)) = &app.manufacture.message {
-            ui.add_space(t.space_4);
-            if *error {
-                ui.colored_label(t.error, message);
-            } else {
-                ui.weak(message);
-            }
-        }
-        if let Some((code, written)) = &app.manufacture.output {
-            ui.add_space(t.space_4);
-            ui.strong(tr!(app, "manufacture.output"));
-            if let Some(path) = written {
-                ui.weak(path);
-            }
-            let preview: String = code.lines().take(14).collect::<Vec<_>>().join("\n");
-            ui.monospace(preview);
-        }
-    });
-    crate::shell::register_panel(app, "manufacture:card", Some(card.response.rect));
-    if let Some(name) = remove {
-        remove_operation(app, &name);
+    if let Some(dialog) = &app.dialog
+        && let crate::dialogs::Kind::ManufactureSetup(c) = &dialog.kind
+        && let Some(stock) = crate::dialogs_manufacture_setup::stock_of_window(app, c, &dialog.inputs)
+    {
+        return Some(stock);
+    }
+    let stock = previewed_setup(app)?.stock?;
+    Some((stock.min, stock.max))
+}
+
+/// The picked work frame the 3D view shows (zero, X, Y and Z axes in the model), while the
+/// workspace is active: what the open setup window describes (live), else the setup's stored
+/// frame. `None` with the model's axes: the stock box and the triad are then axis-aligned.
+pub(crate) fn frame_preview(app: &SolveApp) -> Option<[[f64; 3]; 4]> {
+    if !active(app) {
+        return None;
+    }
+    if let Some(dialog) = &app.dialog
+        && let crate::dialogs::Kind::ManufactureSetup(c) = &dialog.kind
+    {
+        return crate::dialogs_manufacture_setup::frame_of_window(app, c, &dialog.inputs);
+    }
+    let setup = previewed_setup(app)?;
+    setup.wcs_orientation.from_picks().then(|| [setup.work_origin, setup.wcs.x_axis, setup.wcs.y_axis, setup.wcs.z_axis()])
+}
+
+/// A point of the stock's own frame (work coordinates for a picked frame, else the model's) in the model.
+fn in_model(frame: Option<[[f64; 3]; 4]>, p: [f64; 3]) -> [f64; 3] {
+    match frame {
+        None => p,
+        Some([o, x, y, z]) => [0, 1, 2].map(|i| o[i] + x[i] * p[0] + y[i] * p[1] + z[i] * p[2]),
     }
 }
 
-/// Draw the shown toolpaths over the model: feed moves solid, rapids thin and dashed-looking.
+/// The program zero the 3D view shows (model coordinates) and its G-code work offset (54 for
+/// G54), while the workspace is active: what the open setup window describes (live), else the
+/// first setup's stored zero. `None` without a setup or in another workspace.
+pub(crate) fn zero_preview(app: &SolveApp) -> Option<([f64; 3], u32)> {
+    if !active(app) {
+        return None;
+    }
+    if let Some(dialog) = &app.dialog
+        && let crate::dialogs::Kind::ManufactureSetup(c) = &dialog.kind
+        && let Some(zero) = crate::dialogs_manufacture_setup::zero_of_window(app, c, &dialog.inputs)
+    {
+        return Some(zero);
+    }
+    let setup = previewed_setup(app)?;
+    Some((setup.work_origin, 53 + u32::from(setup.work_offset)))
+}
+
+/// The program zero as an XYZ triad in the reference-geometry layer (no pick, no hover). The
+/// axes are as long as a tenth of the stock's diagonal (20 mm without stock).
+pub(crate) fn draw_zero(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    let Some((at, _)) = zero_preview(app) else { return };
+    let length = stock_preview(app).map_or(20.0, |(lo, hi)| (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt() * 0.1).clamp(5.0, 200.0);
+    let t = solidcraft_theme::Tokens::get();
+    let from = at.map(|v| v as f32);
+    let frame = frame_preview(app);
+    for (axis, colour) in [t.axis_x, t.axis_y, t.axis_z].into_iter().enumerate() {
+        let mut to = from;
+        match frame {
+            Some(f) => (0..3).for_each(|i| to[i] += (f[axis + 1][i] * length) as f32),
+            None => to[axis] += length as f32,
+        }
+        let colour = sc.color(crate::viewport::c4(colour));
+        sc.guide_line(from, to, colour, 2.5);
+    }
+}
+
+/// The stock as a glass block in the highlight scene: translucent faces and the twelve edges, in
+/// the reference-geometry layer (depth-tested, drawn after the opaque model, no depth written, no
+/// pick, no hover, not cut by a section). The box is grown by a hair so a stock face that lies on
+/// a part face (offset 0) does not fight it for depth.
+pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    let Some((lo, hi)) = stock_preview(app) else { return };
+    let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let grow = (diagonal * 1.0e-3).max(0.01);
+    let (lo, hi) = (lo.map(|v| v - grow), hi.map(|v| v + grow));
+    let t = solidcraft_theme::Tokens::get();
+    let base = t.origin_plane_hover;
+    let fill = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 46)));
+    let edge = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 220)));
+    let frame = frame_preview(app);
+    let corner = |i: usize| in_model(frame, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]).map(|v| v as f32);
+    // Each face as its four corners (bit 0 is X, 1 is Y, 2 is Z).
+    const FACES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+    for q in FACES {
+        for k in [0, 1, 2, 0, 2, 3] {
+            sc.guide_tri(corner(q[k]), fill);
+        }
+    }
+    for i in 0..8usize {
+        for bit in [1usize, 2, 4] {
+            if i & bit == 0 {
+                sc.guide_line(corner(i), corner(i | bit), edge, 1.4);
+            }
+        }
+    }
+}
+
+/// A ring and a cross at the opening of a hole.
+fn hole_marker(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], stroke: Stroke) {
+    let Some(p) = proj.on_screen_at(at) else { return };
+    painter.circle_stroke(p, 7.0, stroke);
+    painter.line_segment([p - vec2(4.0, 0.0), p + vec2(4.0, 0.0)], stroke);
+    painter.line_segment([p - vec2(0.0, 4.0), p + vec2(0.0, 4.0)], stroke);
+}
+
+/// Draw the shown toolpaths over the model: feed moves solid blue, plunges and ramps magenta, rapids thin, dashed and orange, the program zero's label, and
+/// a marker at every drilled hole; while a drilling window is open, at the holes it has selected.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     if !active(app) {
         return;
     }
-    let feed = Stroke::new(1.6, Color32::from_rgb(0x1f, 0x9d, 0x55));
-    let rapid = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd9, 0x3a, 0x2b, 170));
-    for op in &app.manufacture.shown {
-        for (runs, stroke) in [(&op.rapid, rapid), (&op.feed, feed)] {
+    let t = solidcraft_theme::Tokens::get();
+    if let Some((at, offset)) = zero_preview(app)
+        && let Some(p) = proj.on_screen_at(at)
+    {
+        painter.text(p + vec2(t.space_6, t.space_6), egui::Align2::LEFT_TOP, format!("G{offset}"), egui::FontId::proportional(t.font_small), t.form_ink);
+    }
+    let marker = Stroke::new(1.6, t.accent);
+    let ops = painted(app);
+    for op in &ops {
+        for at in &op.holes {
+            hole_marker(painter, proj, *at, marker);
+        }
+    }
+    if let Some(dialog) = &app.dialog
+        && let crate::dialogs::Kind::Manufacture(c) = &dialog.kind
+        && let Some(list) = &c.drill.holes
+    {
+        let picked = Stroke::new(2.2, t.sel_edge);
+        for row in list.rows.iter().filter(|r| r.selected) {
+            hole_marker(painter, proj, row.position, picked);
+        }
+    }
+    let (feed, rapid, plunge) = (Stroke::new(1.8, t.accent), Stroke::new(1.0, t.warning), Stroke::new(2.2, t.principal_axis_1));
+    let picked = |op: &ShownOp| app.manufacture.picked.as_ref().is_some_and(|(setup, name)| *setup == op.setup && name.as_ref().is_none_or(|name| *name == op.name));
+    for op in &ops {
+        // The picked row's toolpath is drawn heavier.
+        let heavier = |stroke: Stroke| if picked(op) { Stroke::new(stroke.width + 1.6, stroke.color) } else { stroke };
+        let (feed, rapid, plunge) = (heavier(feed), heavier(rapid), heavier(plunge));
+        for (runs, stroke) in [(&op.feed, feed), (&op.plunge, plunge)] {
             for run in runs {
                 let points: Vec<egui::Pos2> = run.iter().filter_map(|p| proj.on_screen_at(*p)).collect();
                 if points.len() >= 2 {
                     painter.add(egui::Shape::line(points, stroke));
                 }
+            }
+        }
+        // Rapids are dashed, so they never read as cutting.
+        for run in &op.rapid {
+            let points: Vec<egui::Pos2> = run.iter().filter_map(|p| proj.on_screen_at(*p)).collect();
+            if points.len() >= 2 {
+                painter.extend(egui::Shape::dashed_line(&points, rapid, 5.0, 4.0));
             }
         }
     }

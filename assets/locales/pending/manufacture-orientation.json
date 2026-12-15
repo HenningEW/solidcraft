@@ -1,0 +1,28 @@
+{
+  "en": {
+    "manufacture.flip_x": "Reverse X",
+    "manufacture.flip_y": "Reverse Y",
+    "manufacture.flip_z": "Reverse Z",
+    "manufacture.orient": "Orientation",
+    "manufacture.orient_model": "Model axes",
+    "manufacture.orient_x": "X axis (edge)",
+    "manufacture.orient_xy": "X edge and Y edge",
+    "manufacture.orient_y": "Y axis (edge)",
+    "manufacture.orient_z": "Z axis (face or edge)",
+    "manufacture.orient_zx": "Z (face or edge) and X edge",
+    "manufacture.orient_zy": "Z (face or edge) and Y edge"
+  },
+  "de": {
+    "manufacture.flip_x": "X umkehren",
+    "manufacture.flip_y": "Y umkehren",
+    "manufacture.flip_z": "Z umkehren",
+    "manufacture.orient": "Ausrichtung",
+    "manufacture.orient_model": "Modellachsen",
+    "manufacture.orient_x": "X-Achse (Kante)",
+    "manufacture.orient_xy": "X-Kante und Y-Kante",
+    "manufacture.orient_y": "Y-Achse (Kante)",
+    "manufacture.orient_z": "Z-Achse (Fläche oder Kante)",
+    "manufacture.orient_zx": "Z (Fläche oder Kante) und X-Kante",
+    "manufacture.orient_zy": "Z (Fläche oder Kante) und Y-Kante"
+  }
+}

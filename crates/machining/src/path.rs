@@ -23,6 +23,33 @@ pub enum Move {
     Arc { to: Vec3, center: Vec2, ccw: bool, feed: f64 },
     /// Pause with the spindle running.
     Dwell { seconds: f64 },
+    /// The controller's cutter radius compensation changes before the next move: on to the left
+    /// or right of the programmed path with the tool's offset number `d`, or off. The tool does
+    /// not move; the programmed path of the moves in between is the part contour.
+    Compensate { mode: CompMode, d: u32 },
+}
+
+/// A cutter radius compensation setting (G41, G42, G40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompMode {
+    /// The tool is on the left of the programmed path, looking along it (G41).
+    Left,
+    /// The tool is on the right of the programmed path (G42).
+    Right,
+    /// Compensation off (G40).
+    Off,
+}
+
+impl CompMode {
+    /// The word a post writes: `"left"`, `"right"` or `"off"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            CompMode::Left => "left",
+            CompMode::Right => "right",
+            CompMode::Off => "off",
+        }
+    }
 }
 
 impl Move {
@@ -30,7 +57,7 @@ impl Move {
     pub fn target(&self) -> Option<Vec3> {
         match *self {
             Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } => Some(to),
-            Move::Dwell { .. } => None,
+            Move::Dwell { .. } | Move::Compensate { .. } => None,
         }
     }
 }
@@ -85,6 +112,7 @@ impl Toolpath {
                     s.cut_minutes += if feed > 0.0 { len / feed } else { 0.0 };
                 }
                 Move::Dwell { seconds } => s.cut_minutes += seconds.max(0.0) / 60.0,
+                Move::Compensate { .. } => {}
             }
             if let Some(to) = m.target() {
                 s.lowest_z = Some(s.lowest_z.map_or(to.z, |z: f64| z.min(to.z)));
@@ -118,7 +146,7 @@ impl Toolpath {
                     }
                     out.push((to, true));
                 }
-                Move::Dwell { .. } => {}
+                Move::Dwell { .. } | Move::Compensate { .. } => {}
             }
             if let Some(to) = m.target() {
                 pos = Some(to);

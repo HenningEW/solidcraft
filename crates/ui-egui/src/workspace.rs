@@ -49,6 +49,14 @@ pub(crate) fn assemble_mode_tab(app: &crate::SolveApp) -> bool {
 
 pub const DRAWING_TABS: &[&str] = &["DRAWING LAYOUT", "DRAWING ANNOTATE", "DRAWING PARTS", "DRAWING REVIEW"];
 
+/// The Manufacture workspace's tabs, in the order of the work (fork). They show only while the
+/// workspace does; Design's tabs are hidden meanwhile.
+pub const MANUFACTURE_TABS: &[&str] = &["CAM SETUP", "CAM MILLING", "CAM OUTPUT"];
+
+pub fn manufacture_tab(tab: &str) -> bool {
+    MANUFACTURE_TABS.contains(&tab)
+}
+
 pub fn drawing_tab(tab: &str) -> bool {
     DRAWING_TABS.contains(&tab)
 }
@@ -60,6 +68,9 @@ pub fn tab_label(tab: &str) -> &str {
         "DRAWING ANNOTATE" => "Annotate",
         "DRAWING PARTS" => "Parts & Tables",
         "DRAWING REVIEW" => "Review",
+        "CAM SETUP" => "Setup",
+        "CAM MILLING" => "Milling",
+        "CAM OUTPUT" => "Output",
         _ => tab.strip_prefix("RENDER ").unwrap_or(tab),
     }
 }
@@ -412,6 +423,9 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("ANNOTATE", AccentRamp::Main, None),
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
+    tab_style("CAM SETUP", AccentRamp::Main, None),
+    tab_style("CAM MILLING", AccentRamp::Main, None),
+    tab_style("CAM OUTPUT", AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
     tab_style("RENDER APPEARANCE", AccentRamp::Render, None),
     tab_style("RENDER SCENE", AccentRamp::Render, None),
@@ -737,6 +751,22 @@ pub const SECTIONS: &[Section] = &[
             "drawing.view.draft",
             "drawing.view.flat_pattern",
         ],
+    },
+    Section { tab: "CAM SETUP", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
+    Section { tab: "CAM SETUP", panel: "MACHINE", promoted: 1, ids: &["ui.manufacture.machines"] },
+    Section { tab: "CAM SETUP", panel: "TOOLS", promoted: 1, ids: &["ui.manufacture.tool_library"] },
+    Section {
+        tab: "CAM MILLING",
+        panel: "2D",
+        promoted: 5,
+        ids: &["ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.adaptive", "ui.manufacture.op.chamfer"],
+    },
+    Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.tap"] },
+    Section {
+        tab: "CAM OUTPUT",
+        panel: "POST",
+        promoted: 1,
+        ids: &["ui.manufacture.post"],
     },
     Section {
         tab: "DRAWING LAYOUT",
@@ -1197,6 +1227,7 @@ const LEGACY_RENDER_SECTIONS: &[Section] = &[
 /// Compact source labels for painted big buttons only. Menus, search and tooltips
 /// retain the engine label. Route these through `tr_label`, like other UI labels.
 pub const RIBBON_LABELS: &[(&str, &str)] = &[
+    ("ui.manufacture.setup", "Setup"),
     ("render.batch", "All Shots"),
     ("render.cancel", "Cancel"),
     ("render.export", "Export Image"),
@@ -1578,6 +1609,9 @@ pub fn visible_tabs(app: &crate::SolveApp) -> Vec<&'static str> {
     }
     if crate::render_workspace::active(app) {
         return Vec::new();
+    }
+    if crate::manufacture::active(app) {
+        return MANUFACTURE_TABS.to_vec();
     }
     let mut tabs: Vec<_> = TABS.iter().copied().filter(|tab| tab_turned_on(app, tab)).collect();
     if app.preferences.sketch_tab_always {
@@ -2311,7 +2345,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 18] = [
+        let tabs: [(&str, Slots, Option<&str>); 21] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -2326,6 +2360,9 @@ mod tests {
             ("ANNOTATE", main, None),
             ("MANAGE", main, None),
             ("VIEW", main, None),
+            ("CAM SETUP", main, None),
+            ("CAM MILLING", main, None),
+            ("CAM OUTPUT", main, None),
             ("RENDER", render, None),
             ("RENDER APPEARANCE", render, None),
             ("RENDER SCENE", render, None),

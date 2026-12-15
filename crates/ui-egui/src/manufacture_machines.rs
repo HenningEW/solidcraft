@@ -1,0 +1,414 @@
+//! The machine windows of the Manufacture workspace: the machines of this computer's user (one file
+//! beside the tool library) in a list window, and the machine editor that New, Edit and Duplicate
+//! open, with the tabs General, Axes and travel, Spindle and feed, Tool changer and coolant. The file
+//! is read and written by the `machining.machines.*` commands; a setup picks its machine from the
+//! list, and the machine's post writes its G-code.
+
+use serde_json::{Value, json};
+
+use crate::SolveApp;
+use crate::ui_kit::{self, Button};
+
+/// A machine as it is typed: every number is text until it is saved.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Draft {
+    id: String,
+    name: String,
+    description: String,
+    post: String,
+    controller: String,
+    /// Whether the rotary axes A, B and C are there.
+    rotary: [bool; 3],
+    travel: [String; 3],
+    spindle: String,
+    feed: String,
+    rapid: String,
+    tool_positions: String,
+    /// Flood, mist, air, through the tool.
+    coolant: [bool; 4],
+}
+
+fn text(machine: &Value, key: &str) -> String {
+    machine[key].as_f64().map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
+}
+
+const AXES: [&str; 3] = ["A", "B", "C"];
+/// The editor's tab symbols; the words stay the hover text.
+const TAB_ICONS: [&str; 4] = ["cam_machine", "cam_tab_axes", "cam_tab_cutting", "cam_tool_library"];
+
+impl Draft {
+    fn of(machine: &Value) -> Draft {
+        let rotary = AXES.map(|a| machine["rotary_axes"].as_array().is_some_and(|axes| axes.iter().any(|x| x.as_str() == Some(a))));
+        let c = &machine["coolants"];
+        Draft {
+            id: machine["id"].as_str().unwrap_or_default().to_owned(),
+            name: machine["name"].as_str().unwrap_or_default().to_owned(),
+            description: machine["description"].as_str().unwrap_or_default().to_owned(),
+            post: machine["post"].as_str().unwrap_or_default().to_owned(),
+            controller: machine["controller"].as_str().unwrap_or_default().to_owned(),
+            rotary,
+            travel: [text(machine, "travel_x"), text(machine, "travel_y"), text(machine, "travel_z")],
+            spindle: text(machine, "max_spindle_rpm"),
+            feed: text(machine, "max_feed"),
+            rapid: text(machine, "max_rapid"),
+            tool_positions: machine["tool_positions"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
+            coolant: ["flood", "mist", "air", "through_tool"].map(|k| c[k].as_bool().unwrap_or(false)),
+        }
+    }
+
+    /// The `machining.machines.save` parameters, or what is wrong with the typed values.
+    fn params(&self, app: &SolveApp) -> Result<Value, String> {
+        let mut params = json!({
+            "name": self.name.trim(), "description": self.description.trim(), "post": self.post.trim(), "controller": self.controller.trim(),
+            "rotary_axes": AXES.iter().zip(self.rotary).filter(|(_, on)| *on).map(|(a, _)| *a).collect::<Vec<_>>(),
+            "coolants": {"flood": self.coolant[0], "mist": self.coolant[1], "air": self.coolant[2], "through_tool": self.coolant[3]},
+        });
+        if !self.id.is_empty() {
+            params["id"] = json!(self.id);
+        }
+        for (key, value, what) in [
+            ("travel_x", &self.travel[0], "manufacture.travel_x"),
+            ("travel_y", &self.travel[1], "manufacture.travel_y"),
+            ("travel_z", &self.travel[2], "manufacture.travel_z"),
+            ("max_spindle_rpm", &self.spindle, "manufacture.max_spindle"),
+            ("max_feed", &self.feed, "manufacture.max_feed"),
+            ("max_rapid", &self.rapid, "manufacture.max_rapid"),
+            ("tool_positions", &self.tool_positions, "manufacture.tool_positions"),
+        ] {
+            if value.trim().is_empty() {
+                continue;
+            }
+            let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
+            params[key] = if key == "tool_positions" { json!(parsed as u64) } else { json!(parsed) };
+        }
+        Ok(params)
+    }
+}
+
+/// The machine editor, open on a draft.
+#[derive(Clone, Debug)]
+struct Editor {
+    draft: Draft,
+    tab: usize,
+    error: Option<String>,
+}
+
+/// The open machine list window.
+#[derive(Clone, Debug)]
+pub(crate) struct Window {
+    /// The file the machines are in, as the command reported it.
+    path: String,
+    selected: Option<String>,
+    message: Option<(String, bool)>,
+    editor: Option<Editor>,
+}
+
+/// Read the machine list file again, for the windows that offer its machines. A list that cannot be
+/// read offers none, and the window that wanted it says why.
+pub(crate) fn refresh(app: &mut SolveApp) -> Result<String, String> {
+    match app.run("machining.machines.list", json!({})) {
+        Ok(reply) => {
+            app.manufacture.machines = reply["machines"].as_array().cloned().unwrap_or_default();
+            Ok(reply["path"].as_str().unwrap_or_default().to_owned())
+        }
+        Err(error) => {
+            app.manufacture.machines.clear();
+            Err(error)
+        }
+    }
+}
+
+/// The ribbon button: open the window, or close it when it is open.
+pub(crate) fn toggle(app: &mut SolveApp) {
+    if app.manufacture.machines_window.take().is_some() {
+        return;
+    }
+    let mut window = Window { path: String::new(), selected: None, message: None, editor: None };
+    match refresh(app) {
+        Ok(path) => window.path = path,
+        Err(error) => window.message = Some((error, true)),
+    }
+    app.manufacture.machines_window = Some(window);
+}
+
+impl Window {
+    fn done(&mut self, app: &mut SolveApp, result: Result<Value, String>) -> bool {
+        match result {
+            Ok(reply) => {
+                app.manufacture.machines = reply["machines"].as_array().cloned().unwrap_or_default();
+                self.path = reply["path"].as_str().unwrap_or(&self.path).to_owned();
+                self.message = Some((tr!(app, "manufacture.machines.saved").to_owned(), false));
+                true
+            }
+            Err(error) => {
+                self.message = Some((error, true));
+                false
+            }
+        }
+    }
+
+    /// Save the editor's machine; a new one is selected under the id the command made for it.
+    fn save(&mut self, app: &mut SolveApp) {
+        let Some(editor) = self.editor.take() else { return };
+        let before = app.manufacture.machines.clone();
+        let result = editor.draft.params(app).and_then(|params| app.run("machining.machines.save", params));
+        match result {
+            Ok(reply) => {
+                let wanted = editor.draft.id.clone();
+                let listed = reply["machines"].as_array().cloned().unwrap_or_default();
+                let saved = listed
+                    .iter()
+                    .find(|m| !wanted.is_empty() && m["id"].as_str() == Some(wanted.as_str()))
+                    .or_else(|| listed.iter().find(|m| !before.iter().any(|old| old["id"] == m["id"])))
+                    .and_then(|m| m["id"].as_str().map(str::to_owned));
+                self.done(app, Ok(reply));
+                self.selected = saved;
+            }
+            Err(error) => self.editor = Some(Editor { error: Some(error), ..editor }),
+        }
+    }
+}
+
+/// What the buttons and clicks of one frame asked for.
+#[derive(Default)]
+struct Asked {
+    pick: Option<String>,
+    new: bool,
+    edit: Option<String>,
+    duplicate: bool,
+    delete: bool,
+    close: bool,
+}
+
+/// The windows: the list, and the editor over it while one is open.
+pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(mut window) = app.manufacture.machines_window.take() else { return };
+    let asked = list_window(app, ctx, &window);
+    if asked.pick.is_some() {
+        window.selected = asked.pick.clone();
+        window.message = None;
+    }
+    let machines = app.manufacture.machines.clone();
+    let find = |id: &Option<String>| id.as_deref().and_then(|id| machines.iter().find(|m| m["id"].as_str() == Some(id))).cloned();
+    if asked.new {
+        window.editor = Some(Editor { draft: Draft::default(), tab: 0, error: None });
+    }
+    if let Some(machine) = find(&asked.edit) {
+        window.selected = asked.edit.clone();
+        window.editor = Some(Editor { draft: Draft::of(&machine), tab: 0, error: None });
+    }
+    if asked.duplicate
+        && let Some(machine) = find(&window.selected)
+    {
+        // Without its id the copy is a new machine; the command makes one from the name.
+        let mut draft = Draft::of(&machine);
+        draft.id.clear();
+        window.editor = Some(Editor { draft, tab: 0, error: None });
+    }
+    if asked.delete
+        && let Some(id) = window.selected.clone()
+    {
+        let result = app.run("machining.machines.remove", json!({"id": id}));
+        if window.done(app, result) {
+            window.selected = None;
+        }
+    }
+    if window.editor.is_some() {
+        let (closed, action) = editor_window(app, ctx, &mut window);
+        match action {
+            ui_kit::Action::Ok => window.save(app),
+            ui_kit::Action::Cancel => window.editor = None,
+            _ if closed => window.editor = None,
+            _ => {}
+        }
+    }
+    if !asked.close {
+        app.manufacture.machines_window = Some(window);
+    }
+}
+
+fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
+    let t = solidcraft_theme::Tokens::get();
+    let titles: Vec<String> = ["manufacture.machines.name", "manufacture.machines.col_axes", "manufacture.machines.controller", "manufacture.post_label", "manufacture.machines.description"]
+        .iter()
+        .map(|id| app.tr_by_id(id).to_owned())
+        .collect();
+    let weights = [1.6, 0.6, 1.4, 1.2, 2.4];
+    let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
+    let selected = window.selected.clone();
+    let (path, message) = (&window.path, &window.message);
+    let (new, edit, duplicate, delete) =
+        (tr!(app, "manufacture.library.new"), tr!(app, "manufacture.library.edit"), tr!(app, "manufacture.library.duplicate"), tr!(app, "manufacture.library.delete"));
+    let (mut pick, mut edit_row) = (None, None);
+    let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_machines"), "settings", tr!(app, "cmd.ui_manufacture_machines"))
+        .fields()
+        .cards(2.6)
+        .actions("", tr!(app, "manufacture.library.close"), None)
+        .show_with_left(
+            ctx,
+            true,
+            |ui| {
+                if !path.is_empty() {
+                    ui.weak(path.as_str());
+                }
+                egui::ScrollArea::vertical().max_height(ui_kit::table_row_height() * 8.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui_kit::table_custom(ui, "manufacture_machines", &columns, tr!(app, "manufacture.machines.empty"), |ui, table| {
+                        table.headers(ui, |_, _| false);
+                        for machine in &app.manufacture.machines {
+                            let id = machine["id"].as_str().unwrap_or_default();
+                            let rotary = machine["rotary_axes"].as_array().map_or(0, Vec::len);
+                            let cells = [
+                                machine["name"].as_str().unwrap_or_default().to_owned(),
+                                if rotary == 0 { "3".to_owned() } else { format!("3+{rotary}") },
+                                machine["controller"].as_str().unwrap_or_default().to_owned(),
+                                machine["post"].as_str().unwrap_or_default().to_owned(),
+                                machine["description"].as_str().unwrap_or_default().to_owned(),
+                            ];
+                            let response = table.row(ui, &format!("machine:{id}"), selected.as_deref() == Some(id), |row| {
+                                for text in &cells {
+                                    row.cell(|ui| ui_kit::text(ui, text, ui_kit::Text::Cell));
+                                }
+                            });
+                            if response.double_clicked() {
+                                edit_row = Some(id.to_owned());
+                            } else if response.clicked() {
+                                pick = Some(id.to_owned());
+                            }
+                        }
+                    });
+                });
+                if let Some((message, error)) = message {
+                    if *error {
+                        ui.colored_label(t.error, message);
+                    } else {
+                        ui.weak(message);
+                    }
+                }
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    want_new = ui_kit::button(ui, new, Button::Primary).clicked();
+                    want_edit = ui_kit::button(ui, edit, Button::Enabled(selected.is_some())).clicked();
+                    want_duplicate = ui_kit::button(ui, duplicate, Button::Enabled(selected.is_some())).clicked();
+                    want_delete = ui_kit::button(ui, delete, Button::Enabled(selected.is_some())).clicked();
+                });
+            },
+        );
+    Asked {
+        pick: pick.or_else(|| edit_row.clone()),
+        new: want_new,
+        edit: edit_row.or(if want_edit { window.selected.clone() } else { None }),
+        duplicate: want_duplicate,
+        delete: want_delete,
+        close: closed || action == ui_kit::Action::Cancel,
+    }
+}
+
+/// The machine editor window over the list. Returns what the window closed with.
+fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (bool, ui_kit::Action) {
+    let t = solidcraft_theme::Tokens::get();
+    let Some(editor) = window.editor.as_mut() else { return (false, ui_kit::Action::None) };
+    let title = if editor.draft.id.is_empty() { tr!(app, "manufacture.machines.add") } else { tr!(app, "manufacture.machines.change") };
+    let tabs = [
+        tr!(app, "manufacture.machines.tab_general"),
+        tr!(app, "manufacture.machines.tab_axes"),
+        tr!(app, "manufacture.machines.tab_spindle"),
+        tr!(app, "manufacture.machines.tab_changer"),
+    ];
+    let posts: Vec<String> = app.manufacture.posts.iter().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect();
+    let (draft, tab, error) = (&mut editor.draft, &mut editor.tab, &editor.error);
+    let at = ctx.content_rect().center() + egui::vec2(t.space_24 * 2.0, t.space_24 * 2.0);
+    ui_kit::Window::new(egui::Id::unique("sc_manufacture_machine_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(ctx, true, |ui| {
+        ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
+        match *tab {
+            0 => general_page(app, ui, draft, &posts),
+            1 => axes_page(app, ui, draft),
+            2 => spindle_page(app, ui, draft),
+            _ => changer_page(app, ui, draft),
+        }
+        if let Some(error) = error {
+            ui.colored_label(t.error, error);
+        }
+    })
+}
+
+fn general_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, posts: &[String]) {
+    ui_kit::text_row(ui, tr!(app, "manufacture.machines.name"), &mut d.name, "");
+    ui_kit::text_row(ui, tr!(app, "manufacture.machines.description"), &mut d.description, "");
+    ui_kit::text_row(ui, tr!(app, "manufacture.machines.controller"), &mut d.controller, "");
+    let none = tr!(app, "manufacture.machine_no_post");
+    let mut names = vec![none];
+    names.extend(posts.iter().map(String::as_str));
+    let mut chosen = posts.iter().position(|p| *p == d.post).map_or(0, |i| i + 1);
+    ui_kit::choice_row(ui, tr!(app, "manufacture.post_label"), "manufacture_machine_post", &mut chosen, &names);
+    d.post = if chosen == 0 { String::new() } else { posts.get(chosen - 1).cloned().unwrap_or_default() };
+}
+
+fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
+    ui_kit::text_row(ui, tr!(app, "manufacture.travel_x"), &mut d.travel[0], "mm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.travel_y"), &mut d.travel[1], "mm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.travel_z"), &mut d.travel[2], "mm");
+    ui_kit::row(ui, tr!(app, "manufacture.rotary_axes"), |ui| {
+        for (axis, on) in AXES.iter().zip(d.rotary.iter_mut()) {
+            ui_kit::checkbox(ui, axis, on);
+        }
+    });
+}
+
+fn spindle_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
+    ui_kit::text_row(ui, tr!(app, "manufacture.max_spindle"), &mut d.spindle, "rpm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.max_feed"), &mut d.feed, "mm/min");
+    ui_kit::text_row(ui, tr!(app, "manufacture.max_rapid"), &mut d.rapid, "mm/min");
+}
+
+fn changer_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
+    ui_kit::text_row(ui, tr!(app, "manufacture.tool_positions"), &mut d.tool_positions, "");
+    let [flood, mist, air, through] = &mut d.coolant;
+    for (label, on) in [
+        (tr!(app, "manufacture.coolant_flood"), flood),
+        (tr!(app, "manufacture.coolant_mist"), mist),
+        (tr!(app, "manufacture.coolant_air"), air),
+        (tr!(app, "manufacture.coolant_through"), through),
+    ] {
+        ui_kit::checkbox(ui, label, on);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::Harness;
+
+    /// The window's draft makes `machining.machines.save` parameters, the commands keep the list in a
+    /// file, and the posts the windows offer are the files of a posts folder.
+    #[test]
+    fn manufacture_machines_and_posts_come_from_files() {
+        let mut h = Harness::new();
+        let file = std::env::temp_dir().join(format!("sc-ui-machines-{}.json", std::process::id()));
+        let path = file.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&file);
+        let mut draft = Draft { name: "Bench mill".into(), post: "grbl".into(), rotary: [true, false, false], ..Draft::default() };
+        draft.travel[0] = "300 mm".into();
+        draft.tool_positions = "8".into();
+        draft.coolant[1] = true;
+        let mut params = draft.params(&h.app).unwrap();
+        params["path"] = json!(path);
+        let saved = h.app.run("machining.machines.save", params).unwrap();
+        let machine = saved["machines"][0].clone();
+        assert_eq!((machine["id"].as_str(), machine["post"].as_str(), machine["travel_x"].as_f64(), machine["tool_positions"].as_u64()), (Some("bench-mill"), Some("grbl"), Some(300.0), Some(8)));
+        let back = Draft::of(&machine);
+        assert!(back.rotary[0] && !back.rotary[1] && back.coolant[1] && back.travel[0] == "300" && back.post == "grbl");
+        draft.travel[1] = "wide".into();
+        assert!(draft.params(&h.app).is_err());
+        let removed = h.app.run("machining.machines.remove", json!({"path": path, "id": "bench-mill"})).unwrap();
+        assert_eq!(removed["machines"], json!([]));
+        let _ = std::fs::remove_file(&file);
+
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts");
+        let posts = h.app.run("machining.posts.list", json!({"posts_dir": folder})).unwrap();
+        let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(names, ["grbl", "linuxcnc", "mach3"]);
+        assert!(posts["posts"][1]["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+}

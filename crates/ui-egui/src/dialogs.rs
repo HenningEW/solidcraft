@@ -721,6 +721,12 @@ crate::dialog_descriptor::dialog_descriptors! {
             Weld(Box<crate::dialogs_weld::WeldDialog>),
             /// Dogbone reliefs in inside corners (`dialogs_dogbone`).
             Dogbone(crate::dialogs_dogbone::Dogbone),
+            /// A 2D milling operation of the Manufacture workspace (`dialogs_manufacture`).
+            Manufacture(Box<crate::dialogs_manufacture::Operation>),
+            /// The setup of the Manufacture workspace (`dialogs_manufacture_setup`).
+            ManufactureSetup(Box<crate::dialogs_manufacture_setup::Setup>),
+            /// Make the G-code of a setup (`manufacture_output`).
+            ManufacturePost(Box<crate::manufacture_output::Output>),
             /// Tab and Slot (`dialogs_tab_slot`).
             TabSlot(crate::dialogs_tab_slot::TabSlot),
             /// Cell Grid (`dialogs_cell_grid`).
@@ -1898,6 +1904,7 @@ impl Dialog {
                     .or_else(|| crate::dialogs_end_plate::start(app, id))
                     .or_else(|| crate::dialogs_weld::start(app, id))
                     .or_else(|| crate::dialogs_dogbone::start(app, id))
+                    .or_else(|| crate::dialogs_manufacture::start(app, id))
                     .or_else(|| crate::dialogs_tab_slot::start(app, id))
                     .or_else(|| crate::dialogs_cell_grid::start(app, id))
                     .or_else(|| crate::dialogs_rotate_member::start(app, id))
@@ -4659,6 +4666,9 @@ fn title(k: &Kind) -> &'static str {
         Kind::EndPlate(_) => "ui.end_plate_title",
         Kind::Weld(_) => "cmd.weld.create",
         Kind::Dogbone(_) => "ui.dogbone_title",
+        Kind::Manufacture(c) => crate::dialogs_manufacture::title(c),
+        Kind::ManufactureSetup(c) => crate::dialogs_manufacture_setup::title(c),
+        Kind::ManufacturePost(_) => "cmd.ui_manufacture_post",
         Kind::TabSlot(_) => "ui.tab_slot_title",
         Kind::CellGrid(_) => "ui.cell_grid_title",
         Kind::RotateMember(_) => "ui.rotate_member_title",
@@ -7026,6 +7036,7 @@ pub(crate) fn action_labels(kind: &Kind) -> (&'static str, &'static str) {
         Kind::UrdfExport(_) => ("Export URDF…", "Cancel"),
         Kind::SdfExport(_) => ("Export SDF Model…", "Cancel"),
         Kind::Package(_) => ("package.button", "Cancel"),
+        Kind::ManufacturePost(_) => ("manufacture.make_code", "Cancel"),
         Kind::ViewDxf { .. } | Kind::Sheet(crate::dialogs_sheet::Sm::ExportDxf { .. }) => ("Export DXF…", "Cancel"),
         // A new section is kept by Save or thrown away by Done; a section opened again is
         // changed by Save or left as it was by Cancel.
@@ -8983,6 +8994,9 @@ pub(crate) fn run_dialog(app: &mut SolveApp, d: &Dialog) -> Result<(), String> {
     }
     if let Kind::Package(f) = &d.kind {
         return crate::dialogs_package::run(app, f);
+    }
+    if let Kind::ManufacturePost(f) = &d.kind {
+        return crate::manufacture_output::run(app, f);
     }
     if let Kind::InsertDesign(f) = &d.kind {
         return crate::dialogs_insert_design::run(app, f);
@@ -11441,7 +11455,13 @@ fn feature_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, 
         Kind::Surface(k) => return crate::dialogs_surface::commands(app, k, &d.inputs, &d.extra),
         Kind::SketchModify(k) => return crate::sketch_modify_ui::commands(app, k, &d.inputs, &d.extra),
         Kind::SaveMesh(k) => return crate::dialogs_save_mesh::commands(k, &d.inputs),
-        Kind::UrdfExport(_) | Kind::SdfExport(_) | Kind::Package(_) | Kind::ViewDxf { .. } | Kind::ViewNavigator(_) | Kind::InsertDesign(_) => {
+        Kind::UrdfExport(_)
+        | Kind::SdfExport(_)
+        | Kind::Package(_)
+        | Kind::ManufacturePost(_)
+        | Kind::ViewDxf { .. }
+        | Kind::ViewNavigator(_)
+        | Kind::InsertDesign(_) => {
             return Ok(Vec::new());
         }
         Kind::InsertDrawing(p) => return crate::dialogs_insert_drawing::commands(p),
@@ -11454,6 +11474,8 @@ fn feature_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, 
         Kind::EndPlate(k) => return crate::dialogs_end_plate::commands(app, k, &d.inputs, &d.extra),
         Kind::Weld(k) => return crate::dialogs_weld::params(k).map(|p| vec![("weld.create".into(), p)]),
         Kind::Dogbone(k) => return crate::dialogs_dogbone::commands(app, k, &d.inputs, &d.extra),
+        Kind::Manufacture(k) => return crate::dialogs_manufacture::commands(app, k, &d.inputs),
+        Kind::ManufactureSetup(k) => return crate::dialogs_manufacture_setup::commands(app, k, &d.inputs),
         Kind::TabSlot(k) => return crate::dialogs_tab_slot::commands(app, k, &d.inputs, &d.extra),
         Kind::CellGrid(k) => return crate::dialogs_cell_grid::commands(app, k, &d.inputs, &d.extra),
         Kind::RotateMember(k) => return crate::dialogs_rotate_member::commands(app, k, &d.inputs, &d.extra, d.editing.is_some()),

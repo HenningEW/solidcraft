@@ -2111,6 +2111,9 @@ fn rows_scrolling(app: &mut SolveApp, ui: &mut egui::Ui, acts: &mut Actions, shr
             crate::render_workspace::scene::output(app, rows);
         } else {
             component_rows(app, rows, 0, 0, acts, &mut cache);
+            if crate::manufacture::active(app) {
+                crate::manufacture_browser::show(app, rows, acts);
+            }
         }
     });
     crate::panel_runtime::report_content_extent(ui, top, output.content_height, true);

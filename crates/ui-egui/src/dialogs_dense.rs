@@ -111,6 +111,9 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::EndCap(_) => Some("frame.end_cap"),
         Kind::EndPlate(_) => Some("frame.end_plate"),
         Kind::Dogbone(_) => Some("solid.dogbone"),
+        Kind::Manufacture(c) => Some(crate::dialogs_manufacture::command(c)),
+        Kind::ManufactureSetup(c) => Some(crate::dialogs_manufacture_setup::command(c)),
+        Kind::ManufacturePost(_) => Some("ui.manufacture.post"),
         Kind::TabSlot(_) => Some("solid.tab_slot"),
         Kind::CellGrid(_) => Some("solid.cell_grid"),
         Kind::Weld(_) => Some("weld.create"),
@@ -870,6 +873,17 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
         // The face a part's teeth start from shows once the part's round face is picked (#17693).
         for rows in crate::dialogs_shaft_spline::shown_picks(&d.inputs) {
             picks_range(host, d, &app.session, rows, PickLayout::Inline);
+        }
+    } else if matches!(d.kind, Kind::Manufacture(_)) {
+        // The tabs first, then the faces on the Geometry tab, with the rest of its rows below them.
+        if crate::dialogs_manufacture::tabs(app, host, d) {
+            let range = 0..d.inputs.len();
+            picks_range(host, d, &app.session, range, PickLayout::Inline);
+        }
+    } else if matches!(d.kind, Kind::ManufactureSetup(_)) {
+        // The tabs first, then the point of the work zero when it is a picked one.
+        for range in crate::dialogs_manufacture_setup::tabs(app, host, d) {
+            picks_range(host, d, &app.session, range, PickLayout::Inline);
         }
     } else if let Kind::CellGrid(c) = &d.kind {
         // The cell's profile shows with the Sketch shape only.
@@ -2297,6 +2311,9 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolBody)
         Kind::EndCap(k) => enter |= crate::dialogs_end_cap::rows(app, host, k, &d.inputs),
         Kind::EndPlate(k) => enter |= crate::dialogs_end_plate::rows(app, host, k, &mut d.inputs, &mut d.extra, &mut d.drag_undo),
         Kind::Dogbone(k) => enter |= crate::dialogs_dogbone::rows(app, host, k, &mut d.extra),
+        Kind::Manufacture(k) => enter |= crate::dialogs_manufacture::rows(app, host, k, &d.inputs),
+        Kind::ManufactureSetup(k) => enter |= crate::dialogs_manufacture_setup::rows(app, host, k, &d.inputs),
+        Kind::ManufacturePost(k) => enter |= crate::manufacture_output::rows(app, host, k),
         Kind::Pulley(k) => enter |= crate::dialogs_pulley::rows(app, host, k),
         Kind::Generator(k) => enter |= crate::dialogs_generator::rows(app, host, k),
         Kind::Note(k) => enter |= crate::model_notes::rows(app, host, k, &d.inputs),

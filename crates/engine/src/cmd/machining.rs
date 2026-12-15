@@ -1,4 +1,4 @@
-//! CAM commands: tools, setups, 2D contour/pocket operations, and G-code posting through
+//! CAM commands: tools, setups, 2D contour/pocket/face operations, and G-code posting through
 //! `solidcraft-machining`. Toolpaths are computed at post time and never stored on the design.
 //! Geometry is a sketch profile or planar face (or explicit polylines); depths and feeds are
 //! expressions evaluated when posting.
@@ -6,14 +6,16 @@
 use serde_json::{Value, json};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_machining::{
-    AdaptiveParams, ContourParams, Cut, Feeds, Heights, MachineOutput, Operation, PocketParams, Post, Program, Side, Tool, ToolKind, adaptive,
-    contour, pocket, readback,
+    AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Cut, Cycle, CycleKind, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Lead, Linking, LeadKind, PathSide,
+    Chain, MachineOutput, Operation, Planned, PocketParams, Post, Program, Side, Tool, ToolKind, adaptive, adaptive_outside, pocket_outside, chamfer, contour_chains, contour_notes, drill, drill_tool_warning, face, pocket,
+    readback,
 };
 use solidcraft_machining_js::JsPost;
 use solidcraft_doc::machining::{
-    CamAdaptiveParams, CamContourParams, CamCut, CamFaceRef, CamGeometry, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS,
-    MAX_SETUPS, MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, default_adaptive_params, default_contour_params, default_cut,
-    default_pocket_params,
+    CamAdaptiveParams, CamChamferParams, CamClearRegion, CamDrillOutput, CamCompensation, CamContourParams, CamCut, CamLead, CamLeadKind, CamPathSide, CamDepthMode, CamDrillCycle, CamDrillParams, CamFaceParams, CamEdgeRef, CamFaceRef,
+    CamFaceStrategy, CamGeometry, CamHolePoint, CamHoleSeed, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS, MAX_SETUPS,
+    MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, WorkCoordinateSystem, default_adaptive_params, default_chamfer_params, default_contour_params, default_cut,
+    default_drill_params, default_face_params, default_pocket_params,
 };
 use solidcraft_doc::expr::Kind;
 use solidcraft_doc::project::resolve_face_indices;
@@ -31,34 +33,78 @@ const POST_CONTRACT: TypedContract<PostParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.tool.define", "Define Tool", tool_cmd).icon("hole").params(
-        "number (1…9999); kind?: flat_endmill|ball_endmill|drill (default flat_endmill); diameter (mm); flute_length (mm); \
-         description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?",
+        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap (default flat_endmill); \
+         diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
+         cutting_speed? (m/min); feed_per_tooth? (mm); coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
+         tip_diameter?; pitch? (mm)",
     ),
     CommandSpec::new("machining.tool.remove", "Remove Tool", tool_remove).icon("delete").params("number"),
     CommandSpec::new("machining.setup", "CAM Setup", setup_cmd).icon("settings").params(
         "name?: Setup 1, Setup 2, … when omitted; work_offset?: 1…6 (G54…G59, default 1); \
          tool_axis?: [x,y,z] (programmed +Z, default [0,0,1]); \
          x_axis?: [x,y,z] (programmed +X, square to the tool axis; omitted, derived); \
+         orientation?: {mode: model|z_and_x|z_and_y|x_and_y, z?: {kind: face|edge, body, at: [x,y,z], name?} (a planar face: its outward normal; an edge: its direction), \
+         x?, y?: {body, at, name?} (a straight edge, projected square to Z), flip_x?, flip_y?, flip_z?: bool (reverse the picked axis)}: the work frame from picks on the model \
+         (the third axis follows right-handed; the reply's `orientation.axes` has the resolved axes; stock is then in work coordinates relative to the zero, made around the model from stock_spec unless given); \
          work_origin?: [x,y,z] mm part zero in the model (default [0,0,0]); \
          stock?: {min:[x,y,z], max:[x,y,z]}; delete?: bool",
     ),
     CommandSpec::new("machining.op.contour", "2D Contour", contour_cmd).icon("cut").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
          or outer: [[x,y],…] (or regions: [{outer, holes?}]); holes?: [[[x,y],…]]; \
-         side?: outside|inside|on (default outside); climb?: bool (default true); stock_to_leave?; tolerance?; \
-         ramp_angle?: deg (default 0); clearance?; retract?; top?; bottom (required unless cut given); stepdown?; \
+         side?: outside|inside|on (default outside); climb?: bool (default true); stock_to_leave? (sideways); \
+         stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
+         lead_in?: none|linear|arc (default none), lead_in_size? (arc radius or line length, default 3 mm), lead_in_extension? (straight run square to \
+         the contour ahead of an arc), lead_out? / lead_out_size? / lead_out_extension? (default: as the lead-in), overlap? (past the start of a closed \
+         contour); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
+         lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
+         `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom (required unless cut given); stepdown?; \
          feed?; plunge_feed?; spindle_rpm?; coolant?",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
-         stepover? (default half the tool diameter); climb? (default true); stock_to_leave?; tolerance?; ramp_angle?: deg; \
-         clearance?; retract?; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant?",
+         stepover? (default half the tool diameter); climb? (default true); stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; ramp_angle?: deg; \
+         region?: pocket|outside (default pocket; outside: clear around the picked outlines, inside the setup's stock outline, entered from the open side); \
+         clearance?; retract?; stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant?",
     ),
     CommandSpec::new("machining.op.adaptive", "Adaptive Clear", adaptive_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
-         stepover? (default half the tool diameter); climb?; stock_to_leave?; tolerance?; \
-         clearance?; retract?; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? \
+         stepover? (default half the tool diameter); climb?; stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; \
+         region?: pocket|outside (default pocket; outside: roughing around the picked outlines from the stock boundary inwards, needs the setup's stock); \
+         clearance?; retract?; stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? \
          → constant-engagement clearing; narrow slots are crossed, not cleared",
+    ),
+    CommandSpec::new("machining.op.face", "Face Milling", face_cmd).icon("cut").params(
+        "setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
+         strategy?: zigzag|one_way|spiral (default zigzag); stepover? (default 75% of the tool diameter, at most the diameter); \
+         angle?: deg, direction of the passes in the setup's XY (default 0); overrun? (how far the tool passes beyond the outline, default 50% of the \
+         tool diameter); stock_to_leave? (on the floor, default 0); finish_stepdown? (depth of the last pass); climb? (default true: decides the direction \
+         of one-way passes, spirals and the first zigzag pass); tolerance?; clearance?; retract?; stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; \
+         top? (default the stock's top in work Z); bottom? (default the model's top in work Z); stepdown? (default the whole depth when it is no more \
+         than the tool's stepdown, else the tool's); feed?; plunge_feed?; spindle_rpm?; coolant? \
+         → the tool starts and ends outside the material and never plunges into it",
+    ),
+    CommandSpec::new("machining.op.drill", "Drilling", drill_cmd).icon("hole").params(
+        "setup; name; tool (number: drill, spot drill, end mill; a chamfer mill for centre-drilling); seeds: [{body, at: [x,y,z] on the wall of a hole | name, \
+         same_diameter?: bool (default true: every reachable hole of that diameter)}] (or faces: the same); diameter_tolerance? (default 0.01); \
+         excluded?: [[x,y,z]] (holes taken out again), exclude_seeds?: [{body, at}] (the same, by a point on the wall); cycle?: drill|dwell|peck|chip_break|bore (default drill); \
+         depth_mode?: bottom|full_diameter|through|depth (default full_diameter: the full diameter reaches the hole's bottom, the drill point \
+         goes deeper); breakthrough? (mm, mode through); depth? (mm below each opening, mode depth); peck? (default 3 mm); chip_retract? (default 0.5 mm); \
+         dwell? (s); order?: bool (nearest first from the setup's zero, default true); return_to_r?: bool; output?: cycle|expanded (default cycle; expanded: single blocks, no canned cycle in any post); clearance? (default 10 mm); \
+         retract? (R plane, default 2 mm: above each hole's top by retract - top); top? (default 0); feed? (mm/min); spindle_rpm?; coolant? \
+         → holes are recognised from the model again at post time; the post writes canned cycles when it knows them",
+    ),
+    CommandSpec::new("machining.op.tap", "Tapping", tap_cmd).icon("hole").params(
+        "as machining.op.drill, with the tapping cycle: tool must be a tap with a pitch; the feed is the pitch times the spindle speed; \
+         depth_mode? default bottom (the thread runs to the bottom of the hole); dwell? at the bottom",
+    ),
+    CommandSpec::new("machining.op.chamfer", "Chamfer", chamfer_cmd).icon("cut").params(
+        "setup; name; tool (a chamfer mill, or a spot drill); faces?: [{body, name | at}] planar faces whose outline is chamfered, or seeds?: [{body, at, \
+         same_diameter?}] picked holes whose opening is chamfered; width? (mm on the face, default 0.5; deburring 0.3); tip_offset? (mm the tip goes \
+         below the chamfer, default 0); angle? (the chamfer angle you want, default 45 deg: only a check against the tool's tip angle, the chamfer \
+         follows the tool); side?: outside|inside (default outside: the picked outline is the part; inside: it is an opening); climb?; tolerance?; \
+         clearance?; retract?; top? (height of the edge; default the first face's plane; holes use their own opening); feed?; plunge_feed?; \
+         spindle_rpm?; coolant?",
     ),
     CommandSpec::new("machining.op.remove", "Remove CAM Operation", delete_op).icon("delete").params("setup; name"),
     CommandSpec::new("machining.post", "Post Process", crate::checked!("machining.post", post_cmd))
@@ -77,11 +123,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         "setup → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length}]} \
          in model coordinates, arcs as short lines, for drawing in the view",
     ),
-    CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, built-in declarative posts and built-in JavaScript posts (js_posts)"),
+    CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
 ];
 
-fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "machining.tool.define";
+/// The tool the parameters of `machining.tool.define` and `machining.library.save_tool` describe.
+pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     let number = num(p, "number")
         .filter(|n| *n >= 1.0 && *n <= 9999.0 && n.fract() == 0.0)
         .map(|n| n as u32)
@@ -89,8 +135,18 @@ fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = match str_(p, "kind").unwrap_or("flat_endmill") {
         "flat_endmill" => ToolKind::FlatEndmill,
         "ball_endmill" => ToolKind::BallEndmill,
+        "bull_endmill" => ToolKind::BullEndmill,
+        "chamfer_mill" => ToolKind::ChamferMill,
+        "face_mill" => ToolKind::FaceMill,
         "drill" => ToolKind::Drill,
-        other => return Err(bad(cmd, format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, drill)"))),
+        "spot_drill" => ToolKind::SpotDrill,
+        "tap" => ToolKind::Tap,
+        other => {
+            return Err(bad(
+                cmd,
+                format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap)"),
+            ));
+        }
     };
     let diameter = num(p, "diameter").ok_or_else(|| bad(cmd, "`diameter` is required (mm)"))?;
     let flute_length = num(p, "flute_length").ok_or_else(|| bad(cmd, "`flute_length` is required (mm)"))?;
@@ -101,12 +157,28 @@ fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(f) = num(p, "flutes").filter(|n| *n >= 1.0 && *n <= 100.0 && n.fract() == 0.0) {
         tool.flutes = f as u32;
     }
-    tool.spindle_rpm = num(p, "spindle_rpm").or(tool.spindle_rpm);
-    tool.feed = num(p, "feed").or(tool.feed);
-    tool.plunge_feed = num(p, "plunge_feed").or(tool.plunge_feed);
-    tool.stepdown = num(p, "stepdown").or(tool.stepdown);
-    tool.stepover = num(p, "stepover").or(tool.stepover);
+    tool.spindle_rpm = num(p, "spindle_rpm");
+    tool.feed = num(p, "feed");
+    tool.plunge_feed = num(p, "plunge_feed");
+    tool.stepdown = num(p, "stepdown");
+    tool.stepover = num(p, "stepover");
+    tool.cutting_speed = num(p, "cutting_speed");
+    tool.feed_per_tooth = num(p, "feed_per_tooth");
+    tool.coolant = bool_(p, "coolant");
+    tool.overall_length = num(p, "overall_length");
+    tool.shank_diameter = num(p, "shank_diameter");
+    tool.corner_radius = num(p, "corner_radius");
+    tool.tip_angle = num(p, "tip_angle");
+    tool.tip_diameter = num(p, "tip_diameter");
+    tool.pitch = num(p, "pitch");
     tool.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(tool)
+}
+
+fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.tool.define";
+    let tool = tool_from_params(cmd, p)?;
+    let number = tool.number;
     let doc = s.doc_mut();
     if doc.machining.tools.len() >= MAX_TOOLS && !doc.machining.tools.iter().any(|t| t.number == number) {
         return Err(bad(cmd, format!("a design has at most {MAX_TOOLS} tools")));
@@ -148,6 +220,7 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.machining.setups.len() == before {
             return Err(bad(cmd, format!("no setup `{name}`")));
         }
+        doc.machining.forget_hidden(&name, None);
         return Ok(json!({"deleted": name}));
     }
     let name = named.unwrap_or_else(|| s.doc.machining.unused_setup_name());
@@ -212,12 +285,41 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`post` must be a name or null")),
         None => existing.as_ref().and_then(|e| e.post.clone()),
     };
+    if let Some(o) = p.get("orientation").filter(|o| !o.is_null()) {
+        super::machining_orient::read_orientation(s, cmd, o, &mut setup)?;
+    } else if let Some(e) = &existing {
+        setup.wcs_picks = e.wcs_picks.clone();
+        setup.flip_y = e.flip_y;
+    }
     if p.get("wcs").is_some() {
         setup.work_origin = setup.wcs.origin;
         setup.tool_axis = setup.wcs.z_axis();
         setup.x_axis = Some(setup.wcs.x_axis);
-    } else if existing.is_none() {
+    } else if existing.is_none() || p.get("work_origin").is_some() {
         setup.wcs.origin = setup.work_origin;
+    }
+    if setup.wcs_orientation.from_picks() {
+        let axes = super::machining_orient::resolve(s, setup.wcs_orientation, &setup.wcs_picks, [setup.flip_x, setup.flip_y, setup.flip_z]).map_err(|e| bad(cmd, e))?;
+        super::machining_orient::apply(&mut setup, axes);
+        // The stock of a picked orientation is a box in work coordinates: made from `stock_spec`
+        // around the model unless given.
+        let given = p.get("stock").is_some_and(|v| v.get("min").is_some());
+        if !given {
+            let frame = work_frame(&setup).map_err(|e| bad(cmd, e))?;
+            setup.stock = stock_around_model(s, &setup, &frame);
+        }
+    } else if existing.as_ref().is_some_and(|e| e.wcs_orientation.from_picks()) && p.get("stock").is_none() {
+        // The old stock was in work coordinates: it means nothing in the model; the frame is the model's again.
+        setup.stock = None;
+        if p.get("x_axis").is_none() {
+            setup.x_axis = None;
+        }
+        if p.get("tool_axis").is_none() {
+            setup.tool_axis = [0.0, 0.0, 1.0];
+        }
+        if p.get("wcs").is_none() {
+            setup.wcs = WorkCoordinateSystem { origin: setup.work_origin, ..WorkCoordinateSystem::default() };
+        }
     }
     if (1..=6).contains(&setup.post_opts.wcs_offset) && p.get("post_opts").is_some() && p.get("work_offset").is_none() {
         setup.work_offset = setup.post_opts.wcs_offset as u8;
@@ -274,6 +376,22 @@ fn pocket_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     op_cmd(s, p, "machining.op.pocket", OpKind::Pocket)
 }
 
+fn face_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.op.face", OpKind::Face)
+}
+
+fn drill_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.op.drill", OpKind::Drill)
+}
+
+fn tap_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.op.tap", OpKind::Tap)
+}
+
+fn chamfer_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.op.chamfer", OpKind::Chamfer)
+}
+
 fn adaptive_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     op_cmd(s, p, "machining.op.adaptive", OpKind::Adaptive)
 }
@@ -284,6 +402,10 @@ enum OpKind {
     Contour,
     Pocket,
     Adaptive,
+    Face,
+    Drill,
+    Tap,
+    Chamfer,
 }
 
 fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> {
@@ -292,10 +414,35 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     let tool_n =
         num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
     let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
-    let geometry = geometry_param(s, cmd, p)?;
-    let cut = cut_param(cmd, p, &tool)?;
+    let face_defaults = if kind == OpKind::Face { Some(face_cut_defaults(s, cmd, p, &setup_name, &tool)?) } else { None };
+    let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
+    let picks_holes = ["seed", "seeds"].iter().any(|k| p.get(*k).is_some());
+    let geometry = if kind == OpKind::Face && !["sketch", "faces", "outer", "regions"].iter().any(|k| p.get(*k).is_some()) {
+        CamGeometry::StockTop
+    } else if matches!(kind, OpKind::Drill | OpKind::Tap) || (kind == OpKind::Chamfer && picks_holes) {
+        holes_geometry(s, cmd, p, &setup)?
+    } else {
+        geometry_param(s, cmd, p)?
+    };
+    let cut_src = match face_defaults {
+        Some(d) => d,
+        None => {
+            let mut src = p.get("cut").unwrap_or(p).clone();
+            if let Some(m) = src.as_object_mut() {
+                m.entry("bottom").or_insert(json!("0 mm"));
+                if kind == OpKind::Chamfer && !m.contains_key("top") {
+                    if let Some(z) = first_face_height(s, &setup, &geometry) {
+                        m.insert("top".into(), json!(format!("{} mm", (z * 1.0e4).round() / 1.0e4)));
+                    }
+                }
+            }
+            src
+        }
+    };
+    let cut = cut_param(cmd, &cut_src, &tool)?;
+    let mut warnings: Vec<String> = Vec::new();
     let spindle_rpm = num(p, "spindle_rpm").or(tool.spindle_rpm);
-    let coolant = bool_(p, "coolant").unwrap_or(false);
+    let coolant = bool_(p, "coolant").or(tool.coolant).unwrap_or(false);
     let op = match kind {
         OpKind::Contour => {
             let mut params = default_contour_params();
@@ -314,7 +461,112 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             if let Some(v) = expr(p, "ramp_angle") {
                 params.ramp_angle = v;
             }
+            if let Some(v) = expr(p, "stock_to_leave_axial") {
+                params.stock_to_leave_axial = v;
+            }
+            contour_options(cmd, p, &mut params)?;
             CamOperation::Contour { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
+        }
+        OpKind::Drill | OpKind::Tap => {
+            let tap = kind == OpKind::Tap;
+            let mut params = default_drill_params();
+            params.cycle = if tap {
+                CamDrillCycle::Tap
+            } else {
+                match str_(p, "cycle").unwrap_or("drill") {
+                    "drill" => CamDrillCycle::Drill,
+                    "dwell" => CamDrillCycle::Dwell,
+                    "peck" => CamDrillCycle::Peck,
+                    "chip_break" => CamDrillCycle::ChipBreak,
+                    "bore" => CamDrillCycle::Bore,
+                    other => return Err(bad(cmd, format!("`cycle` must be drill, dwell, peck, chip_break or bore (not `{other}`)"))),
+                }
+            };
+            params.depth = match str_(p, "depth_mode").unwrap_or(if tap { "bottom" } else { "full_diameter" }) {
+                "bottom" => CamDepthMode::Bottom,
+                "full_diameter" => CamDepthMode::FullDiameter,
+                "through" => CamDepthMode::Through { breakthrough: expr(p, "breakthrough").unwrap_or_else(|| mm_expr(1.0)) },
+                "depth" => CamDepthMode::Depth { depth: req_expr(cmd, p, "depth")? },
+                other => return Err(bad(cmd, format!("`depth_mode` must be bottom, full_diameter, through or depth (not `{other}`)"))),
+            };
+            if let Some(v) = expr(p, "peck") {
+                params.peck = v;
+            }
+            if let Some(v) = expr(p, "chip_retract") {
+                params.chip_retract = v;
+            }
+            if let Some(v) = num(p, "dwell") {
+                params.dwell = v;
+            }
+            if let Some(v) = bool_(p, "order") {
+                params.order = v;
+            }
+            if let Some(v) = bool_(p, "return_to_r") {
+                params.return_to_r = v;
+            }
+            params.output = match str_(p, "output") {
+                None | Some("cycle") => CamDrillOutput::Cycle,
+                Some("expanded") => CamDrillOutput::Expanded,
+                Some(other) => return Err(bad(cmd, format!("`output` must be cycle or expanded (not `{other}`)"))),
+            };
+            let cycle = drill_cycle(params.cycle);
+            warnings.extend(drill_tool_warning(&tool, cycle).map(String::from));
+            CamOperation::Drill { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
+        }
+        OpKind::Chamfer => {
+            let mut params = default_chamfer_params();
+            if let Some(v) = expr(p, "width") {
+                params.width = v;
+            }
+            if let Some(v) = expr(p, "tip_offset") {
+                params.tip_offset = v;
+            }
+            if let Some(v) = expr(p, "angle") {
+                params.angle = v;
+            }
+            if let Some(side) = str_(p, "side") {
+                params.side = match parse_side(cmd, side)? {
+                    CamSide::On => return Err(bad(cmd, "`side` must be outside or inside")),
+                    other => other,
+                };
+            }
+            if matches!(geometry, CamGeometry::Holes { .. }) {
+                params.side = CamSide::Inside;
+            }
+            if let Some(c) = bool_(p, "climb") {
+                params.climb = c;
+            }
+            if let Some(v) = expr(p, "tolerance") {
+                params.tolerance = v;
+            }
+            warnings.extend(chamfer_angle_warning(s, &tool, &params));
+            CamOperation::Chamfer { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
+        }
+        OpKind::Face => {
+            let diameter = tool.diameter;
+            let stepover = expr(p, "stepover").unwrap_or_else(|| mm_expr(diameter * 0.75));
+            let overrun = expr(p, "overrun").unwrap_or_else(|| mm_expr(diameter * 0.5));
+            let mut params = default_face_params(stepover, overrun);
+            params.strategy = match str_(p, "strategy").unwrap_or("zigzag") {
+                "zigzag" => CamFaceStrategy::Zigzag,
+                "one_way" => CamFaceStrategy::OneWay,
+                "spiral" => CamFaceStrategy::Spiral,
+                other => return Err(bad(cmd, format!("`strategy` must be zigzag, one_way or spiral (not `{other}`)"))),
+            };
+            if let Some(c) = bool_(p, "climb") {
+                params.climb = c;
+            }
+            if let Some(v) = expr(p, "angle") {
+                params.angle = v;
+            }
+            if let Some(v) = expr(p, "stock_to_leave") {
+                params.stock_to_leave = v;
+            }
+            params.finish_stepdown = expr(p, "finish_stepdown");
+            if let Some(v) = expr(p, "tolerance") {
+                params.tolerance = v;
+            }
+            CamOperation::Face { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
         }
         OpKind::Pocket | OpKind::Adaptive => {
             let stepover = match expr(p, "stepover") {
@@ -339,6 +591,10 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
                 if let Some(v) = expr(p, "ramp_angle") {
                     params.ramp_angle = v;
                 }
+                if let Some(v) = expr(p, "stock_to_leave_axial") {
+                    params.stock_to_leave_axial = v;
+                }
+                params.region = clear_region(cmd, p)?;
                 CamOperation::Pocket { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
             } else {
                 let mut params = default_adaptive_params(stepover);
@@ -351,13 +607,17 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
                 if let Some(v) = expr(p, "tolerance") {
                     params.tolerance = v;
                 }
+                if let Some(v) = expr(p, "stock_to_leave_axial") {
+                    params.stock_to_leave_axial = v;
+                }
+                params.region = clear_region(cmd, p)?;
                 CamOperation::Adaptive { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
             }
         }
     };
     op.validate().map_err(|e| bad(cmd, e.to_string()))?;
-    let setup = s.doc.machining.setup(&setup_name).cloned().ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
-    build_path(s, &setup, &op).map_err(|e| bad(cmd, e))?;
+    let (_, _, path_warnings) = build_path(s, &setup, &op).map_err(|e| bad(cmd, e))?;
+    warnings.extend(path_warnings);
     let doc = s.doc_mut();
     let setup = doc.machining.setup_mut(&setup_name).ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
     if let Some(slot) = setup.operations.iter_mut().find(|o| o.name() == name) {
@@ -368,7 +628,185 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
         }
         setup.operations.push(op);
     }
-    Ok(json!({"setup": setup_name, "operation": name}))
+    Ok(json!({"setup": setup_name, "operation": name, "warnings": warnings}))
+}
+
+/// `region?: pocket|outside` of a pocket or adaptive operation.
+fn clear_region(cmd: &str, p: &Value) -> Result<CamClearRegion> {
+    match str_(p, "region") {
+        None | Some("pocket") => Ok(CamClearRegion::Pocket),
+        Some("outside") => Ok(CamClearRegion::Outside),
+        Some(other) => Err(bad(cmd, format!("`region` must be pocket or outside (not `{other}`)"))),
+    }
+}
+
+fn drill_cycle(c: CamDrillCycle) -> CycleKind {
+    match c {
+        CamDrillCycle::Drill => CycleKind::Drill,
+        CamDrillCycle::Dwell => CycleKind::Dwell,
+        CamDrillCycle::Peck => CycleKind::Peck,
+        CamDrillCycle::ChipBreak => CycleKind::ChipBreak,
+        CamDrillCycle::Tap => CycleKind::Tap,
+        CamDrillCycle::Bore => CycleKind::Bore,
+    }
+}
+
+/// The picked holes: seeds as `{body, at | name, same_diameter?}` (`seed`, `seeds` or `faces`), the
+/// diameter tolerance and the holes left out. The holes as recognised now are stored with them.
+fn holes_geometry(s: &Session, cmd: &str, p: &Value, setup: &CamSetup) -> Result<CamGeometry> {
+    let list: Vec<&Value> = match (p.get("seeds").or_else(|| p.get("faces")), p.get("seed")) {
+        (Some(Value::Array(a)), _) => a.iter().collect(),
+        (None, Some(one)) => vec![one],
+        _ => return Err(bad(cmd, "`seeds` is required: [{body, at: [x,y,z] on the wall of a hole}]")),
+    };
+    let default_same = bool_(p, "same_diameter").unwrap_or(true);
+    let mut seeds = Vec::new();
+    for v in list {
+        let body = v.get("body").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "each seed needs `body`"))?;
+        let at = match v.get("at") {
+            None => [0.0, 0.0, 0.0],
+            Some(a) => {
+                let q = vec3(a).ok_or_else(|| bad(cmd, "`at` must be [x, y, z]"))?;
+                [q.x, q.y, q.z]
+            }
+        };
+        let name = match v.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            Some(name) => name.to_string(),
+            None if v.get("at").is_some() => {
+                let state = s.model.state();
+                let model = state.body(body).ok_or_else(|| bad(cmd, format!("no body `{body}`")))?;
+                solidcraft_doc::naming::face_name_at_body(model, Vec3::new(at[0], at[1], at[2]))
+                    .ok_or_else(|| bad(cmd, format!("no face of `{body}` at the point given")))?
+            }
+            None => return Err(bad(cmd, "each seed needs `name` or `at`")),
+        };
+        let same_diameter = v.get("same_diameter").and_then(Value::as_bool).unwrap_or(default_same);
+        seeds.push(CamHoleSeed { face: CamFaceRef { body: body.to_string(), name, at }, same_diameter });
+    }
+    let tolerance = num(p, "diameter_tolerance").unwrap_or(0.01);
+    let excluded = match p.get("excluded") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| vec3(v).map(|q| [q.x, q.y, q.z]).ok_or_else(|| bad(cmd, "`excluded` must be a list of [x, y, z]")))
+            .collect::<Result<Vec<_>>>()?,
+        Some(_) => return Err(bad(cmd, "`excluded` must be a list of [x, y, z]")),
+    };
+    let found = super::machining_holes::find_holes(s, setup, None).map_err(|e| bad(cmd, e))?;
+    let mut excluded = excluded;
+    if let Some(Value::Array(picks)) = p.get("exclude_seeds") {
+        let picks: Vec<(String, [f64; 3])> = picks
+            .iter()
+            .filter_map(|v| Some((v.get("body")?.as_str()?.to_string(), vec3(v.get("at")?).map(|q| [q.x, q.y, q.z])?)))
+            .collect();
+        excluded.extend(super::machining_holes::centres_of(&found, &picks));
+    }
+    let mut geometry = CamGeometry::Holes { seeds, tolerance, excluded, points: Vec::new() };
+    geometry.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    let chosen = super::machining_holes::select(s, &found, &geometry).map_err(|e| bad(cmd, e))?;
+    if chosen.is_empty() {
+        return Err(bad(cmd, "no reachable hole is picked: the seeds are not on a hole's wall, or the tool cannot reach it (machining.holes.find says why)"));
+    }
+    let stored: Vec<CamHolePoint> = chosen
+        .iter()
+        .map(|h| CamHolePoint { at: [h.open_at.x, h.open_at.y, h.open_at.z], diameter: h.diameter, depth: h.depth.max(1e-3), through: h.through })
+        .collect();
+    if let CamGeometry::Holes { points, .. } = &mut geometry {
+        *points = stored;
+    }
+    Ok(geometry)
+}
+
+/// Work Z of the first picked planar face, for the height of the edge to chamfer.
+fn first_face_height(s: &Session, setup: &CamSetup, geometry: &CamGeometry) -> Option<f64> {
+    let CamGeometry::Faces { faces } = geometry else { return None };
+    let face = faces.first()?;
+    let frame = work_frame(setup).ok()?;
+    let state = s.model.state();
+    let body = state.body(&face.body)?;
+    let (index, ..) = solidcraft_doc::naming::face_on_body(body, &face.name, face.at_vec())?;
+    let plane = body.body.planar_face(index)?;
+    Some(frame.local(plane.to_world(Vec2::new(0.0, 0.0))).z)
+}
+
+/// A warning when the tool's tip angle does not make the chamfer the user asked for.
+fn chamfer_angle_warning(s: &Session, tool: &Tool, params: &CamChamferParams) -> Option<String> {
+    let wanted = eval_ang(s, &params.angle, "angle").ok()?.to_degrees();
+    let half = tool.tip_angle.unwrap_or(90.0) * 0.5;
+    ((wanted - half).abs() > 0.5).then(|| format!("the tool's tip angle makes a {half:.1} degree chamfer, not {wanted:.1}: the chamfer follows the tool"))
+}
+
+fn mm_expr(v: f64) -> Expr {
+    Expr::new(format!("{} mm", (v * 1.0e4).round() / 1.0e4))
+}
+
+/// The top of the setup's stock and the top of its model (the bodies the setup names, else all of
+/// them), both in the setup's work Z: what face milling starts from and faces down to. `None`
+/// when the setup does not exist; either height is `None` when there is no stock or no model.
+pub fn face_heights(s: &Session, setup_name: &str) -> Option<(Option<f64>, Option<f64>)> {
+    let setup = &live_setup(s, setup_name).ok()?;
+    let frame = work_frame(setup).ok()?;
+    let stock = stock_local(setup, &frame).map(|(_, hi)| hi[2]);
+    let state = s.model.state();
+    let mut model = f64::NEG_INFINITY;
+    for body in state.bodies.iter().filter(|b| setup.model_bodies.is_empty() || setup.model_bodies.contains(&b.name)) {
+        let b = body.outline_bounds();
+        if b.is_empty() {
+            continue;
+        }
+        for c in box_corners([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]) {
+            model = model.max(frame.local(c).z);
+        }
+    }
+    Some((stock.filter(|z| z.is_finite()), Some(model).filter(|z| z.is_finite())))
+}
+
+/// The heights a face operation starts from when none are given: the top of the stock down to
+/// the top of the model, and one pass when the depth is no more than the tool's stepdown.
+/// Returned as the parameters `cut_param` reads, the given ones kept.
+fn face_cut_defaults(s: &Session, cmd: &str, p: &Value, setup_name: &str, tool: &Tool) -> Result<Value> {
+    let mut out = p.clone();
+    let Some(root) = out.as_object_mut() else { return Err(bad(cmd, "the parameters must be an object")) };
+    let nested = root.get("cut").is_some_and(Value::is_object);
+    let map = if nested { root.get_mut("cut").and_then(Value::as_object_mut) } else { Some(root) };
+    let Some(map) = map else { return Err(bad(cmd, "`cut` must be an object")) };
+    let (stock_top, model_top) = face_heights(s, setup_name).ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
+    let round = |z: f64| Value::String(format!("{} mm", (z * 1.0e4).round() / 1.0e4));
+    if !map.contains_key("top") {
+        map.insert("top".into(), round(stock_top.unwrap_or(0.0)));
+    }
+    if !map.contains_key("bottom") {
+        let bottom = model_top.ok_or_else(|| bad(cmd, "`bottom` is required: the setup has no model to face down to"))?;
+        map.insert("bottom".into(), round(bottom));
+    }
+    if !map.contains_key("stepdown") {
+        let value_of = |key: &str| match map.get(key) {
+            Some(Value::String(t)) => s.doc.eval(t, Kind::Length).ok(),
+            Some(v) => v.as_f64(),
+            None => None,
+        };
+        let tool_step = tool.stepdown.unwrap_or(tool.diameter * 0.5);
+        if let (Some(top), Some(bottom)) = (value_of("top"), value_of("bottom")) {
+            let depth = top - bottom;
+            let step = if depth > 1e-9 && depth <= tool_step { depth } else { tool_step };
+            map.insert("stepdown".into(), round(step));
+        }
+    }
+    Ok(out)
+}
+
+fn box_corners(min: [f64; 3], max: [f64; 3]) -> [Vec3; 8] {
+    let c = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    [
+        c(min[0], min[1], min[2]),
+        c(max[0], min[1], min[2]),
+        c(min[0], max[1], min[2]),
+        c(max[0], max[1], min[2]),
+        c(min[0], min[1], max[2]),
+        c(max[0], min[1], max[2]),
+        c(min[0], max[1], max[2]),
+        c(max[0], max[1], max[2]),
+    ]
 }
 
 fn parse_side(cmd: &str, side: &str) -> Result<CamSide> {
@@ -389,6 +827,37 @@ fn geometry_param(s: &Session, cmd: &str, p: &Value) -> Result<CamGeometry> {
         };
         let profiles = super::feature_profiles(p, cmd)?;
         return Ok(CamGeometry::Sketch { sketch, profiles });
+    }
+    if let Some(arr) = p.get("edges").and_then(Value::as_array) {
+        if arr.is_empty() {
+            return Err(bad(cmd, "`edges` is empty"));
+        }
+        let default_body = str_(p, "body").map(str::to_string);
+        let state = s.model.state();
+        let mut edges = Vec::new();
+        for v in arr {
+            // `[x, y, z]` (with the top-level `body`) or `{body, at | name}`.
+            let (body, at, name) = match v {
+                Value::Array(_) => (default_body.clone(), vec3(v), None),
+                _ => (
+                    v.get("body").and_then(Value::as_str).map(str::to_string).or_else(|| default_body.clone()),
+                    v.get("at").and_then(vec3),
+                    v.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string),
+                ),
+            };
+            let body = body.filter(|b| !b.is_empty()).ok_or_else(|| bad(cmd, "`edges` needs `body` (the body the edges belong to)"))?;
+            let model = state.body(&body).ok_or_else(|| bad(cmd, format!("no body `{body}`")))?;
+            let at_pt = at.unwrap_or_default();
+            let name = match name {
+                Some(n) => n,
+                None => solidcraft_doc::naming::edge_names_at(model, &[at_pt])
+                    .into_iter()
+                    .find(|n| !n.is_empty())
+                    .ok_or_else(|| bad(cmd, format!("no edge of `{body}` at [{}, {}, {}]", at_pt.x, at_pt.y, at_pt.z)))?,
+            };
+            edges.push(CamEdgeRef { body, name, at: [at_pt.x, at_pt.y, at_pt.z] });
+        }
+        return Ok(CamGeometry::Edges { edges });
     }
     if let Some(arr) = p.get("faces").and_then(Value::as_array) {
         if arr.is_empty() {
@@ -510,6 +979,13 @@ fn cut_param(cmd: &str, p: &Value, tool: &Tool) -> Result<CamCut> {
     cut.clearance = clearance;
     cut.feed = feed;
     cut.plunge_feed = plunge_feed;
+    if let Some(v) = bool_(src, "stay_down") {
+        cut.stay_down = v;
+    }
+    cut.lift_height = expr(src, "lift_height").filter(|e| !e.as_str().trim().is_empty());
+    if let Some(v) = bool_(src, "lift_at_feed") {
+        cut.lift_at_feed = v;
+    }
     Ok(cut)
 }
 
@@ -524,13 +1000,14 @@ fn delete_op(s: &mut Session, p: &Value) -> Result<Value> {
     if setup.operations.len() == before {
         return Err(bad(cmd, format!("no operation `{name}` in setup `{setup_name}`")));
     }
+    doc.machining.forget_hidden(&setup_name, Some(&name));
     Ok(json!({"deleted": name, "setup": setup_name}))
 }
 
 fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.post";
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
-    let setup = s.doc.machining.setup(&setup_name).cloned().ok_or_else(|| bad(cmd, format!("no setup `{setup_name}`")))?;
+    let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
     if setup.operations.is_empty() {
         return Err(bad(cmd, format!("setup `{setup_name}` has no operations")));
     }
@@ -541,7 +1018,14 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let post = match str_(p, "source") {
         Some(source) => ResolvedPost::Js(JsPost::load(source).map_err(|e| bad(cmd, e.to_string()))?),
-        None => resolve_post(&s.doc.machining, str_(p, "post").unwrap_or(DEFAULT_POST)).map_err(|e| bad(cmd, e))?,
+        None => {
+            let named = str_(p, "post").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+            let name = named
+                .or_else(|| setup.post.clone())
+                .or_else(|| setup.machine.as_deref().and_then(super::machining_machines::find).map(|m| m.post).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| DEFAULT_POST.to_string());
+            resolve_post(cmd, &s.doc.machining, str_(p, "posts_dir"), &name)?
+        }
     };
     if let ResolvedPost::Declarative(post) = &post {
         post.validate().map_err(|e| bad(cmd, e.to_string()))?;
@@ -549,17 +1033,27 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "`properties` only apply to JavaScript posts"));
         }
     }
-    let program_name = str_(p, "program").unwrap_or(setup.name.as_str()).to_string();
-    let mut program = Program { name: program_name, operations: Vec::new(), work_offset: Some(setup.work_offset) };
+    let program_name = str_(p, "program")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .or(Some(setup.post_opts.program_name.trim()).filter(|n| !n.is_empty()))
+        .unwrap_or(setup.name.as_str())
+        .to_string();
+    let comment = str_(p, "comment").unwrap_or(setup.post_opts.program_comment.as_str()).trim().to_string();
+    let mut program = Program { name: program_name, comment, operations: Vec::new(), work_offset: Some(setup.work_offset) };
     for op in &setup.operations {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
-        let path = build_path(s, &setup, op).map_err(|e| bad(cmd, e))?;
-        let (spindle_rpm, coolant) = match op {
-            CamOperation::Contour { spindle_rpm, coolant, .. }
-            | CamOperation::Pocket { spindle_rpm, coolant, .. }
-            | CamOperation::Adaptive { spindle_rpm, coolant, .. } => (spindle_rpm.or(tool.spindle_rpm).unwrap_or(6000.0), *coolant),
+        let (path, cycles, _) = build_path(s, &setup, op).map_err(|e| bad(cmd, e))?;
+        let coolant = match op {
+            CamOperation::Contour { coolant, .. }
+            | CamOperation::Pocket { coolant, .. }
+            | CamOperation::Adaptive { coolant, .. }
+            | CamOperation::Face { coolant, .. }
+            | CamOperation::Drill { coolant, .. }
+            | CamOperation::Chamfer { coolant, .. } => *coolant,
         };
-        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path });
+        let spindle_rpm = op_spindle(op, &tool);
+        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path, cycles });
     }
     let (code, readback_post, post_name) = match &post {
         ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
@@ -597,32 +1091,95 @@ enum ResolvedPost {
     Js(JsPost),
 }
 
-/// A post saved on the design first, then the bundled JavaScript posts, then the declarative ones.
-fn resolve_post(cam: &CamSettings, name: &str) -> std::result::Result<ResolvedPost, String> {
+/// The post `name`: a post saved on the design first, then a post file (read fresh from the posts
+/// folder or the path given), then the declarative posts of the engine.
+fn resolve_post(cmd: &str, cam: &CamSettings, posts_dir: Option<&str>, name: &str) -> Result<ResolvedPost> {
     if let Some(p) = cam.post(name) {
         return Ok(ResolvedPost::Declarative(p.clone()));
     }
-    if solidcraft_machining_js::builtin(name).is_some() {
-        return JsPost::builtin(name).map(ResolvedPost::Js).map_err(|e| e.to_string());
+    if let Some(post) = super::machining_posts::load(cmd, posts_dir, name)? {
+        return Ok(ResolvedPost::Js(post));
     }
     Post::builtin(name).map(ResolvedPost::Declarative).ok_or_else(|| {
-        format!(
-            "unknown post `{name}` (built-in: {}, {}; or save one on the design)",
-            solidcraft_machining_js::BUILTIN.join(", "),
-            Post::BUILTIN.join(", ")
-        )
+        bad(cmd, format!("unknown post `{name}`: there is no `{name}.js` in the posts folder (see machining.posts.list), no post of that name on the design, and no engine post (have: {})", Post::BUILTIN.join(", ")))
     })
 }
 
-struct WorkFrame {
-    o: Vec3,
-    x: Vec3,
-    y: Vec3,
-    z: Vec3,
+/// The setup with its work frame resolved again from its picks (the model may have changed), or
+/// why that fails: what every planning entry point works on.
+pub(super) fn live_setup(s: &Session, name: &str) -> std::result::Result<CamSetup, String> {
+    let setup = s.doc.machining.setup(name).ok_or_else(|| format!("no setup `{name}` (machining.setup first)"))?;
+    super::machining_orient::refreshed(s, setup).map_err(|e| format!("setup `{name}`: {e}"))
+}
+
+/// The setup's stock as a box in work coordinates (least, greatest corner). With a picked
+/// orientation the stock is stored in work coordinates; else it is a model-axis box, taken
+/// through the frame.
+pub(super) fn stock_local(setup: &CamSetup, frame: &WorkFrame) -> Option<([f64; 3], [f64; 3])> {
+    let stock = setup.stock?;
+    if setup.wcs_orientation.from_picks() {
+        return Some((stock.min, stock.max));
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in box_corners(stock.min, stock.max) {
+        let w = frame.local(c);
+        for (i, v) in [w.x, w.y, w.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    Some((lo, hi))
+}
+
+/// The stock the setup's `stock_spec` describes around its model, as a box in work coordinates.
+/// The model's box is taken corner by corner through the frame, so a frame turned off the model's
+/// axes gets a larger box than the part needs.
+fn stock_around_model(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Option<StockBox> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let state = s.model.state();
+    for body in state.bodies.iter().filter(|b| setup.model_bodies.is_empty() || setup.model_bodies.contains(&b.name)) {
+        let b = body.outline_bounds();
+        if b.is_empty() {
+            continue;
+        }
+        for c in box_corners([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]) {
+            let w = frame.local(c);
+            for (i, v) in [w.x, w.y, w.z].into_iter().enumerate() {
+                lo[i] = lo[i].min(v);
+                hi[i] = hi[i].max(v);
+            }
+        }
+    }
+    if !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    use solidcraft_doc::machining::{CamStock, StockOffsetMode};
+    match &setup.stock_spec {
+        CamStock::Box { width, depth, height } => {
+            let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+            Some(StockBox { min: [cx - width / 2.0, cy - depth / 2.0, lo[2]], max: [cx + width / 2.0, cy + depth / 2.0, lo[2] + height] })
+        }
+        CamStock::RelativeBox { mode, side_offset, top_offset, bottom_offset, .. } => {
+            let (side, top, bottom) = match mode {
+                StockOffsetMode::NoAdditional => (0.0, 0.0, 0.0),
+                StockOffsetMode::SidesAndTopBottom => (*side_offset, *top_offset, *bottom_offset),
+                StockOffsetMode::AllSides => (*side_offset, *side_offset, *side_offset),
+            };
+            Some(StockBox { min: [lo[0] - side, lo[1] - side, lo[2] - bottom], max: [hi[0] + side, hi[1] + side, hi[2] + top] })
+        }
+        _ => Some(StockBox { min: lo, max: hi }),
+    }
+}
+
+pub(super) struct WorkFrame {
+    pub(super) o: Vec3,
+    pub(super) x: Vec3,
+    pub(super) y: Vec3,
+    pub(super) z: Vec3,
 }
 
 impl WorkFrame {
-    fn local(&self, p: Vec3) -> Vec3 {
+    pub(super) fn local(&self, p: Vec3) -> Vec3 {
         let d = p - self.o;
         Vec3::new(d.dot(self.x), d.dot(self.y), d.dot(self.z))
     }
@@ -641,7 +1198,7 @@ fn axes(axis: Vec3) -> Option<(Vec3, Vec3, Vec3)> {
     Some((x, z.cross(x), z))
 }
 
-fn work_frame(setup: &CamSetup) -> std::result::Result<WorkFrame, String> {
+pub(super) fn work_frame(setup: &CamSetup) -> std::result::Result<WorkFrame, String> {
     let z = setup.tool_axis_vec().normalized().filter(|z| z.is_finite()).ok_or("the setup's tool axis is not a direction")?;
     let x = match setup.x_axis {
         Some(a) => {
@@ -749,16 +1306,27 @@ fn outline(geom: &[LinkGeom]) -> std::result::Result<Region2, String> {
     Ok(Region2 { outer, holes: loops })
 }
 
+/// The outline of the setup's stock along the tool axis, in the setup's work plane.
+fn stock_outline(setup: &CamSetup) -> std::result::Result<Region2, String> {
+    let frame = work_frame(setup)?;
+    let (low, high) = stock_local(setup, &frame).ok_or("the setup has no stock (machining.setup with a stock first)")?;
+    let (lo, hi) = (Vec2::new(low[0], low[1]), Vec2::new(high[0], high[1]));
+    Ok(Region2 { outer: Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]), holes: Vec::new() })
+}
+
 fn resolve_geometry(s: &Session, setup: &CamSetup, source: &CamGeometry) -> std::result::Result<Vec<Region2>, String> {
     let frame = work_frame(setup)?;
     let state = s.model.state();
     match source {
         CamGeometry::Polygons { regions } => regions.iter().map(|r| r.to_region().map_err(|e| e.to_string())).collect(),
+        CamGeometry::StockTop => Ok(vec![stock_outline(setup)?]),
         CamGeometry::Sketch { sketch, profiles } => {
             let sketch = state.sketch(*sketch).ok_or("its sketch is not built (deleted, rolled back, suppressed or failed)")?;
             let regions = select_profiles(sketch, profiles).map_err(|e| e.to_string())?;
             to_setup(&sketch.plane, &frame, &regions)
         }
+        CamGeometry::Holes { .. } => Err("the operation works on holes, not on outlines".into()),
+        CamGeometry::Edges { .. } => Err("only a contour follows edges (the other operations need closed outlines)".into()),
         CamGeometry::Faces { faces } => {
             let mut regions = Vec::new();
             for face in faces {
@@ -773,6 +1341,47 @@ fn resolve_geometry(s: &Session, setup: &CamSetup, source: &CamGeometry) -> std:
             Ok(regions)
         }
     }
+}
+
+/// The picked body edges in the setup's work plane, joined end to end: lines and circle arcs
+/// exactly (arcs square to the tool axis stay arcs), every other curve as short chords.
+fn resolve_chains(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Chain>, String> {
+    use solidcraft_kernel::EdgeCurveKind;
+    let frame = work_frame(setup)?;
+    let state = s.model.state();
+    let flat = |p: Vec3| {
+        let w = frame.local(p);
+        Vec2::new(w.x, w.y)
+    };
+    let mut segs: Vec<Seg2> = Vec::new();
+    for e in edges {
+        let body = state.body(&e.body).ok_or_else(|| format!("body `{}` is gone", e.body))?;
+        let hit = solidcraft_doc::naming::locate_edge(body, &e.name, e.at_vec()).map_err(|err| format!("an edge of `{}` is gone: {err}", e.body))?;
+        let curve = body.body.edge_curve(hit.edge).ok_or("a picked edge has no exact curve")?;
+        let [t0, t1] = curve.interval();
+        let (Some(p0), Some(p1)) = (curve.point(t0), curve.point(t1)) else { return Err("a picked edge has no end points".into()) };
+        match curve.kind() {
+            EdgeCurveKind::Line => segs.push(Seg2::Line { a: flat(p0), b: flat(p1) }),
+            EdgeCurveKind::Circle { center, axis, radius, span } if axis.vec().dot(frame.z).abs() > 1.0 - 1e-9 => {
+                let c = flat(center);
+                let turn = if axis.vec().dot(frame.z) > 0.0 { 1.0 } else { -1.0 };
+                segs.push(Seg2::Arc { center: c, radius, start: (flat(p0) - c).angle(), sweep: span * turn });
+            }
+            _ => {
+                let n = 96usize;
+                let mut prev = flat(p0);
+                for k in 1..=n {
+                    let t = t0 + (t1 - t0) * k as f64 / n as f64;
+                    let q = flat(curve.point(t).ok_or("a picked edge does not evaluate")?);
+                    if q.dist(prev) > 1e-9 {
+                        segs.push(Seg2::Line { a: prev, b: q });
+                    }
+                    prev = q;
+                }
+            }
+        }
+    }
+    Chain::join(&segs).map_err(|e| e.to_string())
 }
 
 fn eval_len(s: &Session, e: &Expr, key: &str) -> std::result::Result<f64, String> {
@@ -792,7 +1401,11 @@ fn engine_cut(s: &Session, cut: &CamCut) -> std::result::Result<Cut, String> {
     };
     let feeds = Feeds { cut: eval_len(s, &cut.feed, "feed")?, plunge: eval_len(s, &cut.plunge_feed, "plunge_feed")? };
     let stepdown = eval_len(s, &cut.stepdown, "stepdown")?;
-    Ok(Cut { heights, feeds, stepdown })
+    let lift = match &cut.lift_height {
+        Some(e) => eval_len(s, e, "lift_height")?,
+        None => 0.0,
+    };
+    Ok(Cut { heights, feeds, stepdown, link: Linking { stay_down: cut.stay_down, lift, lift_feed: cut.lift_at_feed } })
 }
 
 fn engine_contour(s: &Session, p: &CamContourParams) -> std::result::Result<ContourParams, String> {
@@ -804,9 +1417,87 @@ fn engine_contour(s: &Session, p: &CamContourParams) -> std::result::Result<Cont
         },
         climb: p.climb,
         stock_to_leave: eval_len(s, &p.stock_to_leave, "stock_to_leave")?,
+        stock_to_leave_axial: eval_len(s, &p.stock_to_leave_axial, "stock_to_leave_axial")?,
         tolerance: eval_len(s, &p.tolerance, "tolerance")?,
         ramp_angle: eval_ang(s, &p.ramp_angle, "ramp_angle")?,
+        options: ContourOptions {
+            lead_in: engine_lead(s, &p.lead_in, "lead_in")?,
+            lead_out: engine_lead(s, p.lead_out.as_ref().unwrap_or(&p.lead_in), "lead_out")?,
+            overlap: eval_len(s, &p.overlap, "overlap")?,
+            compensation: match p.compensation {
+                CamCompensation::Tool => Compensation::Tool,
+                CamCompensation::Control => Compensation::Control,
+            },
+            path_side: match p.path_side {
+                CamPathSide::Left => PathSide::Left,
+                CamPathSide::Right => PathSide::Right,
+                CamPathSide::On => PathSide::On,
+            },
+        },
     })
+}
+
+fn engine_lead(s: &Session, lead: &CamLead, key: &str) -> std::result::Result<Lead, String> {
+    Ok(Lead {
+        kind: match lead.kind {
+            CamLeadKind::None => LeadKind::None,
+            CamLeadKind::Linear => LeadKind::Linear,
+            CamLeadKind::Arc => LeadKind::Arc,
+        },
+        size: eval_len(s, &lead.size, key)?,
+        extension: eval_len(s, &lead.extension, key)?,
+    })
+}
+
+/// The lead-in, lead-out, overlap, compensation and edge-side settings of `machining.op.contour`.
+fn contour_options(cmd: &str, p: &Value, params: &mut CamContourParams) -> Result<()> {
+    fn kind(cmd: &str, key: &str, v: &str) -> Result<CamLeadKind> {
+        match v {
+            "none" => Ok(CamLeadKind::None),
+            "linear" => Ok(CamLeadKind::Linear),
+            "arc" => Ok(CamLeadKind::Arc),
+            other => Err(bad(cmd, format!("`{key}` must be none, linear or arc (not `{other}`)"))),
+        }
+    }
+    if let Some(v) = str_(p, "lead_in") {
+        params.lead_in.kind = kind(cmd, "lead_in", v)?;
+    }
+    if let Some(v) = expr(p, "lead_in_size") {
+        params.lead_in.size = v;
+    }
+    if let Some(v) = expr(p, "lead_in_extension") {
+        params.lead_in.extension = v;
+    }
+    if ["lead_out", "lead_out_size", "lead_out_extension"].iter().any(|k| p.get(*k).is_some()) {
+        let mut out = params.lead_in.clone();
+        if let Some(v) = str_(p, "lead_out") {
+            out.kind = kind(cmd, "lead_out", v)?;
+        }
+        if let Some(v) = expr(p, "lead_out_size") {
+            out.size = v;
+        }
+        if let Some(v) = expr(p, "lead_out_extension") {
+            out.extension = v;
+        }
+        params.lead_out = Some(out);
+    }
+    if let Some(v) = expr(p, "overlap") {
+        params.overlap = v;
+    }
+    match str_(p, "compensation") {
+        None => {}
+        Some("tool" | "solidcraft") => params.compensation = CamCompensation::Tool,
+        Some("control" | "machine") => params.compensation = CamCompensation::Control,
+        Some(other) => return Err(bad(cmd, format!("`compensation` must be tool or control (not `{other}`)"))),
+    }
+    match str_(p, "path_side") {
+        None => {}
+        Some("left") => params.path_side = CamPathSide::Left,
+        Some("right") => params.path_side = CamPathSide::Right,
+        Some("on") => params.path_side = CamPathSide::On,
+        Some(other) => return Err(bad(cmd, format!("`path_side` must be left, right or on (not `{other}`)"))),
+    }
+    Ok(())
 }
 
 fn engine_pocket(s: &Session, p: &CamPocketParams) -> std::result::Result<PocketParams, String> {
@@ -814,6 +1505,7 @@ fn engine_pocket(s: &Session, p: &CamPocketParams) -> std::result::Result<Pocket
         stepover: eval_len(s, &p.stepover, "stepover")?,
         climb: p.climb,
         stock_to_leave: eval_len(s, &p.stock_to_leave, "stock_to_leave")?,
+        stock_to_leave_axial: eval_len(s, &p.stock_to_leave_axial, "stock_to_leave_axial")?,
         tolerance: eval_len(s, &p.tolerance, "tolerance")?,
         ramp_angle: eval_ang(s, &p.ramp_angle, "ramp_angle")?,
     })
@@ -824,43 +1516,184 @@ fn engine_adaptive(s: &Session, p: &CamAdaptiveParams) -> std::result::Result<Ad
         stepover: eval_len(s, &p.stepover, "stepover")?,
         climb: p.climb,
         stock_to_leave: eval_len(s, &p.stock_to_leave, "stock_to_leave")?,
+        stock_to_leave_axial: eval_len(s, &p.stock_to_leave_axial, "stock_to_leave_axial")?,
         tolerance: eval_len(s, &p.tolerance, "tolerance")?,
     })
 }
 
-fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::Result<solidcraft_machining::Toolpath, String> {
-    let regions = resolve_geometry(s, setup, op.geometry())?;
+fn engine_face(s: &Session, p: &CamFaceParams) -> std::result::Result<FaceParams, String> {
+    Ok(FaceParams {
+        strategy: match p.strategy {
+            CamFaceStrategy::Zigzag => FaceStrategy::Zigzag,
+            CamFaceStrategy::OneWay => FaceStrategy::OneWay,
+            CamFaceStrategy::Spiral => FaceStrategy::Spiral,
+        },
+        stepover: eval_len(s, &p.stepover, "stepover")?,
+        angle: eval_ang(s, &p.angle, "angle")?,
+        overrun: eval_len(s, &p.overrun, "overrun")?,
+        stock_to_leave: eval_len(s, &p.stock_to_leave, "stock_to_leave")?,
+        finish_stepdown: p.finish_stepdown.as_ref().map(|e| eval_len(s, e, "finish_stepdown")).transpose()?,
+        climb: p.climb,
+        tolerance: eval_len(s, &p.tolerance, "tolerance")?,
+    })
+}
+
+fn engine_drill(s: &Session, p: &CamDrillParams, rpm: f64) -> std::result::Result<DrillParams, String> {
+    Ok(DrillParams {
+        cycle: drill_cycle(p.cycle),
+        depth: match &p.depth {
+            CamDepthMode::Bottom => DepthMode::Bottom,
+            CamDepthMode::FullDiameter => DepthMode::FullDiameter,
+            CamDepthMode::Through { breakthrough } => DepthMode::Through { breakthrough: eval_len(s, breakthrough, "breakthrough")? },
+            CamDepthMode::Depth { depth } => DepthMode::Depth { depth: eval_len(s, depth, "depth")? },
+        },
+        peck: eval_len(s, &p.peck, "peck")?,
+        chip_retract: eval_len(s, &p.chip_retract, "chip_retract")?,
+        dwell: p.dwell,
+        rpm,
+        order: p.order,
+        return_to_r: p.return_to_r,
+        expanded: p.output == CamDrillOutput::Expanded,
+    })
+}
+
+fn engine_chamfer(s: &Session, p: &CamChamferParams) -> std::result::Result<ChamferParams, String> {
+    Ok(ChamferParams {
+        width: eval_len(s, &p.width, "width")?,
+        tip_offset: eval_len(s, &p.tip_offset, "tip_offset")?,
+        side: match p.side {
+            CamSide::Inside => Side::Inside,
+            _ => Side::Outside,
+        },
+        climb: p.climb,
+        tolerance: eval_len(s, &p.tolerance, "tolerance")?,
+    })
+}
+
+/// The spindle speed an operation runs at (also what tapping feeds from).
+fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
+    let rpm = match op {
+        CamOperation::Contour { spindle_rpm, .. }
+        | CamOperation::Pocket { spindle_rpm, .. }
+        | CamOperation::Adaptive { spindle_rpm, .. }
+        | CamOperation::Face { spindle_rpm, .. }
+        | CamOperation::Drill { spindle_rpm, .. }
+        | CamOperation::Chamfer { spindle_rpm, .. } => *spindle_rpm,
+    };
+    rpm.or(tool.spindle_rpm).unwrap_or(6000.0)
+}
+
+/// The holes a drilling or hole-chamfering operation works on, in the setup's work coordinates,
+/// recognised from the model now.
+fn picked_holes(s: &Session, setup: &CamSetup, geometry: &CamGeometry) -> std::result::Result<Vec<super::machining_holes::Hole>, String> {
+    let found = super::machining_holes::find_holes(s, setup, None)?;
+    let chosen: Vec<super::machining_holes::Hole> = super::machining_holes::select(s, &found, geometry)?.into_iter().cloned().collect();
+    if chosen.is_empty() {
+        return Err("no reachable hole is picked any more: the picked faces are gone, or the tool cannot reach the holes".into());
+    }
+    Ok(chosen)
+}
+
+/// What an operation makes: its toolpath and, for drilling, the canned cycles in it.
+fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::Result<(solidcraft_machining::Toolpath, Vec<Cycle>, Vec<String>), String> {
     let cut = engine_cut(s, op.cut())?;
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     match op {
+        CamOperation::Drill { params, geometry, .. } => {
+            let holes = picked_holes(s, setup, geometry)?;
+            let list: Vec<DrillHole> =
+                holes.iter().map(|h| DrillHole { x: h.x, y: h.y, top: h.top_z, bottom: h.floor_z, through: h.through }).collect();
+            let params = engine_drill(s, params, op_spindle(op, tool))?;
+            let mut heights = cut.heights;
+            heights.bottom = heights.bottom.min(heights.top);
+            return drill(&list, tool, &params, &Cut { heights, ..cut }).map(|(p, c)| (p, c, Vec::new())).map_err(|e| e.to_string());
+        }
+        CamOperation::Chamfer { params, geometry: CamGeometry::Holes { .. }, .. } => {
+            let holes = picked_holes(s, setup, op.geometry())?;
+            let params = engine_chamfer(s, params)?;
+            let params = ChamferParams { side: Side::Inside, ..params };
+            let mut tops: Vec<f64> = Vec::new();
+            for h in &holes {
+                if !tops.iter().any(|t| (t - h.top_z).abs() < 1e-6) {
+                    tops.push(h.top_z);
+                }
+            }
+            let mut moves = Vec::new();
+            for top in tops {
+                let circles: Vec<Region2> = holes
+                    .iter()
+                    .filter(|h| (h.top_z - top).abs() < 1e-6)
+                    .map(|h| Region2 { outer: Loop2::circle(Vec2::new(h.x, h.y), h.entry_radius), holes: Vec::new() })
+                    .collect();
+                let heights = Heights { top, bottom: top, clearance: cut.heights.clearance.max(top), retract: cut.heights.retract.max(top), ..cut.heights };
+                let part = chamfer(&circles, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())?;
+                moves.extend(part.moves);
+            }
+            return Ok((solidcraft_machining::Toolpath { moves }, Vec::new(), Vec::new()));
+        }
+        _ => {}
+    }
+    if let (CamOperation::Contour { params, .. }, CamGeometry::Edges { edges }) = (op, op.geometry()) {
+        let chains = resolve_chains(s, setup, edges)?;
+        let params = engine_contour(s, params)?;
+        let Planned { path, warnings } = contour_chains(&chains, tool, &params, &cut).map_err(|e| e.to_string())?;
+        return Ok((path, Vec::new(), warnings));
+    }
+    let regions = resolve_geometry(s, setup, op.geometry())?;
+    let mut warnings: Vec<String> = Vec::new();
+    let path: std::result::Result<solidcraft_machining::Toolpath, String> = match op {
         CamOperation::Contour { params, .. } => {
             let params = engine_contour(s, params)?;
-            contour(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+            contour_notes(&regions, tool, &params, &cut).map(|Planned { path, warnings: w }| {
+                warnings = w;
+                path
+            }).map_err(|e| e.to_string())
         }
-        CamOperation::Pocket { params, .. } => {
-            let params = engine_pocket(s, params)?;
-            pocket(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+        CamOperation::Pocket { params: cam, .. } => {
+            let params = engine_pocket(s, cam)?;
+            if cam.region == CamClearRegion::Outside {
+                pocket_outside(&regions, &stock_outline(setup)?, tool, &params, &cut).map_err(|e| e.to_string())
+            } else {
+                pocket(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+            }
         }
-        CamOperation::Adaptive { params, .. } => {
-            let params = engine_adaptive(s, params)?;
-            adaptive(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+        CamOperation::Adaptive { params: cam, .. } => {
+            let params = engine_adaptive(s, cam)?;
+            if cam.region == CamClearRegion::Outside {
+                adaptive_outside(&regions, &stock_outline(setup)?, tool, &params, &cut).map_err(|e| e.to_string())
+            } else {
+                adaptive(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+            }
         }
-    }
+        CamOperation::Face { params, .. } => {
+            let params = engine_face(s, params)?;
+            face(&regions, tool, &params, &cut).map_err(|e| e.to_string())
+        }
+        CamOperation::Chamfer { params, .. } => {
+            let params = engine_chamfer(s, params)?;
+            let mut heights = cut.heights;
+            heights.bottom = heights.top;
+            chamfer(&regions, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())
+        }
+        CamOperation::Drill { .. } => Err("drilling is planned above".into()),
+    };
+    path.map(|p| (p, Vec::new(), warnings))
 }
 
 /// The most points `machining.toolpaths` returns for one setup, so a huge path cannot flood the view.
 const MAX_SHOWN_POINTS: usize = 400_000;
 
-/// The polylines of a toolpath in model coordinates: rapid runs and feed runs, arcs as short
+/// The polylines of a toolpath in model coordinates: rapid runs, feed runs (every non-rapid move) and plunge runs (the feed moves that change height: plunges, ramps, helixes; also in the feed runs), arcs as short
 /// chords (at most 2° or 0.5 mm each).
-fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: &mut usize) -> (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 3]>>) {
+fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: &mut usize) -> [Vec<Vec<[f64; 3]>>; 3] {
     let world = |p: Vec3| {
         let w = frame.o + frame.x * p.x + frame.y * p.y + frame.z * p.z;
         [w.x, w.y, w.z]
     };
-    let (mut rapids, mut feeds): (Vec<Vec<[f64; 3]>>, Vec<Vec<[f64; 3]>>) = (Vec::new(), Vec::new());
+    let mut kinds: [Vec<Vec<[f64; 3]>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut at: Option<Vec3> = None;
-    let mut last_rapid: Option<bool> = None;
+    let mut last_kind: Option<usize> = None;
+    let mut last_plunge = false;
     for mv in &path.moves {
         if *budget == 0 {
             break;
@@ -871,11 +1704,14 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
             at = Some(to);
             continue;
         };
-        let runs = if rapid { &mut rapids } else { &mut feeds };
-        if last_rapid != Some(rapid) || runs.is_empty() {
+        let kind = usize::from(!rapid);
+        let plunging = !rapid && (to.z - from.z).abs() > 1.0e-9;
+        let runs = &mut kinds[kind];
+        if last_kind != Some(kind) || runs.is_empty() {
             runs.push(vec![world(from)]);
         }
         let Some(run) = runs.last_mut() else { continue };
+        let first_new = run.len();
         if let solidcraft_machining::Move::Arc { center, ccw, .. } = *mv {
             let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
             let radius = (from.x - center.x).hypot(from.y - center.y);
@@ -894,30 +1730,51 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
             run.push(world(to));
             *budget = budget.saturating_sub(1);
         }
-        last_rapid = Some(rapid);
+        // Feed moves that change height (plunges, ramps, helixes) are also listed on their own.
+        if plunging {
+            let mut piece = vec![world(from)];
+            piece.extend(kinds[1].last().into_iter().flat_map(|run| run.iter().skip(first_new).copied()));
+            if last_plunge {
+                if let Some(run) = kinds[2].last_mut() {
+                    run.extend(piece.into_iter().skip(1));
+                }
+            } else {
+                kinds[2].push(piece);
+            }
+        }
+        last_plunge = plunging;
+        last_kind = Some(kind);
         at = Some(to);
     }
-    (rapids, feeds)
+    kinds
 }
 
 fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.toolpaths";
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
-    let setup = s.doc.machining.setup(&setup_name).cloned().ok_or_else(|| bad(cmd, format!("no setup `{setup_name}`")))?;
+    let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
     let frame = work_frame(&setup).map_err(|e| bad(cmd, e))?;
     let mut budget = MAX_SHOWN_POINTS;
     let mut operations = Vec::new();
     for op in &setup.operations {
         match build_path(s, &setup, op) {
-            Ok(path) => {
+            Ok((path, cycles, _)) => {
                 let stats = path.stats();
-                let (rapid, feed) = shown_path(&frame, &path, &mut budget);
+                let [rapid, feed, plunge] = shown_path(&frame, &path, &mut budget);
+                // The openings of drilled holes, in model coordinates, for the view's markers.
+                let holes: Vec<[f64; 3]> = cycles
+                    .iter()
+                    .map(|c| {
+                        let w = frame.o + frame.x * c.x + frame.y * c.y + frame.z * c.top;
+                        [w.x, w.y, w.z]
+                    })
+                    .collect();
                 operations.push(json!({
-                    "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed,
-                    "cut_length": stats.cut_length, "rapid_length": stats.rapid_length,
+                    "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
+                    "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "holes": holes,
                 }));
             }
-            Err(error) => operations.push(json!({"name": op.name(), "tool": op.tool(), "error": error, "rapid": [], "feed": []})),
+            Err(error) => operations.push(json!({"name": op.name(), "tool": op.tool(), "error": error, "rapid": [], "feed": [], "plunge": []})),
         }
     }
     Ok(json!({"setup": setup.name, "operations": operations}))
@@ -929,7 +1786,7 @@ fn list_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
         "setups": s.doc.machining.setups.iter().map(setup_json).collect::<Vec<_>>(),
         "posts": s.doc.machining.posts.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
         "builtin_posts": Post::BUILTIN,
-        "js_posts": solidcraft_machining_js::BUILTIN,
+        "js_posts": super::machining_posts::names(),
     }))
 }
 
@@ -943,6 +1800,14 @@ fn setup_json(setup: &CamSetup) -> Value {
         "stock": setup.stock,
         "stock_spec": setup.stock_spec,
         "wcs": setup.wcs,
+        "orientation": {
+            "mode": setup.wcs_orientation, "picks": setup.wcs_picks,
+            "flip_x": setup.flip_x, "flip_y": setup.flip_y, "flip_z": setup.flip_z,
+            "axes": {"x": setup.wcs.x_axis, "y": setup.wcs.y_axis, "z": setup.wcs.z_axis()},
+        },
+        "machine": setup.machine,
+        "post": setup.post,
+        "post_opts": setup.post_opts,
         "model_bodies": setup.model_bodies,
         "operations": setup.operations.iter().map(|op| match op {
             CamOperation::Contour { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
@@ -955,6 +1820,18 @@ fn setup_json(setup: &CamSetup) -> Value {
             }),
             CamOperation::Adaptive { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
                 "type": "adaptive", "name": name, "tool": tool, "geometry": geometry,
+                "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
+            }),
+            CamOperation::Face { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
+                "type": "face", "name": name, "tool": tool, "geometry": geometry,
+                "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
+            }),
+            CamOperation::Drill { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
+                "type": "drill", "name": name, "tool": tool, "geometry": geometry,
+                "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
+            }),
+            CamOperation::Chamfer { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
+                "type": "chamfer", "name": name, "tool": tool, "geometry": geometry,
                 "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
             }),
         }).collect::<Vec<_>>(),
@@ -1016,6 +1893,49 @@ mod tests {
         assert!(again["readback"]["within"].as_bool().unwrap());
     }
 
+    #[test]
+    fn face_op_defaults_to_the_stock_top_faced_down_to_the_model_top() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "face_mill", "diameter": 20, "flute_length": 10, "spindle_rpm": 3000, "feed": 800, "plunge_feed": 200, "stepdown": 2}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 10], "stock": {"min": [-1, -1, 0], "max": [41, 31, 11]}}));
+        run(&mut s, "machining.op.face", json!({"setup": "Top", "name": "Face", "tool": 1}));
+        let listed = run(&mut s, "machining.list", json!({}));
+        let op = &listed["setups"][0]["operations"][0];
+        assert_eq!(op["type"], "face");
+        assert_eq!(op["geometry"]["type"], "stock_top");
+        // The stock's top (1 mm above the work zero) down to the model's top (the work zero):
+        // one pass, a stepover of 75% and an overrun of 50% of the 20 mm tool.
+        assert_eq!(op["cut"]["top"], "1 mm");
+        assert_eq!(op["cut"]["bottom"], "0 mm");
+        assert_eq!(op["cut"]["stepdown"], "1 mm");
+        assert_eq!(op["params"]["stepover"], "15 mm");
+        assert_eq!(op["params"]["overrun"], "10 mm");
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        let face = &shown["operations"][0];
+        assert!(face["error"].is_null(), "{face}");
+        let feed = face["feed"].as_array().unwrap();
+        let (mut lowest, mut leftmost, mut rightmost) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for p in feed.iter().flat_map(|run| run.as_array().unwrap()) {
+            lowest = lowest.min(p[2].as_f64().unwrap());
+            leftmost = leftmost.min(p[0].as_f64().unwrap());
+            rightmost = rightmost.max(p[0].as_f64().unwrap());
+        }
+        // Model coordinates: the floor is the model's top (Z 10); the passes run 10 mm beyond the stock.
+        assert!((lowest - 10.0).abs() < 1e-9 && (leftmost + 11.0).abs() < 1e-6 && (rightmost - 51.0).abs() < 1e-6, "{lowest} {leftmost} {rightmost}");
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        assert!(posted["readback"]["within"].as_bool().unwrap());
+        // Spiral, one way and picked heights; the saved design opens again with the operation.
+        run(&mut s, "machining.op.face", json!({"setup": "Top", "name": "Spiral", "tool": 1, "strategy": "spiral", "stock_to_leave": 0.2, "bottom": -2, "finish_stepdown": 0.5, "stepdown": 1}));
+        run(&mut s, "machining.op.face", json!({"setup": "Top", "name": "OneWay", "tool": 1, "strategy": "one_way", "angle": "90 deg", "climb": false}));
+        assert!(run(&mut s, "machining.post", json!({"setup": "Top"}))["readback"]["within"].as_bool().unwrap());
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert_eq!(cold.doc.machining.setups[0].operations.len(), 3);
+        assert!(cold.doc.format_pending.iter().any(|n| n == "machining-face"));
+        assert!(s.execute("machining.op.face", &json!({"setup": "Top", "name": "Bad", "tool": 1, "strategy": "wavy"})).is_err());
+        assert!(s.execute("machining.op.face", &json!({"setup": "Top", "name": "Bad", "tool": 1, "stepover": 25})).is_err());
+    }
+
     /// A setup with one contour, for the tests of posts.
     fn contour_setup() -> Session {
         let mut s = Session::default();
@@ -1061,7 +1981,7 @@ mod tests {
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "rs274", "properties": {"a": 1}})).is_err());
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "nonesuch"})).is_err());
         let listed = run(&mut s, "machining.list", json!({}));
-        assert_eq!(listed["js_posts"], json!(["linuxcnc", "grbl"]));
+        assert_eq!(listed["js_posts"], json!(["grbl", "linuxcnc", "mach3"]));
     }
 
     #[test]
@@ -1123,6 +2043,61 @@ mod tests {
         assert!(matches!(cold.doc.machining.setups[0].operations[0], CamOperation::Adaptive { .. }));
         let again = run(&mut Session::new(cold.doc.as_ref().clone()), "machining.post", json!({"setup": "Top"}));
         assert!(again["readback"]["within"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn adaptive_and_pocket_clear_outside_the_boss_and_link_without_retracting() {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 1, "stock": {"min": [0, 0, -4], "max": [60, 50, 0]}}));
+        // No stock, no outside roughing: the error says so.
+        run(&mut s, "machining.setup", json!({"name": "Bare", "work_offset": 1}));
+        let boss = json!([[10, 10], [50, 10], [50, 40], [10, 40]]);
+        let refused = s.execute(
+            "machining.op.adaptive",
+            &json!({"setup": "Bare", "name": "Rough", "tool": 1, "outer": boss, "region": "outside", "bottom": -4}),
+        );
+        assert!(refused.is_err());
+        let bad = s.execute("machining.op.adaptive", &json!({"setup": "Top", "name": "Rough", "tool": 1, "outer": boss, "region": "sideways", "bottom": -4}));
+        assert!(bad.is_err());
+        run(
+            &mut s,
+            "machining.op.adaptive",
+            json!({"setup": "Top", "name": "Rough", "tool": 1, "outer": boss, "region": "outside", "stepover": 2.0, "bottom": -4,
+                   "stay_down": true, "lift_height": "1 mm"}),
+        );
+        run(&mut s, "machining.op.pocket", json!({"setup": "Top", "name": "Around", "tool": 1, "outer": boss, "region": "outside", "stepover": 2.5, "bottom": -2}));
+        let ops = &s.doc.machining.setups[0].operations;
+        let CamOperation::Adaptive { params, cut, .. } = &ops[0] else { panic!("not adaptive") };
+        assert_eq!(params.region, CamClearRegion::Outside);
+        assert!(cut.stay_down && cut.lift_height.as_ref().is_some_and(|e| e.as_str() == "1 mm"));
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        assert!(posted["readback"]["within"].as_bool().unwrap(), "read back: {}", posted["readback"]);
+        // The boss survives: no cutting move below the top comes nearer than the tool radius.
+        let paths = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        for op in paths["operations"].as_array().unwrap() {
+            assert!(op["error"].is_null(), "{op}");
+            for run in op["feed"].as_array().unwrap() {
+                for p in run.as_array().unwrap() {
+                    let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                    let (dx, dy) = ((10.0 - x).max(0.0).max(x - 50.0), (10.0 - y).max(0.0).max(y - 40.0));
+                    assert!(dx.hypot(dy) >= 3.0 - 0.02, "gouge at {p}");
+                }
+            }
+        }
+        // Old designs: a pocket, an adaptive and a cut without the new fields load as before.
+        let old_adaptive: CamAdaptiveParams = serde_json::from_value(json!({"stepover": "2 mm"})).unwrap();
+        assert_eq!(old_adaptive.region, CamClearRegion::Pocket);
+        let old_cut: CamCut = serde_json::from_value(json!({"bottom": "-4 mm", "stepdown": "2 mm"})).unwrap();
+        assert!(!old_cut.stay_down && old_cut.lift_height.is_none() && !old_cut.lift_at_feed);
+        let saved = serde_json::to_value(&old_cut).unwrap();
+        assert!(saved.get("stay_down").is_none() && saved.get("lift_height").is_none(), "defaults are not written: {saved}");
+        let old_drill: CamDrillParams = serde_json::from_value(json!({"depth": {"mode": "bottom"}})).unwrap();
+        assert_eq!(old_drill.output, CamDrillOutput::Cycle);
     }
 
     #[test]
@@ -1308,5 +2283,203 @@ mod tests {
         let gcode = posted["code"].as_str().unwrap();
         assert!(gcode.contains("G2 ") || gcode.contains("G3 "), "{gcode}");
         assert!(posted["readback"]["within"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn leads_compensation_and_axial_stock_post_through_the_commands() {
+        let mut s = contour_setup();
+        // Axial stock to leave raises the floor: -6 + 1.
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside",
+                   "bottom": -6, "stepdown": 3, "stock_to_leave_axial": 1}),
+        );
+        let gcode = run(&mut s, "machining.post", json!({"setup": "Top"}))["code"].as_str().unwrap().to_string();
+        assert!(gcode.contains("Z-5") && !gcode.contains("Z-6"), "{gcode}");
+        // Control compensation needs leads.
+        let refused = s.execute(
+            "machining.op.contour",
+            &json!({"setup": "Top", "name": "Comp", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "bottom": -6, "compensation": "control"}),
+        );
+        assert!(refused.is_err());
+        let made = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "bottom": -6,
+                   "stepdown": 3, "lead_in": "arc", "lead_in_size": 4, "overlap": 2, "compensation": "control"}),
+        );
+        assert!(made["warnings"].as_array().unwrap().is_empty(), "{made}");
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        let code = posted["code"].as_str().unwrap();
+        assert!(code.contains("G41 D1") && code.contains("G40\n"), "{code}");
+        assert!(posted["readback"]["within"].as_bool().unwrap());
+        // GRBL has no cutter compensation: refused with its own message.
+        let grbl = s.execute("machining.post", &json!({"setup": "Top", "post": "grbl"}));
+        let message = grbl.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(message.contains("compensation"), "{message}");
+        // SolidCraft's own compensation posts anywhere, and an old operation without the fields loads.
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "bottom": -6, "lead_in": "arc", "lead_out": "linear", "lead_out_size": 3}),
+        );
+        assert!(run(&mut s, "machining.post", json!({"setup": "Top", "post": "grbl"}))["readback"]["within"].as_bool().unwrap());
+        let old: CamContourParams = serde_json::from_value(json!({})).unwrap();
+        assert!(old.lead_out.is_none() && old.compensation == CamCompensation::Tool && old.stock_to_leave_axial.as_str() == "0 mm");
+    }
+
+    #[test]
+    fn picked_body_edges_form_a_contour_on_the_chosen_side() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}));
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        let edges = json!([[20, 0, 10], [40, 15, 10], [20, 30, 10], [0, 15, 10]]);
+        let mut sides = Vec::new();
+        for side in ["left", "right"] {
+            run(
+                &mut s,
+                "machining.op.contour",
+                json!({"setup": "Top", "name": "Edges", "tool": 1, "body": "Block", "edges": edges, "path_side": side, "clearance": 20, "retract": 12, "top": 10, "bottom": 8, "stepdown": 2,
+                       "lead_in": "arc", "lead_in_size": 4}),
+            );
+            let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+            let feed = shown["operations"][0]["feed"].as_array().unwrap();
+            assert!(!feed.is_empty(), "{shown}");
+            let (mut near, mut clear) = (0, 0);
+            let mut count = 0;
+            for run_ in feed {
+                for p in run_.as_array().unwrap() {
+                    let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                    let outside = (x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 30.0) - y);
+                    let inside = x.min(40.0 - x).min(y).min(30.0 - y);
+                    count += 1;
+                    // The tool centre keeps 3 mm from the block's wall on one side, the leads further.
+                    let distance = if outside > 0.0 { outside } else { inside };
+                    clear += usize::from(distance >= 3.0 - 1e-3);
+                    near += usize::from((distance - 3.0).abs() < 1e-3);
+                }
+            }
+            assert!(clear == count && near >= 4, "{side}: {near} on the path, {clear} clear of {count}");
+            // The two sides are the two sides: one of them is inside the block's outline, one outside.
+            sides.push(feed.iter().flat_map(|r| r.as_array().unwrap()).any(|p| {
+                let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                (0.0..=40.0).contains(&x) && (0.0..=30.0).contains(&y) && x.min(40.0 - x).min(y).min(30.0 - y) >= 3.0 - 1e-3
+            }));
+            assert!(run(&mut s, "machining.post", json!({"setup": "Top"}))["readback"]["within"].as_bool().unwrap());
+        }
+        assert_ne!(sides[0], sides[1]);
+    }
+
+    fn axes_of(reply: &Value) -> [[f64; 3]; 3] {
+        let a = &reply["setup"]["orientation"]["axes"];
+        ["x", "y", "z"].map(|k| [0, 1, 2].map(|i| a[k][i].as_f64().unwrap()))
+    }
+
+    fn z_words(gcode: &str) -> Vec<f64> {
+        gcode.split_whitespace().filter_map(|w| w.strip_prefix('Z')).filter_map(|n| n.parse::<f64>().ok()).collect()
+    }
+
+    /// Z is the +X side face's normal, X a picked edge along the part's Z: the frame is right-handed and
+    /// orthonormal, the stock is a box in work coordinates, the G-code runs in work Z (the
+    /// zero on the side face) and the shown toolpaths lie on the side of the part in the model.
+    #[test]
+    fn picked_orientation_plans_in_the_work_frame() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 3}));
+        let side = json!({"name": "Side", "work_origin": [40, 0, 0], "orientation": {"mode": "z_and_x",
+            "z": {"kind": "face", "body": "Block", "at": [40, 15, 5]}, "x": {"body": "Block", "at": [40, 0, 5]}}});
+        let made = run(&mut s, "machining.setup", side.clone());
+        let [x, y, z] = axes_of(&made);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        assert_eq!(z, [1.0, 0.0, 0.0]);
+        assert!(x[0].abs() < 1e-12 && x[1].abs() < 1e-12 && (x[2].abs() - 1.0).abs() < 1e-12, "X is the edge: {x:?}");
+        assert!(dot(x, y).abs() < 1e-12 && cross(x, y).iter().zip(z).all(|(a, b)| (a - b).abs() < 1e-12), "right-handed");
+        assert_eq!(made["setup"]["tool_axis"], json!([1.0, 0.0, 0.0]));
+        // The stock in work coordinates: 10 across X, 30 across Y, 40 deep; its top is the side face.
+        let (lo, hi) = (&made["setup"]["stock"]["min"], &made["setup"]["stock"]["max"]);
+        let dim = |i: usize| hi[i].as_f64().unwrap() - lo[i].as_f64().unwrap();
+        assert!((dim(0) - 10.0).abs() < 1e-9 && (dim(1) - 30.0).abs() < 1e-9 && (dim(2) - 40.0).abs() < 1e-9, "{lo} {hi}");
+        assert!(hi[2].as_f64().unwrap().abs() < 1e-9);
+        // Reversing X turns the frame: X and Y reverse, Z stays.
+        let mut flipped_setup = side.clone();
+        flipped_setup["name"] = json!("Flipped");
+        flipped_setup["orientation"]["flip_x"] = json!(true);
+        let [fx, fy, fz] = axes_of(&run(&mut s, "machining.setup", flipped_setup));
+        assert!(dot(fx, x) < -0.999 && dot(fy, y) < -0.999 && dot(fz, z) > 0.999);
+        // A contour on the work plane: the cutting depth is work Z -3 and no word goes above the clearance.
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Side", "name": "Around", "tool": 1, "outer": [[-20, -30], [20, -30], [20, 30], [-20, 30]], "side": "on", "bottom": -3, "stepdown": 3}),
+        );
+        let code = run(&mut s, "machining.post", json!({"setup": "Side"}))["code"].as_str().unwrap().to_string();
+        let zs = z_words(&code);
+        assert!(!zs.is_empty());
+        let low = zs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((low + 3.0).abs() < 1e-6, "the cut is 3 mm below the zero on the side face: {code}");
+        assert!(zs.iter().all(|z| *z <= 20.0), "{code}");
+        // Shown in the model: the cut runs 3 mm into the +X face, around the part's side.
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Side"}));
+        let op = &shown["operations"][0];
+        assert!(op["error"].is_null(), "{op}");
+        let feed: Vec<&Value> = op["feed"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap()).collect();
+        assert!(!feed.is_empty());
+        let deepest = feed.iter().map(|p| p[0].as_f64().unwrap()).fold(f64::INFINITY, f64::min);
+        assert!((deepest - 37.0).abs() < 1e-6, "the cut reaches 3 mm into the +X face: {deepest}");
+        for p in feed {
+            let x = p[0].as_f64().unwrap();
+            // Never into the part deeper than 3 mm; the approach above the face reaches out along +X.
+            assert!((37.0 - 1e-6..=60.0).contains(&x), "feed point {p}");
+            assert!((-31.0..=60.0).contains(&p[1].as_f64().unwrap()) && (-31.0..=40.0).contains(&p[2].as_f64().unwrap()), "{p}");
+        }
+        // X parallel to Z is refused; so is an edge that is not straight for Z.
+        let mut bad = side.clone();
+        bad["name"] = json!("Bad");
+        bad["orientation"]["x"] = json!({"body": "Block", "at": [20, 0, 0]});
+        let err = s.execute("machining.setup", &bad).unwrap_err().to_string();
+        assert!(err.contains("parallel"), "{err}");
+        assert!(s.doc.machining.setup("Bad").is_none());
+    }
+
+    /// Z from an edge, Y from an edge, and X and Y alone, give right-handed frames; a setup without an
+    /// orientation (or with the model's) plans exactly as before and saves no picks.
+    #[test]
+    fn orientation_modes_agree_and_the_model_orientation_is_unchanged() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+        let pick = |at: Value| json!({"body": "Block", "at": at});
+        let one = run(&mut s, "machining.setup", json!({"name": "ZY", "orientation": {"mode": "z_and_y", "z": {"kind": "edge", "body": "Block", "at": [20, 0, 10]}, "y": pick(json!([0, 15, 10]))}}));
+        let [x, y, z] = axes_of(&one);
+        assert!(z[0].abs() > 0.999 && y[1].abs() > 0.999 && x[2].abs() > 0.999, "{x:?} {y:?} {z:?}");
+        let two = run(&mut s, "machining.setup", json!({"name": "XY", "orientation": {"mode": "x_and_y", "x": pick(json!([20, 0, 10])), "y": pick(json!([0, 15, 10]))}}));
+        let [x, y, z] = axes_of(&two);
+        assert!(x[0].abs() > 0.999 && y[1].abs() > 0.999 && z[2].abs() > 0.999);
+        assert!(s.execute("machining.setup", &json!({"name": "None", "orientation": {"mode": "z_and_x", "x": pick(json!([20, 0, 10]))}})).is_err(), "Z needs a pick");
+        // The model's orientation: the same G-code with and without it, and nothing new in the saved setup.
+        let mut codes = Vec::new();
+        for (name, extra) in [("A", json!({})), ("B", json!({"orientation": {"mode": "model"}}))] {
+            let mut setup = json!({"name": name, "work_origin": [0, 0, 10], "stock": {"min": [-1, -1, 0], "max": [41, 31, 11]}});
+            setup.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "feed": 600, "plunge_feed": 200, "stepdown": 3}));
+            run(&mut s, "machining.setup", setup);
+            run(&mut s, "machining.op.contour", json!({"setup": name, "name": "Outside", "tool": 1, "outer": [[0, 0], [40, 0], [40, 30], [0, 30]], "bottom": -6}));
+            codes.push(run(&mut s, "machining.post", json!({"setup": name}))["code"].as_str().unwrap().replace("(A)", "").replace("(B)", "").replace("A", "").replace("B", ""));
+        }
+        assert_eq!(codes[0], codes[1]);
+        let saved = serde_json::to_value(s.doc.machining.setup("A").unwrap()).unwrap();
+        assert!(saved.get("wcs_picks").is_none() && saved.get("flip_y").is_none());
+        let again = run(&mut s, "machining.setup", json!({"name": "B", "orientation": {"mode": "z_and_x", "z": {"kind": "edge", "body": "Block", "at": [20, 0, 10]}, "x": pick(json!([0, 15, 10]))}}));
+        assert_eq!(again["setup"]["operations"].as_array().map(Vec::len), Some(1), "the operations stay");
+        // Back to the model's: the frame is the model's again.
+        let back = run(&mut s, "machining.setup", json!({"name": "B", "orientation": {"mode": "model"}}));
+        assert_eq!(back["setup"]["tool_axis"], json!([0.0, 0.0, 1.0]));
+        assert!(back["setup"]["x_axis"].is_null());
+        // A saved design opens with its picks and plans the same.
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert_eq!(cold.doc.machining.setup("ZY").unwrap().wcs_picks, s.doc.machining.setup("ZY").unwrap().wcs_picks);
     }
 }

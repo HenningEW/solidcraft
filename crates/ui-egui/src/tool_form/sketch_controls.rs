@@ -285,6 +285,21 @@ pub(super) fn show(ui: &mut egui::Ui, control: Control<'_>, scoped: Option<&str>
                 }
             });
         }
+        Control::Tabs { labels, targets, icons, selected } => {
+            ui_kit::segmented(
+                ui,
+                selected,
+                labels,
+                ui_kit::Segments { page_switch: true, targets, icons, icon_only: !icons.is_empty(), ..Default::default() },
+            );
+            if let Some(scoped) = scoped {
+                for target in targets {
+                    if let Some(rect) = solidcraft_ui_registry::rect_of(target) {
+                        super::visible_target(ui, &format!("{scoped}/{target}"), rect);
+                    }
+                }
+            }
+        }
     }
     false
 }

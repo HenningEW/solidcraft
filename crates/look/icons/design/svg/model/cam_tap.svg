@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam tap</title>
+  <path d="M1.52 35.39L32 52.99L32 61.79L1.52 44.19Z" fill="#b8c3cf"/>
+  <path d="M62.48 35.39L32 52.99L32 61.79L62.48 44.19Z" fill="#8e9faf"/>
+  <path d="M32 17.79L62.48 35.39L32 52.99L1.52 35.39Z" fill="#e2e8ef"/>
+  <path d="M32 17.79L62.48 35.39L62.48 44.19L32 61.79L1.52 44.19L1.52 35.39Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25.32 35.39A6.68 3.86 0 1 0 38.68 35.39A6.68 3.86 0 1 0 25.32 35.39Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M29.41 3.71L29.41 10.75A2.59 1.49 0 0 0 34.59 10.75L34.59 3.71Z" fill="#b8c3cf"/>
+  <path d="M32.91 3.71L32.91 12.15A2.59 1.49 0 0 0 34.59 10.75L34.59 3.71Z" fill="#8e9faf"/>
+  <path d="M29.41 3.71L29.41 10.75A2.59 1.49 0 0 0 34.59 10.75L34.59 3.71Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M29.41 3.71A2.59 1.49 0 1 0 34.59 3.71A2.59 1.49 0 1 0 29.41 3.71Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.66 10.75L28.66 16.03A3.34 1.93 0 0 0 35.34 16.03L35.34 10.75Z" fill="#b8c3cf"/>
+  <path d="M33.17 10.75L33.17 17.84A3.34 1.93 0 0 0 35.34 16.03L35.34 10.75Z" fill="#8e9faf"/>
+  <path d="M28.66 10.75L28.66 16.03A3.34 1.93 0 0 0 35.34 16.03L35.34 10.75Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.66 10.75A3.34 1.93 0 1 0 35.34 10.75A3.34 1.93 0 1 0 28.66 10.75Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.34 16.03L28.34 32.75A3.66 2.12 0 0 0 35.66 32.75L35.66 16.03Z" fill="#328bd3"/>
+  <path d="M33.28 16.03L33.28 34.73A3.66 2.12 0 0 0 35.66 32.75L35.66 16.03Z" fill="#236ead"/>
+  <path d="M28.34 16.03L28.34 32.75A3.66 2.12 0 0 0 35.66 32.75L35.66 16.03Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.34 16.03A3.66 2.12 0 1 0 35.66 16.03A3.66 2.12 0 1 0 28.34 16.03Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 18.13L35.59 15.93" fill="none" stroke="#e2e8ef" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 19.33L35.59 17.13" fill="none" stroke="#34465b" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 21.31L35.59 19.11" fill="none" stroke="#e2e8ef" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 22.51L35.59 20.31" fill="none" stroke="#34465b" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 24.49L35.59 22.29" fill="none" stroke="#e2e8ef" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 25.69L35.59 23.49" fill="none" stroke="#34465b" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 27.66L35.59 25.46" fill="none" stroke="#e2e8ef" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 28.86L35.59 26.66" fill="none" stroke="#34465b" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 30.84L35.59 28.64" fill="none" stroke="#e2e8ef" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.41 32.04L35.59 29.84" fill="none" stroke="#34465b" stroke-width="0.9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28.34 32.75L35.66 32.75L32 36.27Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

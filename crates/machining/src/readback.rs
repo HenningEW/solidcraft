@@ -10,7 +10,7 @@ use cad_values::Vec3;
 use solidcraft_geom::prelude::*;
 
 use crate::gcode::parse;
-use crate::path::Toolpath;
+use crate::path::{CompMode, Move, Toolpath};
 use crate::post::Post;
 use crate::program::Program;
 use crate::{CamError, Result};
@@ -61,7 +61,13 @@ pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> 
     let reach = (allowed * 10.0).max(1.0);
     let tol = post.arc_tolerance;
     let (a, b) = (cutting_segments(&written, tol), cutting_segments(&planned, tol));
-    let max_deviation = directed(&a, &b, reach)?.max(directed(&b, &a, reach)?);
+    let mut max_deviation = directed(&a, &b, reach)?.max(directed(&b, &a, reach)?);
+    // With the controller compensating, both paths are the programmed part contour, so the
+    // geometry check stays meaningful; the switching itself is checked here: the written
+    // G41/G42/G40 must be the planned ones, in the same places in the sequence of moves.
+    if !same_marks(&compensation_marks(&written), &compensation_marks(&planned), allowed) {
+        max_deviation = reach;
+    }
     let (ws, ps) = (written.stats(), planned.stats());
     Ok(Readback {
         max_deviation,
@@ -72,6 +78,39 @@ pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> 
         cut_minutes: ws.cut_minutes,
         planned_cut_minutes: ps.cut_minutes,
     })
+}
+
+/// Where the compensation changes: for each change (a redundant one dropped) the mode, the
+/// offset number and where the tool stood.
+fn compensation_marks(path: &Toolpath) -> Vec<(CompMode, u32, Option<Vec3>)> {
+    let mut out = Vec::new();
+    let mut state = CompMode::Off;
+    let mut pos: Option<Vec3> = None;
+    for m in &path.moves {
+        if let Move::Compensate { mode, d } = *m
+            && mode != state
+        {
+            out.push((mode, d, pos));
+            state = mode;
+        }
+        if let Some(to) = m.target() {
+            pos = Some(to);
+        }
+    }
+    out
+}
+
+fn same_marks(a: &[(CompMode, u32, Option<Vec3>)], b: &[(CompMode, u32, Option<Vec3>)], within: f64) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.0 == y.0
+                && x.1 == y.1
+                && match (x.2, y.2) {
+                    (Some(p), Some(q)) => p.dist(q) <= within,
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
 }
 
 /// The pieces the tool travels at feed, arcs followed within `tol`.

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam contour</title>
+  <path d="M58.29 37.7L59.19 38.37L59.75 39.16L59.94 40L59.75 40.84L59.19 41.63L58.29 42.3L35.98 55.18L34.82 55.7L33.46 56.02L32 56.13L30.54 56.02L29.18 55.7L28.02 55.18L5.71 42.3L4.81 41.63L4.25 40.84L4.06 40L4.25 39.16L4.81 38.37L5.71 37.7L28.02 24.82L29.18 24.3L30.54 23.98L32 23.87L33.46 23.98L34.82 24.3L35.98 24.82Z" fill="none" stroke="#236ead" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M11.28 31.72L32 43.68L32 51.96L11.28 40Z" fill="#b8c3cf"/>
+  <path d="M52.72 31.72L32 43.68L32 51.96L52.72 40Z" fill="#8e9faf"/>
+  <path d="M32 19.76L52.72 31.72L32 43.68L11.28 31.72Z" fill="#e2e8ef"/>
+  <path d="M32 19.76L52.72 31.72L52.72 40L32 51.96L11.28 40L11.28 31.72Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M11.28 31.72L32 43.68L52.72 31.72" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 43.68L32 51.96" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.77 41.84L39.77 51.04A3.38 1.95 0 0 0 46.53 51.04L46.53 41.84Z" fill="#b8c3cf"/>
+  <path d="M44.34 41.84L44.34 52.87A3.38 1.95 0 0 0 46.53 51.04L46.53 41.84Z" fill="#8e9faf"/>
+  <path d="M39.77 41.84L39.77 51.04A3.38 1.95 0 0 0 46.53 51.04L46.53 41.84Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.77 41.84A3.38 1.95 0 1 0 46.53 41.84A3.38 1.95 0 1 0 39.77 41.84Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.77 28.96L39.77 41.84A3.38 1.95 0 0 0 46.53 41.84L46.53 28.96Z" fill="#328bd3"/>
+  <path d="M44.34 28.96L44.34 43.67A3.38 1.95 0 0 0 46.53 41.84L46.53 28.96Z" fill="#236ead"/>
+  <path d="M39.77 28.96L39.77 41.84A3.38 1.95 0 0 0 46.53 41.84L46.53 28.96Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.77 28.96A3.38 1.95 0 1 0 46.53 28.96A3.38 1.95 0 1 0 39.77 28.96Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

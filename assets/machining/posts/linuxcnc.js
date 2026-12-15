@@ -39,8 +39,48 @@ function moveAxes(code, m, xy, withZ, feedRate) {
   block(motion.format(code), x, y, z, feedRate === undefined ? "" : feed.format(feedRate));
 }
 
+// Canned cycles (drilling and tapping): one block per hole, the next hole of the same kind only
+// X and Y. `G98` returns to the clearance level after each hole, `G99` to the R plane. A cycle is
+// ended with G80 before any other motion. G73 lifts by the machine's own small amount, G84 is
+// rigid tapping with the feed the operation computed (pitch times spindle speed).
+let cycleOpen = false;
+
+function closeCycle() {
+  if (!cycleOpen) return;
+  block("G80");
+  cycleOpen = false;
+  motion.reset();
+  axis.x.reset();
+  axis.y.reset();
+  axis.z.reset();
+}
+
+function onCycle(c) {
+  if (cycleOpen && !c.repeat) closeCycle();
+  if (c.repeat && cycleOpen) {
+    block(axis.x.format(c.x), axis.y.format(c.y));
+    return true;
+  }
+  const withQ = c.type === "peck" || c.type === "chip_break";
+  const withP = (c.type === "dwell" || c.type === "tap" || c.type === "bore") && c.dwell > 0;
+  block(
+    c.returnToR ? "G99" : "G98",
+    "G" + c.gCode,
+    axis.x.force(c.x),
+    axis.y.force(c.y),
+    "Z" + fmt(c.bottom),
+    "R" + fmt(c.retract),
+    withQ ? "Q" + fmt(c.peck) : "",
+    withP ? "P" + fmt(c.dwell) : "",
+    feed.force(c.feed)
+  );
+  cycleOpen = true;
+  return true;
+}
+
 function onProgramStart(program) {
   comment(program.name);
+  if (program.comment) comment(program.comment);
   // Plane XY, millimetres, no cutter or length compensation, cancel canned cycles, absolute
   // distances, feed per minute, and the setup's work offset G54 to G59.
   block("G17", "G21", "G40", "G49", "G80", "G90", "G94");
@@ -61,12 +101,19 @@ function onSpindle(rpm) {
   block("S" + fmt(rpm, { decimals: 0 }), "M3");
 }
 
+// A tap written as single blocks turns the spindle round at the bottom (M4) and back (M3).
+function onSpindleReverse(reverse) {
+  block("M5");
+  block(reverse ? "M4" : "M3");
+}
+
 function onCoolant(on) {
   block(on ? "M8" : "M9");
 }
 
 // Never a diagonal rapid: up first when rising, across first when descending.
 function onRapid(m) {
+  closeCycle();
   if (m.from && m.z > m.from.z) {
     moveAxes(0, m, false, true);
     moveAxes(0, m, true, false);
@@ -77,10 +124,12 @@ function onRapid(m) {
 }
 
 function onLinear(m) {
+  closeCycle();
   moveAxes(1, m, true, true, m.feed);
 }
 
 function onArc(m) {
+  closeCycle();
   // An arc whose end is written the same as its start would be read as a full circle:
   // write it as a line instead.
   if (m.from && fmt(m.x) === fmt(m.from.x) && fmt(m.y) === fmt(m.from.y)) {
@@ -100,7 +149,20 @@ function onArc(m) {
 }
 
 function onDwell(seconds) {
+  closeCycle();
   block("G4", "P" + fmt(seconds));
+}
+
+// Cutter radius compensation: G41 (tool left of the programmed path), G42 (right), G40 (off).
+// `d` is the tool's number, used as the offset number.
+function onCompensation(c) {
+  closeCycle();
+  if (c.mode === "off") block("G40");
+  else block(c.mode === "left" ? "G41" : "G42", "D" + c.d);
+}
+
+function onOperationEnd() {
+  closeCycle();
 }
 
 function onProgramEnd() {

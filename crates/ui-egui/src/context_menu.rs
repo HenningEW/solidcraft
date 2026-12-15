@@ -877,13 +877,11 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                         crate::render_workspace::entry_open(app)
                     },
                 ),
-            ];
-            items.push(
-                act("ui.workspace.manufacture", tr!(app, "manufacture.workspace"), "ws_design")
+                act("ui.workspace.manufacture", "Manufacture", "ws_manufacture")
                     .with(json!({"workspace":"manufacture"}))
                     .key(if manufacturing { "current" } else { "" })
                     .on(crate::workspace::switcher_available(app)),
-            );
+            ];
             items.extend(crate::plugin_workspaces::switcher_items(app));
             items
         }
@@ -4099,6 +4097,7 @@ fn workspace_style(item: &Item) -> Option<WorkspaceStyle> {
         "Design" => ("design", "ui.workspace_design_description", "ui.workspace_design_tabs", None),
         "Render" => ("render", "ui.workspace_render_description", "ui.workspace_render_tabs", Some(solidcraft_theme::AccentRamp::Render)),
         "Drawing" => ("drawing", "ui.workspace_drawing_description", "ui.workspace_drawing_tabs", None),
+        "Manufacture" => ("manufacture", "manufacture.workspace_description", "manufacture.workspace_tabs", None),
         _ => return None,
     };
     Some(WorkspaceStyle { slug, description, tabs, ramp })

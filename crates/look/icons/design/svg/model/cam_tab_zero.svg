@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam tab zero</title>
+  <path d="M20 44L48 44" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20 44L20 16" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M56 44L47 39L47 49Z" fill="#34465b"/>
+  <path d="M20 8L15 17L25 17Z" fill="#34465b"/>
+  <circle cx="20" cy="44" r="7" fill="#b9ddf8" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="20" cy="44" r="2.5" fill="#236ead"/>
+</svg>

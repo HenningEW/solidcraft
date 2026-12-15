@@ -78,6 +78,11 @@ install -Dm755 "$BIN/solidcraft" "$STAGE/usr/bin/solidcraft"
 install -Dm755 "$BIN/solidcraft-cli-bundle" "$STAGE/usr/bin/solidcraft-cli"
 strip "$STAGE/usr/bin/solidcraft" "$STAGE/usr/bin/solidcraft-cli" 2>/dev/null || true
 install -Dm644 "$WORK/index/SolidCraft.sym.gz" "$STAGE/usr/lib/solidcraft/SolidCraft.sym.gz"
+# The CAM post processors ship as plain scripts, never compiled in: on first use the app copies them
+# into the user's posts folder (crates/engine/src/cmd/machining_posts.rs), where they can be edited.
+for post in "$ROOT"/assets/machining/posts/*.js; do
+  install -Dm644 "$post" "$STAGE/usr/share/solidcraft/posts/$(basename "$post")"
+done
 install -Dm644 "$ROOT/assets/platforms/linux/$APP_ID.desktop" "$STAGE/usr/share/applications/$APP_ID.desktop"
 # solidcraft:// links: a hidden entry of their own, so the visible one opens files as it always has.
 install -Dm644 "$ROOT/assets/platforms/linux/$APP_ID.workshop-links.desktop" "$STAGE/usr/share/applications/$APP_ID.workshop-links.desktop"

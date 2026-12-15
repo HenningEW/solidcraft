@@ -83,11 +83,7 @@ pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Opti
                     feed = f64::from(*rate);
                 }
             }
-            OpCategory::State(_) | OpCategory::Marker(_) => {
-                if std::env::var("CAM_DEBUG_MOVES").is_ok() {
-                    eprintln!("node: {:?}", node.category);
-                }
-            }
+            OpCategory::State(_) | OpCategory::Marker(_) => {}
             OpCategory::Moving { end, cmd } => {
                 let mut to = Vec3::new(end.x, end.y, end.z);
                 if !to.is_finite() {

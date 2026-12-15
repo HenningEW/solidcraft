@@ -1,0 +1,273 @@
+//! The CAM section of the Browser in the Manufacture workspace: a folder with each setup and,
+//! under it, its operations in program order. Each row has an eye for its toolpaths
+//! (`machining.visibility`), a double-click opens its window, and its menu edits, deletes, hides
+//! and (operations) moves it (`machining.op.move`).
+
+use serde_json::json;
+use solidcraft_engine::doc::machining::{CamDrillCycle, CamOperation, CamSettings};
+
+use crate::SolveApp;
+use crate::browser::Actions;
+use crate::ui_kit::Mark;
+use crate::ui_kit::Item;
+use crate::ui_kit::browser::{Event, Node, NodeMenu, Rows};
+
+/// What a CAM row stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Setup(String),
+    Op { setup: String, name: String },
+}
+
+/// One CAM row as the Browser draws it (the folder row above them aside).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CamRow {
+    pub key: String,
+    pub depth: usize,
+    pub icon: &'static str,
+    pub label: String,
+    /// The eye: is it drawn in the view (an operation of a hidden setup is not)?
+    pub shown: bool,
+    pub target: Target,
+}
+
+const FOLDER: &str = "cam";
+
+/// The icon of an operation: its ribbon button's.
+pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
+    match op {
+        CamOperation::Contour { .. } => "cam_contour",
+        CamOperation::Pocket { .. } => "cam_pocket",
+        CamOperation::Adaptive { .. } => "cam_adaptive",
+        CamOperation::Face { .. } => "cam_face",
+        CamOperation::Drill { params, .. } if params.cycle == CamDrillCycle::Tap => "cam_tap",
+        CamOperation::Drill { .. } => "cam_drill",
+        CamOperation::Chamfer { .. } => "cam_chamfer",
+    }
+}
+
+/// The rows under the CAM folder, setups and their operations in program order. `machine_name`
+/// gives the name of a machine by its id.
+pub(crate) fn cam_rows(cam: &CamSettings, machine_name: impl Fn(&str) -> Option<String>) -> Vec<CamRow> {
+    let mut rows = Vec::new();
+    for setup in &cam.setups {
+        let mut label = format!("{} · G{}", setup.name, 53 + u32::from(setup.work_offset));
+        if let Some(id) = &setup.machine {
+            label.push_str(" · ");
+            label.push_str(&machine_name(id).unwrap_or_else(|| id.clone()));
+        }
+        rows.push(CamRow {
+            key: format!("{FOLDER}:setup:{}", setup.name),
+            depth: 1,
+            icon: "cam_setup",
+            label,
+            shown: cam.setup_shown(&setup.name),
+            target: Target::Setup(setup.name.clone()),
+        });
+        for op in &setup.operations {
+            rows.push(CamRow {
+                key: format!("{FOLDER}:op:{}:{}", setup.name, op.name()),
+                depth: 2,
+                icon: op_icon(op),
+                label: format!("{}  T{}", op.name(), op.tool()),
+                shown: cam.op_shown(&setup.name, op.name()),
+                target: Target::Op { setup: setup.name.clone(), name: op.name().to_owned() },
+            });
+        }
+    }
+    rows
+}
+
+/// Does the row of `target` stand for what the Browser last picked?
+fn picked(app: &SolveApp, target: &Target) -> bool {
+    let (setup, op) = match target {
+        Target::Setup(setup) => (setup, None),
+        Target::Op { setup, name } => (setup, Some(name)),
+    };
+    app.manufacture.picked.as_ref().is_some_and(|(s, o)| s == setup && o.as_ref() == op)
+}
+
+/// Draw the CAM folder and, while it is open, its rows.
+pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions) {
+    if app.session.doc.machining.setups.is_empty() {
+        return;
+    }
+    let label = app.tr_by_id("manufacture.browser.folder").to_string();
+    let open = crate::browser::is_open(app, FOLDER, true);
+    let hit = rows.row(Node {
+        id: crate::browser::node_id(FOLDER),
+        key: FOLDER,
+        row: crate::ui_kit::Row { fold: Some(open), icon: "cam_setup", label: &label, name: true, ..Default::default() },
+        click_folds: true,
+        ..Node::default()
+    });
+    for event in hit.events {
+        if let Event::Fold { .. } = event {
+            crate::browser::toggle(app, FOLDER, true);
+        }
+    }
+    if !open {
+        return;
+    }
+    let cam = &app.session.doc.machining;
+    let machines = &app.manufacture.machines;
+    let model = cam_rows(cam, |id| machines.iter().find(|m| m["id"].as_str() == Some(id)).and_then(|m| m["name"].as_str()).map(str::to_owned));
+    let mut skip_ops = false;
+    let mut commands: Vec<(String, serde_json::Value)> = Vec::new();
+    let mut edit: Option<Target> = None;
+    let mut pick: Option<Target> = None;
+    for row in &model {
+        // Under a folded setup only its own row shows.
+        if matches!(row.target, Target::Op { .. }) && skip_ops {
+            continue;
+        }
+        let fold = matches!(row.target, Target::Setup(_)).then(|| crate::browser::is_open(app, &row.key, true));
+        if let Some(open) = fold {
+            skip_ops = !open;
+        }
+        let (position, count) = position_of(&app.session.doc.machining, &row.target);
+        let items = menu_items(app, row, position, count);
+        let items = move || items.clone();
+        // An operation's tooltip gives its cutting length; one whose toolpath cannot be made is
+        // marked, and its tooltip says why.
+        let path = match &row.target {
+            Target::Op { setup, name } => crate::manufacture::shown_op(app, setup, name),
+            Target::Setup(_) => None,
+        };
+        let trouble = path.and_then(|op| op.error.clone()).map(|error| crate::ui_kit::StatusTip { head: row.label.clone(), error: Some(error), ..Default::default() });
+        let length = path.map(|op| format!("{}  ·  {:.0} mm", row.label, op.cut_length));
+        let ui_row = crate::ui_kit::Row {
+            status: trouble.as_ref().map(|_| crate::ui_kit::Status::Error),
+            status_tip: trouble.as_ref(),
+            tip: length.as_deref(),
+            depth: row.depth,
+            fold,
+            eye: Some(row.shown),
+            icon: row.icon,
+            label: &row.label,
+            name: true,
+            selected: picked(app, &row.target),
+            mark: if picked(app, &row.target) { Mark::Here } else { Mark::None },
+            ..Default::default()
+        };
+        let hit = rows.row(Node { id: crate::browser::node_id(&row.key), key: &row.key, row: ui_row, menu: NodeMenu::Items(&items), ..Node::default() });
+        for event in hit.events {
+            match event {
+                Event::Fold { .. } => crate::browser::toggle(app, &row.key, true),
+                Event::Click(_) | Event::Select { .. } => pick = Some(row.target.clone()),
+                Event::Open(_) => {
+                    pick = Some(row.target.clone());
+                    edit = Some(row.target.clone());
+                }
+                Event::Eye { visible, .. } => commands.push(("machining.visibility".into(), visibility_params(&row.target, Some(visible)))),
+                Event::Action { action, .. } => match action.as_str() {
+                    "edit" => edit = Some(row.target.clone()),
+                    "toggle" => commands.push(("machining.visibility".into(), visibility_params(&row.target, Some(!row.shown)))),
+                    "up" | "down" => {
+                        if let Target::Op { setup, name } = &row.target {
+                            commands.push(("machining.op.move".into(), json!({"setup": setup, "name": name, "direction": action})));
+                        }
+                    }
+                    "delete" => commands.push(match &row.target {
+                        Target::Setup(setup) => ("machining.setup".into(), json!({"name": setup, "delete": true})),
+                        Target::Op { setup, name } => ("machining.op.remove".into(), json!({"setup": setup, "name": name})),
+                    }),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    if let Some(target) = pick {
+        app.manufacture.picked = Some(match target {
+            Target::Setup(setup) => (setup, None),
+            Target::Op { setup, name } => (setup, Some(name)),
+        });
+    }
+    for (id, params) in commands {
+        crate::manufacture::run_browser_command(app, &id, params);
+    }
+    if let Some(target) = edit {
+        crate::manufacture::edit_target(app, &target);
+    }
+}
+
+fn visibility_params(target: &Target, visible: Option<bool>) -> serde_json::Value {
+    match target {
+        Target::Setup(setup) => json!({"setup": setup, "visible": visible}),
+        Target::Op { setup, name } => json!({"setup": setup, "op": name, "visible": visible}),
+    }
+}
+
+/// The place of an operation in its setup (0) and how many operations the setup has; zeros for a
+/// setup.
+fn position_of(cam: &CamSettings, target: &Target) -> (usize, usize) {
+    let Target::Op { setup, name } = target else { return (0, 0) };
+    let Some(setup) = cam.setup(setup) else { return (0, 0) };
+    (setup.operations.iter().position(|op| op.name() == name).unwrap_or(0), setup.operations.len())
+}
+
+/// The row's context menu: edit, hide or show, delete, and for an operation move up and down.
+fn menu_items(app: &SolveApp, row: &CamRow, position: usize, count: usize) -> Vec<Item> {
+    let mut items = vec![
+        Item::action("edit", app.tr_by_id("manufacture.browser.edit"), "edit"),
+        Item::action("toggle", app.tr_by_id(if row.shown { "manufacture.browser.hide" } else { "manufacture.browser.show" }), "eye"),
+    ];
+    if matches!(row.target, Target::Op { .. }) {
+        let mut up = Item::action("up", app.tr_by_id("manufacture.browser.up"), "move");
+        up.enabled = position > 0;
+        let mut down = Item::action("down", app.tr_by_id("manufacture.browser.down"), "move");
+        down.enabled = position + 1 < count;
+        items.extend([up, down]);
+    }
+    let mut delete = Item::action("delete", app.tr_by_id("manufacture.browser.delete"), "delete");
+    delete.danger = true;
+    items.extend([Item::sep(), delete]);
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use solidcraft_engine::Session;
+
+    use super::*;
+
+    fn run(s: &mut Session, id: &str, p: serde_json::Value) {
+        if let Err(e) = s.execute(id, &p) {
+            panic!("{id} {p}: {e}");
+        }
+    }
+
+    fn design() -> Session {
+        let mut s = Session::new(Default::default());
+        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "flat_endmill", "diameter": 4, "flute_length": 10}));
+        run(&mut s, "machining.setup", json!({"name": "Setup 1", "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
+        run(&mut s, "machining.op.contour", json!({"setup": "Setup 1", "name": "1 Contour", "tool": 1, "outer": [[5, 5], [20, 5], [20, 15], [5, 15]], "bottom": -2}));
+        run(&mut s, "machining.op.face", json!({"setup": "Setup 1", "name": "2 Face", "tool": 1, "bottom": -1}));
+        s
+    }
+
+    #[test]
+    fn the_cam_rows_list_setups_and_operations_in_program_order() {
+        let s = design();
+        let rows = cam_rows(&s.doc.machining, |_| None);
+        let got: Vec<_> = rows.iter().map(|r| (r.depth, r.icon, r.label.as_str(), r.shown)).collect();
+        assert_eq!(got, [(1, "cam_setup", "Setup 1 · G54", true), (2, "cam_contour", "1 Contour  T1", true), (2, "cam_face", "2 Face  T1", true)]);
+        assert_eq!(rows[2].target, Target::Op { setup: "Setup 1".into(), name: "2 Face".into() });
+    }
+
+    #[test]
+    fn a_hidden_operation_has_no_path_in_what_the_view_paints() {
+        let mut s = design();
+        run(&mut s, "machining.visibility", json!({"setup": "Setup 1", "op": "1 Contour", "visible": false}));
+        let rows = cam_rows(&s.doc.machining, |_| None);
+        assert_eq!(rows.iter().map(|r| r.shown).collect::<Vec<_>>(), [true, false, true]);
+        let shown: Vec<_> = crate::manufacture::visible_ops(&s.doc.machining, &["1 Contour", "2 Face"].map(|n| ("Setup 1", n))).collect();
+        assert_eq!(shown, [1]);
+        run(&mut s, "machining.visibility", json!({"setup": "Setup 1", "visible": false}));
+        assert_eq!(crate::manufacture::visible_ops(&s.doc.machining, &[("Setup 1", "2 Face")]).count(), 0);
+        let rows = cam_rows(&s.doc.machining, |_| None);
+        assert_eq!(rows.iter().map(|r| r.shown).collect::<Vec<_>>(), [false, false, false]);
+    }
+}

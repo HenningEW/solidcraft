@@ -33,8 +33,30 @@ function moveAxes(code, m, xy, withZ, feedRate) {
   block(motion.format(code), x, y, z, feedRate === undefined ? "" : feed.format(feedRate));
 }
 
+// GRBL has no canned cycles: drilling is written as plain moves (the host expands every hole).
+// Tapping is the exception: the spindle has to turn back for the way out, so a tap is written
+// here with M4 (GRBL cannot synchronise feed and spindle; use a tension-compression tap holder).
+function onCycle(c) {
+  if (c.type !== "tap") return false;
+  const from = c.from;
+  const at = (z) => ({ x: c.x, y: c.y, z: z, from: from });
+  const here = { x: c.x, y: c.y };
+  onRapid(Object.assign(at(Math.max(c.clearance, c.retract)), { from: from }));
+  onRapid(Object.assign(at(c.retract), { from: { x: here.x, y: here.y, z: Math.max(c.clearance, c.retract) } }));
+  onLinear(Object.assign(at(c.bottom), { feed: c.feed, from: { x: here.x, y: here.y, z: c.retract } }));
+  if (c.dwell > 0) onDwell(c.dwell);
+  block("M5");
+  block("M4");
+  onLinear(Object.assign(at(c.retract), { feed: c.feed, from: { x: here.x, y: here.y, z: c.bottom } }));
+  block("M5");
+  block("M3");
+  if (c.endZ > c.retract) onRapid(Object.assign(at(c.endZ), { from: { x: here.x, y: here.y, z: c.retract } }));
+  return true;
+}
+
 function onProgramStart(program) {
   comment(program.name);
+  if (program.comment) comment(program.comment);
   // Plane XY, millimetres, absolute distances, feed per minute, then the work offset.
   block("G17", "G21", "G90", "G94");
   block("G" + (53 + program.workOffset));
@@ -52,6 +74,12 @@ function onToolChange(tool, op) {
 
 function onSpindle(rpm) {
   block("S" + fmt(rpm, { decimals: 0 }), "M3");
+}
+
+// A tap written as single blocks turns the spindle round at the bottom (M4) and back (M3).
+function onSpindleReverse(reverse) {
+  block("M5");
+  block(reverse ? "M4" : "M3");
 }
 
 function onCoolant(on) {
@@ -91,6 +119,12 @@ function onArc(m) {
 
 function onDwell(seconds) {
   block("G4", "P" + fmt(seconds));
+}
+
+// GRBL has no cutter radius compensation (G41/G42): the program would silently cut the wrong
+// size. Ask for the contour with SolidCraft compensation instead.
+function onCompensation() {
+  error("GRBL has no cutter radius compensation (G41/G42): set the operation's compensation to 'in SolidCraft' (tool centre path)");
 }
 
 function onProgramEnd() {

@@ -65,6 +65,7 @@ mod control_joint_pose;
 mod control_params;
 pub mod control_switch;
 pub mod crash_ui;
+mod cutting_fields;
 pub mod deferred;
 pub mod delete;
 pub mod design_properties;
@@ -94,7 +95,9 @@ pub mod dialogs_insert_airfoil;
 pub mod dialogs_insert_design;
 pub mod dialogs_insert_drawing;
 pub mod dialogs_library;
-pub mod dialogs_motion;
+pub mod dialogs_manufacture;
+pub mod dialogs_manufacture_setup;
+mod dialogs_motion;
 pub mod dialogs_move;
 mod dialogs_new_component;
 pub mod dialogs_package;
@@ -199,6 +202,10 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture;
+mod manufacture_browser;
+mod manufacture_library;
+mod manufacture_machines;
+mod manufacture_output;
 mod material_card_review;
 mod material_editor;
 
@@ -3389,6 +3396,9 @@ impl SolveApp {
             if let Err(why) = self.run(id, json!({})) {
                 self.set_status(why, true);
             }
+            return;
+        }
+        if manufacture::run_button(self, id) {
             return;
         }
         if id == "ui.assistant" {

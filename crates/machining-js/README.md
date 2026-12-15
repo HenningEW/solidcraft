@@ -5,27 +5,34 @@ program into the text a controller reads. The scripts run in a sandboxed [Boa] i
 access to files, network, clock or randomness, under hard limits: a buggy or malicious post fails
 with an error, it does not crash or hang the app.
 
-The API is SolidCraft's own. Two reference posts are bundled and meant to be copied and adapted:
-[`posts/linuxcnc.js`](posts/linuxcnc.js) and [`posts/grbl.js`](posts/grbl.js).
+The API is SolidCraft's own. No post is compiled into the program: a post is a `.js` file that is
+read and interpreted again every time G-code is made, so editing a post needs no rebuild. Two
+reference posts ship as files in [`assets/machining/posts/`](../../assets/machining/posts/)
+(`linuxcnc.js`, `grbl.js`); copy and adapt them.
 
-## Using it
+## Where posts live
 
-```rust
-let post = JsPost::builtin("linuxcnc")?;               // or JsPost::load(&source)?
-let code = post.encode(&program)?;                       // fresh sandbox, same input gives the same text
-let rb = readback(&code.text, &program, &post.readback_post())?; // checked against the toolpaths
-```
+- The posts folder is `posts` in SolidCraft's settings folder (the folder that holds
+  `machining-tools.json`; `SOLIDCRAFT_SETTINGS_DIR` moves it). When the folder is missing or holds no
+  `.js` file, the posts that ship with SolidCraft (`share/solidcraft/posts` of the install) are copied
+  into it on first use. A file that is already there is never overwritten.
+- `machining.post` takes `post`: a file name (`linuxcnc` reads `linuxcnc.js` in the posts folder) or
+  the path of a `.js` file, and `posts_dir` to read from another folder. Without `post` it uses the
+  setup's post, else its machine's post, else `linuxcnc`. `source` is the text of a script instead.
+  `properties` override the defaults of the script's options. Every result is read back and held
+  against the toolpaths, so a post that writes the wrong coordinates is refused.
+- `machining.posts.list` lists the files: name, path, and the script's own `name`, `description` and
+  `extension` (or the error that keeps it from loading), and the folder.
 
-`machining.post` takes `post: "linuxcnc" | "grbl"`, or the text of your own script as `source`, and
-`properties` to override the defaults of the script's options. Every result is read back and held
-against the toolpaths, so a post that writes the wrong coordinates is refused.
+From Rust: `JsPost::load(&source)?` parses and checks a script, `post.encode(&program)?` writes it in a
+fresh sandbox, and `readback(&code.text, &program, &post.readback_post())?` checks the result.
 
 ## The `post` object
 
 ```js
 const post = {
   name: "My post",                      // required
-  description: "What it is for",
+  description: "What it is for",               // optional; shown in the post list
   extension: "nc",                      // 1 to 8 letters or digits (default "nc")
   units: "mm",                          // required: "mm" or "inch"
   decimals: 3,                          // default decimals of fmt(), and the readback precision (0 to 6)
@@ -48,18 +55,47 @@ Define the ones you need. `onRapid` and `onLinear` are required. The host calls 
 | `onCoolant(on, op)` | when the operation's coolant differs from the current state, and with `on == false` before a tool change and at program end |
 | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 | `onDwell(seconds)` | for each dwell |
+| `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41) \| "right" (G42) \| "off" (G40), d: tool number, from }`; a post without it refuses a program that asks for compensation |
+| `onCycle(cycle)` | for each drilling cycle (one hole), in place of its plain moves; see Canned cycles |
 | `onOperationEnd(op)` | at the end of each operation |
 | `onProgramEnd(program)` | once, last |
 
 A move without a handler (an arc, but no `onArc`) is an error, never silently dropped. An
 `onSpindle` or `onCoolant` you do not define writes nothing.
 
+## Canned cycles
+
+A drilling operation (drill, tap) hands the post one cycle per hole besides its plain moves. A post
+opts in by defining `onCycle(c)`. It writes the hole, and the host then skips the hole's plain moves.
+Returning `false` from `onCycle` (or not defining it) leaves the hole to `onRapid`, `onLinear` and
+`onDwell`: that is how a controller without canned cycles gets plain G0/G1 moves.
+
+`c` is `{ type, gCode, x, y, clearance, retract, top, bottom, peck, retractAmount, dwell, feed, pitch,
+returnToR, endZ, repeat, from }`:
+
+| field | meaning |
+|---|---|
+| `type` | `"drill"` (G81), `"dwell"` (G82), `"peck"` (G83), `"chip_break"` (G73), `"tap"` (G84), `"bore"` (G85); `gCode` is the RS-274 number |
+| `x`, `y` | the hole |
+| `clearance` | level the tool travels at (G98 returns here); `retract`: the R plane; `top`: top of the hole; `bottom`: final Z of the tool tip |
+| `peck`, `retractAmount` | depth of one peck and the chip-break lift (0 when unused) |
+| `dwell` | seconds at the bottom; `feed`: units/min (tapping: pitch times speed); `pitch`: tap pitch or `null` |
+| `returnToR` | G99 instead of G98; `endZ` is the level after the hole |
+| `repeat` | same settings as the hole directly before: write only the new X and Y |
+| `from` | position before the hole, or `null` |
+
+The post is responsible for cancelling an open cycle (`G80`) before any other motion and at the end of
+the operation. The readback expands `G73`, `G81` to `G85` with `G98`/`G99` the same way the host
+expands them to plain moves, so a cycle written wrongly is caught like any other move.
+
 ## Data
 
 The host converts everything to the post's units before it calls an event: lengths, coordinates and
 feeds (units per minute). Angles are radians.
 
-- `program`: `{ name, workOffset (1 to 6, for G54 to G59), operationCount, units }`
+- `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`: the
+  setup's program name or number and program comment (`comment` is `""` when there is none); write
+  them in `onProgramStart`
 - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant }`
 - `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter, fluteLength, flutes, description }`
 - `move`: `{ type, x, y, z, from, feed }`. `x, y, z` is the absolute target, `from` the position

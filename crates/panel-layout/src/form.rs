@@ -781,6 +781,18 @@ pub enum Control<'a> {
         label: &'a str,
         items: Vec<(&'a str, &'a str, &'a mut bool)>,
     },
+    /// A strip of tabs at the top of a tool form, one per page of fields. The form shows only the
+    /// fields of the page `selected` names, so every tool with pages reads the same way: the
+    /// tabs left to right, each page's rows top to bottom. `targets` are stable names for
+    /// automation, one per tab and independent of the language.
+    Tabs {
+        labels: &'a [&'a str],
+        targets: &'a [&'a str],
+        /// One icon per tab, drawn instead of its label (the label stays the hover text and the
+        /// accessible name). Empty: the tabs show their labels.
+        icons: &'a [&'a str],
+        selected: &'a mut usize,
+    },
 }
 
 /// Child fields keep their own identity scope under their parent.
@@ -854,6 +866,16 @@ pub fn validate(fields: &[Field<'_>]) -> Result<(), String> {
                 }
                 Element::Control(Control::MixedIcons { options, states, .. }) => same_length(field.id, options.len(), states.len(), "states")?,
                 Element::Control(Control::Actions { buttons }) => unique(buttons.iter().map(|button| button.0), field.id)?,
+                Element::Control(Control::Tabs { labels, targets, icons, .. }) => {
+                    if !icons.is_empty() {
+                        same_length(field.id, labels.len(), icons.len(), "icons")?;
+                    }
+                    if labels.is_empty() {
+                        return Err(format!("tabs {:?} need at least one tab", field.id));
+                    }
+                    same_length(field.id, labels.len(), targets.len(), "targets")?;
+                    unique(targets.iter().copied(), field.id)?;
+                }
                 _ => {}
             }
             if !field.children().is_empty() {

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam face</title>
+  <path d="M5.19 27.7L32 43.18L32 51.78L5.19 36.3Z" fill="#b8c3cf"/>
+  <path d="M58.81 27.7L32 43.18L32 51.78L58.81 36.3Z" fill="#8e9faf"/>
+  <path d="M32 12.22L58.81 27.7L32 43.18L5.19 27.7Z" fill="#e2e8ef"/>
+  <path d="M32 12.22L58.81 27.7L58.81 36.3L32 51.78L5.19 36.3L5.19 27.7Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M21.57 13.08L57.32 33.72L49.87 38.02L14.13 17.38L6.68 21.68L42.43 42.32" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.53 36.3L34.53 42.32A7.9 4.56 0 0 0 50.33 42.32L50.33 36.3Z" fill="#b8c3cf"/>
+  <path d="M45.19 36.3L45.19 46.59A7.9 4.56 0 0 0 50.33 42.32L50.33 36.3Z" fill="#8e9faf"/>
+  <path d="M34.53 36.3L34.53 42.32A7.9 4.56 0 0 0 50.33 42.32L50.33 36.3Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.53 36.3A7.9 4.56 0 1 0 50.33 36.3A7.9 4.56 0 1 0 34.53 36.3Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M38.85 21.68L38.85 36.3A3.58 2.07 0 0 0 46.01 36.3L46.01 21.68Z" fill="#328bd3"/>
+  <path d="M43.68 21.68L43.68 38.24A3.58 2.07 0 0 0 46.01 36.3L46.01 21.68Z" fill="#236ead"/>
+  <path d="M38.85 21.68L38.85 36.3A3.58 2.07 0 0 0 46.01 36.3L46.01 21.68Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M38.85 21.68A3.58 2.07 0 1 0 46.01 21.68A3.58 2.07 0 1 0 38.85 21.68Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,12 @@
+{
+  "en": {
+    "manufacture.library.preview": "Tool preview",
+    "manufacture.library.preview_empty": "Enter the diameter and the flute length to see the tool.",
+    "manufacture.library.preview_pick": "Pick a tool to see it here."
+  },
+  "de": {
+    "manufacture.library.preview": "Werkzeugvorschau",
+    "manufacture.library.preview_empty": "Durchmesser und Schneidenlänge eingeben, dann erscheint das Werkzeug.",
+    "manufacture.library.preview_pick": "Werkzeug auswählen, um es hier zu sehen."
+  }
+}

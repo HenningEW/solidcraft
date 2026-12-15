@@ -15,7 +15,10 @@ use raygeo::ops::types::CutDirection;
 use cad_values::{Region2, Vec3};
 
 use crate::Result;
-use crate::params::{ContourParams, Side};
+use crate::lead::{LeadSetup, plan_run, split_runs, tool_side};
+use crate::offset::Shape;
+use crate::params::{Compensation, ContourParams, LeadKind, Side};
+use cad_values::Vec2;
 use crate::path::Move;
 use crate::planner::geometry::{loop_geometry, loop_group, region_polygons};
 use crate::planner::translate::{self, Clamp};
@@ -142,7 +145,10 @@ pub(crate) fn clearing_input(region: &Region2, tolerance: f64) -> (Vec<raygeo::g
 /// Every depth level of one contour region: the curve-true geometry for the
 /// exact profile passes, one plan per level, the moves appended checked.
 /// The profile engine walks the exact offset itself, so the translator
-/// clamps nothing and roll-corner arcs survive as arcs.
+/// clamps nothing and roll-corner arcs survive as arcs. With leads, an
+/// overlap or compensation in the controller the cutting runs are taken
+/// from the plan and rewritten with their approach and departure (see
+/// [`crate::lead`]); the plain path is left as the planner wrote it.
 pub(crate) fn contour_region(
     region: &Region2,
     params: &ContourParams,
@@ -150,18 +156,62 @@ pub(crate) fn contour_region(
     cut: &crate::params::Cut,
     moves: &mut Vec<Move>,
     pos: &mut Option<Vec3>,
+    notes: &mut Vec<String>,
 ) -> Result<()> {
     let direction = direction(params.side, params.climb);
     let clamp = Clamp::Exact;
-    let run_group =
-        |geometry: Geometry, kind: ProfileKind, wall_margin: f64, stock: f64, moves: &mut Vec<Move>, pos: &mut Option<Vec3>| -> Result<()> {
-            for z in cut.levels()? {
-                let ops = profile_level(&geometry, kind, tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
+    let o = &params.options;
+    let control = o.compensation == Compensation::Control;
+    let on = params.side == Side::On;
+    // With the controller compensating the program holds the part contour (plus the stock to
+    // leave): the margin takes the tool radius back out of the offset.
+    let plan_tool = tool;
+    let base_margin = if control { -plan_tool.radius() } else { 0.0 };
+    let set_cut = cut;
+    let leads_on = o.lead_in.kind != LeadKind::None || o.lead_out.kind != LeadKind::None || o.overlap > 1e-9 || control;
+    let shape = if leads_on { Some(Shape::from_regions(std::slice::from_ref(region), params.tolerance)?) } else { None };
+    let d_min = if control {
+        params.stock_to_leave
+    } else if on {
+        0.0
+    } else {
+        tool.radius() + params.stock_to_leave
+    };
+    let eps = 2.0 * params.tolerance + 1e-6;
+    let want_inside = params.side != Side::Outside;
+    let on_tool_side = |q: Vec2| shape.as_ref().is_none_or(|s| s.inside(q, s.dist(q).max(1e-6)) == want_inside);
+    let allowed = |q: Vec2| on_tool_side(q) && shape.as_ref().is_none_or(|s| s.dist(q) >= d_min - eps);
+    let tool_score = |q: Vec2| shape.as_ref().map_or(0.0, |s| if on_tool_side(q) { 1.0e3 } else { 0.0 } + s.dist(q));
+    let setup = LeadSetup {
+        lead_in: o.lead_in,
+        lead_out: o.lead_out,
+        overlap: o.overlap,
+        radius: tool.radius(),
+        control: control.then_some(tool.number),
+        cut: set_cut,
+        allowed: &allowed,
+    };
+    if leads_on {
+        setup.validate()?;
+    }
+    let mut run_group = |geometry: Geometry, kind: ProfileKind, wall_margin: f64, stock: f64, moves: &mut Vec<Move>, pos: &mut Option<Vec3>| -> Result<()> {
+        for z in cut.levels()? {
+            let ops = profile_level(&geometry, kind, plan_tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
+            if !leads_on {
                 translate::append(&ops, cut, moves, pos, &clamp)?;
-                check_limit(moves)?;
+            } else {
+                let (mut chunk, mut at) = (Vec::new(), None);
+                translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
+                for (start, run) in split_runs(&chunk) {
+                    let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).hypot(e.y - start.y) < 1e-3);
+                    let left = tool_side(start, &run, &tool_score, params.climb)?;
+                    plan_run(&setup, pos, moves, start, &run, closed, left, notes)?;
+                }
             }
-            Ok(())
-        };
+            check_limit(moves)?;
+        }
+        Ok(())
+    };
 
     match params.side {
         Side::Inside | Side::On => {
@@ -169,16 +219,22 @@ pub(crate) fn contour_region(
             // grown islands in one pass group. On the boundary, the
             // offset is zero: the engine folds tool radius and stock
             // into its offset, so they cancel out here.
-            let on = params.side == Side::On;
             let geometry = loop_group(region, params.tolerance);
-            run_group(geometry, ProfileKind::Inner, if on { -tool.radius() } else { 0.0 }, if on { 0.0 } else { params.stock_to_leave }, moves, pos)?;
+            run_group(
+                geometry,
+                ProfileKind::Inner,
+                if on { -plan_tool.radius() } else { base_margin },
+                if on { 0.0 } else { params.stock_to_leave },
+                moves,
+                pos,
+            )?;
         }
         Side::Outside => {
             // The regions are the part: profile around the outside, then
             // around each hole's wall (the tool inside the opening).
-            run_group(loop_geometry(&region.outer, params.tolerance), ProfileKind::Outer, 0.0, params.stock_to_leave, moves, pos)?;
+            run_group(loop_geometry(&region.outer, params.tolerance), ProfileKind::Outer, base_margin, params.stock_to_leave, moves, pos)?;
             for hole in &region.holes {
-                run_group(loop_geometry(hole, params.tolerance), ProfileKind::Inner, 0.0, params.stock_to_leave, moves, pos)?;
+                run_group(loop_geometry(hole, params.tolerance), ProfileKind::Inner, base_margin, params.stock_to_leave, moves, pos)?;
             }
         }
     }

@@ -3,14 +3,15 @@
 //! with no access to files, network, clock or randomness, under hard limits, so a buggy or
 //! malicious post can fail but not crash, hang or exhaust the host.
 //!
-//! The scripting API is SolidCraft's own. Reference posts for LinuxCNC and GRBL live in
-//! `posts/` and are bundled ([`builtin`], [`BUILTIN`]); `README.md` has the same reference
-//! with a full example.
+//! The scripting API is SolidCraft's own. No post is compiled in: posts are `.js` files the host
+//! reads from a folder every time it writes G-code, so editing one needs no rebuild. Reference
+//! posts for LinuxCNC and GRBL ship as files in `assets/machining/posts/`; `README.md` has the
+//! same reference with a full example.
 //!
 //! # Rust API
 //!
 //! ```ignore
-//! let post = JsPost::builtin("linuxcnc")?;       // or JsPost::load(&source)?
+//! let post = JsPost::load(&std::fs::read_to_string("posts/linuxcnc.js")?)?;
 //! let code = post.encode(&program)?;              // fresh sandbox, deterministic
 //! let rb = readback(&code.text, &program, &post.readback_post())?;
 //! ```
@@ -43,14 +44,26 @@
 //! | `onCoolant(on, op)` | when the operation's coolant differs from the current state; and with `on == false` before a tool change and at program end |
 //! | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 //! | `onDwell(seconds)` | for each dwell |
+//! | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41), "right" (G42) or "off" (G40), d: tool number, from }`; without it the program is refused |
+//! | `onSpindleReverse(reverse, op)` | in a tap written as single blocks (an operation that asks for no canned cycles), before the move out of the hole with `reverse == true` and after it with `false`; without it such a program is refused |
+//! | `onCycle(cycle)` | for each drilling cycle (hole), instead of its plain moves, when the post defines it and does not return `false`; see below |
 //! | `onOperationEnd(op)` | at the end of each operation |
 //! | `onProgramEnd(program)` | once, last |
 //!
 //! A move that has no handler (an arc with no `onArc`) is an error, never silently dropped.
 //!
+//! **Canned cycles.** Drilling operations carry one cycle per hole besides their plain moves. A
+//! post opts in by defining `onCycle(c)`: it writes the hole (`G81` and so on) and the host skips
+//! the hole's plain moves; returning `false` leaves the hole to the plain moves (`onRapid`,
+//! `onLinear`, `onDwell`), which is how a controller without canned cycles is served. `c`:
+//! `{ type ("drill", "dwell", "peck", "chip_break", "tap", "bore"), gCode, x, y, clearance, retract
+//! (R plane), top, bottom, peck, retractAmount, dwell (seconds), feed, pitch (or null), returnToR,
+//! endZ, repeat (same settings as the hole just before: write only X Y), from }`. A post must end
+//! an open cycle (`G80`) in every other event, and in `onOperationEnd`.
+//!
 //! **Data.** The host converts everything to the post's units before calling an event
 //! (lengths, coordinates, feeds in units per minute; angles stay radians).
-//! - `program`: `{ name, workOffset (1 to 6, for G54 to G59), operationCount, units }`
+//! - `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`
 //! - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant }`
 //! - `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter,
 //!   fluteLength, flutes, description }`
@@ -99,18 +112,6 @@ use serde_json::{Map, Value};
 use solidcraft_machining::{CamError, MachineCode, MachineOutput, Post, Program};
 
 pub use info::{CommentDelimiters, PostInfo};
-
-/// The bundled reference posts: `(name, source)`.
-const SOURCES: &[(&str, &str)] = &[("linuxcnc", include_str!("../posts/linuxcnc.js")), ("grbl", include_str!("../posts/grbl.js"))];
-
-/// Names of the bundled JavaScript posts.
-pub const BUILTIN: &[&str] = &["linuxcnc", "grbl"];
-
-/// The source of the bundled post `name` (case-insensitive), to read, copy or adapt.
-pub fn builtin(name: &str) -> Option<&'static str> {
-    let name = name.trim().to_ascii_lowercase();
-    SOURCES.iter().find(|(n, _)| *n == name).map(|(_, source)| *source)
-}
 
 /// What a post run may use. The defaults suit programs of a few hundred thousand moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,14 +164,6 @@ impl JsPost {
         }
         let info = run::read_info(source, &limits)?;
         Ok(JsPost { source: source.to_string(), info, limits })
-    }
-
-    /// The bundled post `name`.
-    pub fn builtin(name: &str) -> Result<JsPost, CamError> {
-        let Some(source) = builtin(name) else {
-            return Err(CamError::Invalid(format!("no JavaScript post `{name}` (have: {})", BUILTIN.join(", "))));
-        };
-        JsPost::load(source)
     }
 
     pub fn info(&self) -> &PostInfo {

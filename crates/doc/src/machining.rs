@@ -35,11 +35,54 @@ pub struct CamSettings {
     /// Named posts saved with the design. Absent means the built-in RS-274 post at post time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<Post>,
+    /// Setups and operations whose toolpaths the view does not draw (their eye in the Browser).
+    /// A setup's entry also hides its stock and work zero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<CamHidden>,
+}
+
+/// A setup (`op` absent) or one of its operations hidden in the view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CamHidden {
+    pub setup: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
 }
 
 impl CamSettings {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.setups.is_empty() && self.posts.is_empty()
+        self.tools.is_empty() && self.setups.is_empty() && self.posts.is_empty() && self.hidden.is_empty()
+    }
+
+    /// Is the setup itself shown (its stock, work zero and, unless hidden singly, its toolpaths)?
+    pub fn setup_shown(&self, setup: &str) -> bool {
+        !self.hidden.iter().any(|h| h.op.is_none() && h.setup == setup)
+    }
+
+    /// Are the toolpaths of operation `op` of `setup` drawn? A hidden setup draws none.
+    pub fn op_shown(&self, setup: &str, op: &str) -> bool {
+        self.setup_shown(setup) && !self.hidden.iter().any(|h| h.setup == setup && h.op.as_deref() == Some(op))
+    }
+
+    /// Hide or show a setup (`op` None) or one of its operations. Returns whether it changed.
+    pub fn set_shown(&mut self, setup: &str, op: Option<&str>, shown: bool) -> bool {
+        let at = self.hidden.iter().position(|h| h.setup == setup && h.op.as_deref() == op);
+        match (at, shown) {
+            (Some(i), true) => {
+                self.hidden.remove(i);
+                true
+            }
+            (None, false) => {
+                self.hidden.push(CamHidden { setup: setup.to_owned(), op: op.map(str::to_owned) });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forget the hidden entries of a removed setup (`op` None) or operation.
+    pub fn forget_hidden(&mut self, setup: &str, op: Option<&str>) {
+        self.hidden.retain(|h| h.setup != setup || (op.is_some() && h.op.as_deref() != op));
     }
 
     pub fn tool(&self, number: u32) -> Option<&Tool> {
@@ -105,6 +148,13 @@ pub struct CamSetup {
     pub flip_z: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flip_x: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_y: bool,
+    /// The picks that orient the work frame (with the `ZAndX`, `ZAndY` and `XAndY` orientations):
+    /// re-resolved against the model whenever the setup is used. With such an orientation `stock`
+    /// is a box in work coordinates relative to the zero.
+    #[serde(default, skip_serializing_if = "WcsPicks::is_empty")]
+    pub wcs_picks: WcsPicks,
     /// Bodies that define this setup's work area. Empty is not a valid "machine everything".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_bodies: Vec<String>,
@@ -156,6 +206,8 @@ impl CamSetup {
             box_point: BoxPoint::default(),
             flip_z: false,
             flip_x: false,
+            flip_y: false,
+            wcs_picks: WcsPicks::default(),
             model_bodies: Vec::new(),
             operation_type: SetupOperationType::Milling,
             post_opts: SetupPostOpts::default(),
@@ -361,6 +413,12 @@ pub enum WcsOrientationMode {
 }
 
 impl WcsOrientationMode {
+    /// The orientations that take their axes from picks on the model.
+    pub fn from_picks(self) -> bool {
+        matches!(self, WcsOrientationMode::ZAndX | WcsOrientationMode::ZAndY | WcsOrientationMode::XAndY)
+    }
+
+
     pub fn label(self) -> &'static str {
         match self {
             WcsOrientationMode::ModelOrientation => "Model orientation",
@@ -469,6 +527,32 @@ impl Default for SetupPostOpts {
 
 fn is_default_post_opts(opts: &SetupPostOpts) -> bool {
     *opts == SetupPostOpts::default()
+}
+
+/// What gives the work Z: a planar face (its outward normal) or a linear edge (its direction).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CamAxisPick {
+    Face(CamFaceRef),
+    Edge(CamEdgeRef),
+}
+
+/// The picks that orient a setup's work frame. X and Y are linear edges.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WcsPicks {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub z: Option<CamAxisPick>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<CamEdgeRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<CamEdgeRef>,
+}
+
+impl WcsPicks {
+    pub fn is_empty(&self) -> bool {
+        *self == WcsPicks::default()
+    }
 }
 
 /// A right-handed orthonormal frame in model space (mm).
@@ -584,6 +668,51 @@ pub enum CamGeometry {
     Faces { faces: Vec<CamFaceRef> },
     /// Explicit polylines in work XY (tests and commands that do not name a sketch).
     Polygons { regions: Vec<PolygonRegion> },
+    /// The outline of the setup's stock seen along the tool axis (face milling's default).
+    StockTop,
+    /// Single body edges, joined end to end into open or closed chains (a contour operation
+    /// follows them; the tool is on the left or right of their direction).
+    Edges { edges: Vec<CamEdgeRef> },
+    /// Holes picked by a face of their wall, recognised again from the model at post time: the
+    /// seeds, and with `same_diameter` every reachable hole of the same diameter. `points` are the
+    /// holes as last recognised, used when no seed resolves any more.
+    Holes {
+        seeds: Vec<CamHoleSeed>,
+        /// Largest difference of diameters still counted the same (mm).
+        #[serde(default = "hole_tolerance")]
+        tolerance: f64,
+        /// Holes taken out of the selection again: the model point at the centre of their opening.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        excluded: Vec<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points: Vec<CamHolePoint>,
+    },
+}
+
+fn hole_tolerance() -> f64 {
+    0.01
+}
+
+/// A hole picked by a face of its wall.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamHoleSeed {
+    pub face: CamFaceRef,
+    /// Select every reachable hole with this hole's diameter, not only this one.
+    #[serde(default = "true_val")]
+    pub same_diameter: bool,
+}
+
+/// A hole as recognised once (model coordinates, mm): the fallback when the model has changed so
+/// much that the picked faces are gone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamHolePoint {
+    /// Centre of the opening.
+    pub at: [f64; 3],
+    pub diameter: f64,
+    /// Depth of the full-diameter bore below the opening.
+    pub depth: f64,
+    #[serde(default)]
+    pub through: bool,
 }
 
 /// A body face: persistent name `name` on `body`, else the piece nearest `at`.
@@ -593,6 +722,22 @@ pub struct CamFaceRef {
     pub name: String,
     #[serde(default)]
     pub at: [f64; 3],
+}
+
+/// A body edge: persistent name `name` on `body`, else the edge nearest `at`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamEdgeRef {
+    pub body: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub at: [f64; 3],
+}
+
+impl CamEdgeRef {
+    pub fn at_vec(&self) -> Vec3 {
+        Vec3::new(self.at[0], self.at[1], self.at[2])
+    }
 }
 
 impl CamFaceRef {
@@ -628,6 +773,36 @@ impl CamGeometry {
                 }
                 Ok(())
             }
+            CamGeometry::StockTop => Ok(()),
+            CamGeometry::Edges { edges } => {
+                if edges.is_empty() || edges.len() > MAX_REGIONS {
+                    return Err(DocError::Invalid(format!("an operation needs 1 to {MAX_REGIONS} edges")));
+                }
+                for e in edges {
+                    if e.body.is_empty() || e.body.len() > 128 || e.name.len() > 512 || e.at.iter().any(|x| !x.is_finite() || x.abs() > 1.0e6) {
+                        return Err(DocError::Invalid("each edge needs a body and a finite point".into()));
+                    }
+                }
+                Ok(())
+            }
+            CamGeometry::Holes { seeds, tolerance, excluded, points } => {
+                if seeds.len() + points.len() > MAX_REGIONS || (seeds.is_empty() && points.is_empty()) {
+                    return Err(DocError::Invalid(format!("an operation needs 1 to {MAX_REGIONS} picked holes")));
+                }
+                for f in seeds.iter().map(|s| &s.face) {
+                    if f.body.is_empty() || f.body.len() > 128 || f.name.len() > 128 || f.at.iter().any(|x| !x.is_finite() || x.abs() > 1.0e6) {
+                        return Err(DocError::Invalid("each picked hole needs a body and a finite face point".into()));
+                    }
+                }
+                let finite = |v: &[f64]| v.iter().all(|x| x.is_finite() && x.abs() <= 1.0e6);
+                if !tolerance.is_finite() || !(0.0..=10.0).contains(tolerance) || excluded.len() > MAX_REGIONS || !excluded.iter().all(|e| finite(e)) {
+                    return Err(DocError::Invalid("the hole tolerance must be 0 to 10 mm and the excluded holes finite points".into()));
+                }
+                if points.iter().any(|p| !finite(&p.at) || !(p.diameter > 0.0) || !(p.depth > 0.0) || !finite(&[p.diameter, p.depth])) {
+                    return Err(DocError::Invalid("a stored hole needs a finite position, a diameter and a depth above 0".into()));
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -651,10 +826,98 @@ pub struct CamContourParams {
     pub climb: bool,
     #[serde(default = "zero_mm")]
     pub stock_to_leave: Expr,
+    /// Material left on the floor: the final depth is the bottom plus this.
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave_axial: Expr,
     #[serde(default = "tol_mm")]
     pub tolerance: Expr,
     #[serde(default = "zero_deg")]
     pub ramp_angle: Expr,
+    /// The approach to the contour.
+    #[serde(default)]
+    pub lead_in: CamLead,
+    /// The departure; absent: the same as the approach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out: Option<CamLead>,
+    /// How far a closed contour runs on past its start point.
+    #[serde(default = "zero_mm")]
+    pub overlap: Expr,
+    #[serde(default)]
+    pub compensation: CamCompensation,
+    /// The tool's side of a chain of picked edges.
+    #[serde(default)]
+    pub path_side: CamPathSide,
+}
+
+/// The shape of an approach or departure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamLeadKind {
+    #[default]
+    None,
+    Linear,
+    Arc,
+}
+
+/// A lead-in or lead-out: its shape, its size (an arc's radius, a line's length) and the straight
+/// run square to the contour ahead of an arc.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamLead {
+    #[serde(default)]
+    pub kind: CamLeadKind,
+    #[serde(default = "lead_size")]
+    pub size: Expr,
+    #[serde(default = "zero_mm")]
+    pub extension: Expr,
+}
+
+impl Default for CamLead {
+    fn default() -> Self {
+        CamLead { kind: CamLeadKind::None, size: lead_size(), extension: zero_mm() }
+    }
+}
+
+fn lead_size() -> Expr {
+    Expr::new("3 mm")
+}
+
+/// Who offsets a contour by the tool radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamCompensation {
+    /// SolidCraft: the program holds the path of the tool centre.
+    #[default]
+    Tool,
+    /// The controller (G41/G42): the program holds the part contour.
+    Control,
+}
+
+/// The tool's side of a chain of picked edges, looking along the chain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamPathSide {
+    #[default]
+    Left,
+    Right,
+    On,
+}
+
+/// Where a pocket or adaptive operation clears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamClearRegion {
+    /// Inside the picked outlines (they are the pockets).
+    #[default]
+    Pocket,
+    /// Around the picked outlines (they are the parts that stay): the setup's stock outline minus
+    /// the parts, entered from the open side.
+    Outside,
+}
+
+impl CamClearRegion {
+    pub fn is_pocket(&self) -> bool {
+        *self == CamClearRegion::Pocket
+    }
 }
 
 /// Pocket settings held as expressions.
@@ -665,10 +928,16 @@ pub struct CamPocketParams {
     pub climb: bool,
     #[serde(default = "zero_mm")]
     pub stock_to_leave: Expr,
+    /// Material left on the floor: the final depth is the bottom plus this.
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave_axial: Expr,
     #[serde(default = "tol_mm")]
     pub tolerance: Expr,
     #[serde(default = "zero_deg")]
     pub ramp_angle: Expr,
+    /// Inside the outlines or around them.
+    #[serde(default, skip_serializing_if = "CamClearRegion::is_pocket")]
+    pub region: CamClearRegion,
 }
 
 /// Adaptive-clearing settings held as expressions. There is no ramp angle:
@@ -680,8 +949,154 @@ pub struct CamAdaptiveParams {
     pub climb: bool,
     #[serde(default = "zero_mm")]
     pub stock_to_leave: Expr,
+    /// Material left on the floor: the final depth is the bottom plus this.
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave_axial: Expr,
     #[serde(default = "tol_mm")]
     pub tolerance: Expr,
+    /// Inside the outlines or around them (outside roughing from the stock boundary inwards).
+    #[serde(default, skip_serializing_if = "CamClearRegion::is_pocket")]
+    pub region: CamClearRegion,
+}
+
+/// How face milling covers its region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamFaceStrategy {
+    #[default]
+    Zigzag,
+    OneWay,
+    Spiral,
+}
+
+/// Face-milling settings held as expressions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamFaceParams {
+    #[serde(default)]
+    pub strategy: CamFaceStrategy,
+    pub stepover: Expr,
+    #[serde(default = "zero_deg")]
+    pub angle: Expr,
+    /// How far the tool passes beyond the region's boundary.
+    pub overrun: Expr,
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave: Expr,
+    /// Depth of the last pass; absent or zero: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_stepdown: Option<Expr>,
+    #[serde(default = "true_val")]
+    pub climb: bool,
+    #[serde(default = "tol_mm")]
+    pub tolerance: Expr,
+}
+
+/// The canned cycle a drilling operation runs in each hole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamDrillCycle {
+    /// Feed to depth, rapid out.
+    #[default]
+    Drill,
+    /// As drill, with a dwell at the bottom.
+    Dwell,
+    /// Pecks, each retracting fully (deep hole).
+    Peck,
+    /// Pecks, each lifting a little to break the chip.
+    ChipBreak,
+    /// Rigid tapping: feed in, reverse, feed out.
+    Tap,
+    /// Feed in, feed out (boring, reaming).
+    Bore,
+}
+
+/// How a drilling operation is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamDrillOutput {
+    /// As a canned cycle where the post has one.
+    #[default]
+    Cycle,
+    /// As single blocks: plain moves, whatever the post can do.
+    Expanded,
+}
+
+impl CamDrillOutput {
+    pub fn is_cycle(&self) -> bool {
+        *self == CamDrillOutput::Cycle
+    }
+}
+
+/// How deep a drilling operation goes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum CamDepthMode {
+    /// The tool tip reaches the bottom of the hole.
+    Bottom,
+    /// The full diameter reaches the bottom: the tip's cone goes deeper.
+    FullDiameter,
+    /// As `full_diameter`, and in a through hole `breakthrough` further.
+    Through { breakthrough: Expr },
+    /// A fixed depth below the opening of each hole.
+    Depth { depth: Expr },
+}
+
+/// Drilling settings held as expressions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamDrillParams {
+    #[serde(default)]
+    pub cycle: CamDrillCycle,
+    pub depth: CamDepthMode,
+    /// Depth of one peck.
+    #[serde(default = "peck_mm")]
+    pub peck: Expr,
+    /// Lift of a chip-break cycle.
+    #[serde(default = "chip_mm")]
+    pub chip_retract: Expr,
+    /// Dwell at the bottom (seconds).
+    #[serde(default)]
+    pub dwell: f64,
+    /// Visit the holes nearest first from the setup's zero.
+    #[serde(default = "true_val")]
+    pub order: bool,
+    /// Return to the R plane between holes.
+    #[serde(default)]
+    pub return_to_r: bool,
+    /// A canned cycle or single blocks.
+    #[serde(default, skip_serializing_if = "CamDrillOutput::is_cycle")]
+    pub output: CamDrillOutput,
+}
+
+/// Chamfering and deburring settings held as expressions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamChamferParams {
+    /// Width of the chamfer on the face.
+    pub width: Expr,
+    /// How far the tool's tip goes below the chamfer.
+    #[serde(default = "zero_mm")]
+    pub tip_offset: Expr,
+    /// The chamfer's angle from the face the user wants; the chamfer follows the tool's own angle,
+    /// so this only checks the tool (a warning when they differ).
+    #[serde(default = "angle_45")]
+    pub angle: Expr,
+    /// `outside`: the picked outline is the part; `inside`: it is an opening.
+    #[serde(default)]
+    pub side: CamSide,
+    #[serde(default = "true_val")]
+    pub climb: bool,
+    #[serde(default = "tol_mm")]
+    pub tolerance: Expr,
+}
+
+fn angle_45() -> Expr {
+    Expr::new("45 deg")
+}
+
+fn peck_mm() -> Expr {
+    Expr::new("3 mm")
+}
+
+fn chip_mm() -> Expr {
+    Expr::new("0.5 mm")
 }
 
 /// Heights and feeds as expressions (`depth + 1 mm`).
@@ -699,6 +1114,18 @@ pub struct CamCut {
     pub feed: Expr,
     #[serde(default = "plunge_mm")]
     pub plunge_feed: Expr,
+    /// Linking. The clearance height is where the tool travels between operations, the retract
+    /// height is where an ordinary link between cuts rises to. `stay_down`: a link that stays in
+    /// ground already cleared is made at the cutting level, at feed, instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stay_down: bool,
+    /// The lift height (above the current cutting level) of a link that cannot stay down but need
+    /// not rise to the retract height; absent: always the retract height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift_height: Option<Expr>,
+    /// The sideways move of a lifted link is a feed move; otherwise a rapid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lift_at_feed: bool,
 }
 
 fn true_val() -> bool {
@@ -778,30 +1205,83 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         coolant: bool,
     },
+    Face {
+        name: String,
+        tool: u32,
+        geometry: CamGeometry,
+        params: CamFaceParams,
+        cut: CamCut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spindle_rpm: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coolant: bool,
+    },
+    Drill {
+        name: String,
+        tool: u32,
+        geometry: CamGeometry,
+        params: CamDrillParams,
+        cut: CamCut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spindle_rpm: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coolant: bool,
+    },
+    Chamfer {
+        name: String,
+        tool: u32,
+        geometry: CamGeometry,
+        params: CamChamferParams,
+        cut: CamCut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spindle_rpm: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coolant: bool,
+    },
 }
 
 impl CamOperation {
     pub fn name(&self) -> &str {
         match self {
-            CamOperation::Contour { name, .. } | CamOperation::Pocket { name, .. } | CamOperation::Adaptive { name, .. } => name,
+            CamOperation::Contour { name, .. }
+            | CamOperation::Pocket { name, .. }
+            | CamOperation::Adaptive { name, .. }
+            | CamOperation::Face { name, .. }
+            | CamOperation::Drill { name, .. }
+            | CamOperation::Chamfer { name, .. } => name,
         }
     }
 
     pub fn tool(&self) -> u32 {
         match self {
-            CamOperation::Contour { tool, .. } | CamOperation::Pocket { tool, .. } | CamOperation::Adaptive { tool, .. } => *tool,
+            CamOperation::Contour { tool, .. }
+            | CamOperation::Pocket { tool, .. }
+            | CamOperation::Adaptive { tool, .. }
+            | CamOperation::Face { tool, .. }
+            | CamOperation::Drill { tool, .. }
+            | CamOperation::Chamfer { tool, .. } => *tool,
         }
     }
 
     pub fn geometry(&self) -> &CamGeometry {
         match self {
-            CamOperation::Contour { geometry, .. } | CamOperation::Pocket { geometry, .. } | CamOperation::Adaptive { geometry, .. } => geometry,
+            CamOperation::Contour { geometry, .. }
+            | CamOperation::Pocket { geometry, .. }
+            | CamOperation::Adaptive { geometry, .. }
+            | CamOperation::Face { geometry, .. }
+            | CamOperation::Drill { geometry, .. }
+            | CamOperation::Chamfer { geometry, .. } => geometry,
         }
     }
 
     pub fn cut(&self) -> &CamCut {
         match self {
-            CamOperation::Contour { cut, .. } | CamOperation::Pocket { cut, .. } | CamOperation::Adaptive { cut, .. } => cut,
+            CamOperation::Contour { cut, .. }
+            | CamOperation::Pocket { cut, .. }
+            | CamOperation::Adaptive { cut, .. }
+            | CamOperation::Face { cut, .. }
+            | CamOperation::Drill { cut, .. }
+            | CamOperation::Chamfer { cut, .. } => cut,
         }
     }
 
@@ -822,13 +1302,20 @@ impl CamOperation {
         match self {
             CamOperation::Contour { params, spindle_rpm, .. } => {
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
+                check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
                 check_expr(&params.tolerance, "tolerance")?;
                 check_expr(&params.ramp_angle, "ramp_angle")?;
+                check_expr(&params.overlap, "overlap")?;
+                for lead in std::iter::once(&params.lead_in).chain(params.lead_out.iter()) {
+                    check_expr(&lead.size, "lead size")?;
+                    check_expr(&lead.extension, "lead extension")?;
+                }
                 check_spindle(*spindle_rpm)?;
             }
             CamOperation::Pocket { params, spindle_rpm, .. } => {
                 check_expr(&params.stepover, "stepover")?;
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
+                check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
                 check_expr(&params.tolerance, "tolerance")?;
                 check_expr(&params.ramp_angle, "ramp_angle")?;
                 check_spindle(*spindle_rpm)?;
@@ -836,6 +1323,41 @@ impl CamOperation {
             CamOperation::Adaptive { params, spindle_rpm, .. } => {
                 check_expr(&params.stepover, "stepover")?;
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
+                check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
+                check_expr(&params.tolerance, "tolerance")?;
+                check_spindle(*spindle_rpm)?;
+            }
+            CamOperation::Drill { params, spindle_rpm, .. } => {
+                check_expr(&params.peck, "peck")?;
+                check_expr(&params.chip_retract, "chip_retract")?;
+                match &params.depth {
+                    CamDepthMode::Through { breakthrough } => check_expr(breakthrough, "breakthrough")?,
+                    CamDepthMode::Depth { depth } => check_expr(depth, "depth")?,
+                    CamDepthMode::Bottom | CamDepthMode::FullDiameter => {}
+                }
+                if !params.dwell.is_finite() || !(0.0..=3600.0).contains(&params.dwell) {
+                    return Err(DocError::Invalid("the dwell must be 0 to 3600 seconds".into()));
+                }
+                check_spindle(*spindle_rpm)?;
+            }
+            CamOperation::Chamfer { params, spindle_rpm, .. } => {
+                check_expr(&params.width, "width")?;
+                check_expr(&params.tip_offset, "tip_offset")?;
+                check_expr(&params.angle, "angle")?;
+                check_expr(&params.tolerance, "tolerance")?;
+                if params.side == CamSide::On {
+                    return Err(DocError::Invalid("a chamfer is on the outside or the inside of its outline".into()));
+                }
+                check_spindle(*spindle_rpm)?;
+            }
+            CamOperation::Face { params, spindle_rpm, .. } => {
+                check_expr(&params.stepover, "stepover")?;
+                check_expr(&params.angle, "angle")?;
+                check_expr(&params.overrun, "overrun")?;
+                check_expr(&params.stock_to_leave, "stock_to_leave")?;
+                if let Some(finish) = &params.finish_stepdown {
+                    check_expr(finish, "finish_stepdown")?;
+                }
                 check_expr(&params.tolerance, "tolerance")?;
                 check_spindle(*spindle_rpm)?;
             }
@@ -855,22 +1377,93 @@ fn check_spindle(spindle: Option<f64>) -> Result<()> {
 
 /// Default contour params.
 pub fn default_contour_params() -> CamContourParams {
-    CamContourParams { side: CamSide::Outside, climb: true, stock_to_leave: zero_mm(), tolerance: tol_mm(), ramp_angle: zero_deg() }
+    CamContourParams {
+        side: CamSide::Outside,
+        climb: true,
+        stock_to_leave: zero_mm(),
+        stock_to_leave_axial: zero_mm(),
+        tolerance: tol_mm(),
+        ramp_angle: zero_deg(),
+        lead_in: CamLead::default(),
+        lead_out: None,
+        overlap: zero_mm(),
+        compensation: CamCompensation::Tool,
+        path_side: CamPathSide::Left,
+    }
 }
 
 /// Default pocket params; `stepover` must still be set by the caller.
 pub fn default_pocket_params(stepover: Expr) -> CamPocketParams {
-    CamPocketParams { stepover, climb: true, stock_to_leave: zero_mm(), tolerance: tol_mm(), ramp_angle: zero_deg() }
+    CamPocketParams {
+        stepover,
+        climb: true,
+        stock_to_leave: zero_mm(),
+        stock_to_leave_axial: zero_mm(),
+        tolerance: tol_mm(),
+        ramp_angle: zero_deg(),
+        region: CamClearRegion::Pocket,
+    }
 }
 
 /// Default adaptive-clearing params; `stepover` must still be set by the caller.
 pub fn default_adaptive_params(stepover: Expr) -> CamAdaptiveParams {
-    CamAdaptiveParams { stepover, climb: true, stock_to_leave: zero_mm(), tolerance: tol_mm() }
+    CamAdaptiveParams {
+        stepover,
+        climb: true,
+        stock_to_leave: zero_mm(),
+        stock_to_leave_axial: zero_mm(),
+        tolerance: tol_mm(),
+        region: CamClearRegion::Pocket,
+    }
+}
+
+/// Default face-milling params; `stepover` and `overrun` must still be set by the caller.
+pub fn default_face_params(stepover: Expr, overrun: Expr) -> CamFaceParams {
+    CamFaceParams {
+        strategy: CamFaceStrategy::Zigzag,
+        stepover,
+        angle: zero_deg(),
+        overrun,
+        stock_to_leave: zero_mm(),
+        finish_stepdown: None,
+        climb: true,
+        tolerance: tol_mm(),
+    }
+}
+
+/// Default drilling params: a plain drill cycle to the full diameter at the bottom of each hole.
+pub fn default_drill_params() -> CamDrillParams {
+    CamDrillParams {
+        cycle: CamDrillCycle::Drill,
+        depth: CamDepthMode::FullDiameter,
+        peck: peck_mm(),
+        chip_retract: chip_mm(),
+        dwell: 0.0,
+        order: true,
+        return_to_r: false,
+        output: CamDrillOutput::Cycle,
+    }
+}
+
+/// Default chamfer params: a 0.5 mm chamfer, the tip at the chamfer's lower edge.
+pub fn default_chamfer_params() -> CamChamferParams {
+    CamChamferParams { width: Expr::new("0.5 mm"), tip_offset: zero_mm(), angle: angle_45(), side: CamSide::Outside, climb: true, tolerance: tol_mm() }
 }
 
 /// Default cut expressions. `bottom` and `stepdown` come from the command.
 pub fn default_cut(bottom: Expr, stepdown: Expr) -> CamCut {
-    CamCut { clearance: clearance_mm(), retract: retract_mm(), top: zero_mm(), bottom, stepdown, feed: feed_mm(), plunge_feed: plunge_mm() }
+    CamCut {
+        clearance: clearance_mm(),
+        retract: retract_mm(),
+        top: zero_mm(),
+        bottom,
+        stepdown,
+        feed: feed_mm(),
+        plunge_feed: plunge_mm(),
+        stay_down: false,
+        lift_height: None,
+        lift_at_feed: false,
+    }
 }
 
 #[cfg(test)]

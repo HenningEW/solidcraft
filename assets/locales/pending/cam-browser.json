@@ -1,0 +1,24 @@
+{
+  "en": {
+    "Hide or Show Toolpaths": "Hide or Show Toolpaths",
+    "Move CAM Operation": "Move CAM Operation",
+    "manufacture.browser.delete": "Delete",
+    "manufacture.browser.down": "Move down",
+    "manufacture.browser.edit": "Edit",
+    "manufacture.browser.folder": "CAM",
+    "manufacture.browser.hide": "Hide",
+    "manufacture.browser.show": "Show",
+    "manufacture.browser.up": "Move up"
+  },
+  "de": {
+    "Hide or Show Toolpaths": "Werkzeugwege aus- oder einblenden",
+    "Move CAM Operation": "CAM-Operation verschieben",
+    "manufacture.browser.delete": "Löschen",
+    "manufacture.browser.down": "Nach unten",
+    "manufacture.browser.edit": "Bearbeiten",
+    "manufacture.browser.folder": "Fertigung",
+    "manufacture.browser.hide": "Ausblenden",
+    "manufacture.browser.show": "Einblenden",
+    "manufacture.browser.up": "Nach oben"
+  }
+}

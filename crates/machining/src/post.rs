@@ -98,6 +98,10 @@ pub struct Post {
     /// How a dwell is written: `{seconds}` or `{milliseconds}` (a whole number) stands for its length.
     #[serde(default = "default_dwell")]
     pub dwell: String,
+    /// Whether the controller has cutter radius compensation (`G41`/`G42`/`G40`); a program that
+    /// asks for it is refused by a post without.
+    #[serde(default = "yes")]
+    pub cutter_compensation: bool,
 }
 
 fn yes() -> bool {
@@ -138,6 +142,7 @@ impl Post {
             trailing_decimal: false,
             two_digit_codes: false,
             dwell: default_dwell(),
+            cutter_compensation: true,
         }
     }
 

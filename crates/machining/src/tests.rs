@@ -42,7 +42,7 @@ fn tool(d: f64) -> Tool {
 }
 
 fn cut(top: f64, bottom: f64, stepdown: f64) -> Cut {
-    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown }
+    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown, link: Default::default() }
 }
 
 fn cutting_points(path: &Toolpath, below: f64) -> Vec<Vec3> {
@@ -149,7 +149,7 @@ fn polygon_with_many_shallow_corners_offsets_to_one_loop() {
 #[test]
 fn pocket_stays_inside_the_walls_and_clears_everything_the_tool_can_reach() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
-    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -5.0, 2.0)).unwrap();
     let stats = path.stats();
     assert_eq!(stats.lowest_z, Some(-5.0));
@@ -174,7 +174,7 @@ fn pocket_stays_inside_the_walls_and_clears_everything_the_tool_can_reach() {
 fn pocket_goes_round_an_island() {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];
-    let params = PocketParams { stepover: 3.0, climb: false, stock_to_leave: 0.5, tolerance: 0.01, ramp_angle: 0.0 };
+    let params = PocketParams { stepover: 3.0, climb: false, stock_to_leave: 0.5, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
     let shape = Shape::from_regions(&regions, 0.01).unwrap();
     let pts = cutting_points(&path, 0.0);
@@ -198,7 +198,7 @@ fn contour_runs_round_the_part_with_the_wall_on_the_chosen_side() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
     let c = cut(0.0, -6.0, 3.0);
     let run = |climb: bool| {
-        let params = ContourParams { side: Side::Outside, climb, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+        let params = ContourParams { side: Side::Outside, climb, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
         contour(&regions, &tool(6.0), &params, &c).unwrap()
     };
     let climb = run(true);
@@ -219,7 +219,7 @@ fn contour_runs_round_the_part_with_the_wall_on_the_chosen_side() {
         close(outside, 3.0, 1e-6);
     }
     // Inside an opening the tool must fit.
-    let inside = ContourParams { side: Side::Inside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let inside = ContourParams { side: Side::Inside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
     assert!(contour(&[rect(0.0, 0.0, 5.0, 5.0)], &tool(6.0), &inside, &c).is_err());
     let inner = contour(&regions, &tool(6.0), &inside, &c).unwrap();
     // The inset rectangle has sharp (mitered) corners: two exact laps plus the descents.
@@ -253,7 +253,7 @@ fn ramps_replace_plunges_into_material() {
     // then cuts it flat; the pass's own re-descent at the loop start lands
     // in the channel the ramp just cut.
     let c = cut(0.0, -6.0, 3.0);
-    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: ramp };
+    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: ramp, stock_to_leave_axial: 0.0, options: Default::default() };
     let path = contour(&regions, &tool(6.0), &params, &c).unwrap();
     let (angle, _verticals) = steepest(&path, 0.0);
     assert!(angle <= ramp + 1e-6 && angle > 0.01, "{angle}");
@@ -270,7 +270,7 @@ fn ramps_replace_plunges_into_material() {
     assert_eq!(path.stats().lowest_z, Some(-6.0));
 
     // In a pocket the first ring is short, so the ramp goes round it several times.
-    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: ramp };
+    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: ramp, stock_to_leave_axial: 0.0 };
     let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -5.0, 2.5)).unwrap();
     // Descents into uncut material never exceed the ramp angle. The
     // planner's SafeZ link hops land half a millimetre above the floor and
@@ -336,7 +336,7 @@ fn pocket_with_passes_up_to_a_diameter_apart_still_clears_the_middle() {
         uncut
     };
     for (stepover, name, max_uncut) in [(5.0, "wide", 6.0), (6.0, "a diameter", 12.0), (4.0, "moderate", 2.0)] {
-        let params = PocketParams { stepover, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+        let params = PocketParams { stepover, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
         let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
         for p in cutting_points(&path, 0.0) {
             assert!(p.x >= 3.0 - 1e-6 && p.x <= 37.0 + 1e-6 && p.y >= 3.0 - 1e-6 && p.y <= 27.0 + 1e-6, "{name}: gouge at {p:?}");
@@ -353,7 +353,7 @@ fn pocket_with_passes_up_to_a_diameter_apart_still_clears_the_middle() {
         outer: polygon(&[(0.0, 0.0), (30.0, 0.0), (30.0, 8.0), (60.0, 8.0), (60.0, 26.0), (30.0, 26.0), (30.0, 40.0), (0.0, 40.0)]).outer,
         holes: vec![Loop2::circle(v(15.0, 20.0), 4.0)],
     };
-    let params = PocketParams { stepover: 5.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let params = PocketParams { stepover: 5.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let path = pocket(std::slice::from_ref(&rooms), &tool(6.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
     let shape = Shape::from_regions(std::slice::from_ref(&rooms), 0.01).unwrap();
     for p in cutting_points(&path, 0.0) {
@@ -383,9 +383,10 @@ fn drill_program() -> Program {
     let path = Toolpath { moves };
     verify(&path, &cut(0.0, -10.0, 1.0).heights).unwrap();
     Program {
+        comment: String::new(),
         work_offset: None,
         name: "Bracket (rev 2)".into(),
-        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: true, path }],
+        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: true, path, cycles: Vec::new() }],
     }
 }
 
@@ -448,12 +449,13 @@ fn written_program_reads_back_as_the_same_path() {
     // post's arc handling is exercised both ways.
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];
-    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
     let path = contour(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
     let program = Program {
+        comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: false, path: path.clone() }],
+        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: false, path: path.clone(), cycles: Vec::new() }],
     };
     for arcs in [true, false] {
         let mut post = Post::rs274();
@@ -480,12 +482,13 @@ fn written_program_reads_back_as_the_same_path() {
 fn every_post_writes_within_its_own_precision() {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];
-    let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 3.0f64.to_radians() };
+    let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 3.0f64.to_radians(), stock_to_leave_axial: 0.0 };
     let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
     let mut program = Program {
+        comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: false, path: path.clone() }],
+        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: false, path: path.clone(), cycles: Vec::new() }],
     };
     let mut inch = Post::rs274();
     inch.units = Units::Inch;
@@ -519,10 +522,12 @@ fn every_post_writes_within_its_own_precision() {
     close(r.max_deviation, 0.5, 0.01);
     // A program with no cut against one with cuts: as far as the comparison looks.
     let empty = Program {
+        comment: String::new(),
         work_offset: None,
         name: "e".into(),
         operations: vec![Operation {
             path: Toolpath { moves: vec![Move::Rapid { to: Vec3::new(0.0, 0.0, 10.0) }] },
+            cycles: Vec::new(),
             ..program.operations[0].clone()
         }],
     };
@@ -539,9 +544,10 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
         Move::Arc { to: Vec3::new(10.0, 0.00002, -1.0), center: v(0.0, 0.0), ccw: true, feed: 100.0 },
     ];
     let program = Program {
+        comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: false, path: Toolpath { moves } }],
+        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: false, path: Toolpath { moves }, cycles: Vec::new() }],
     };
     let text = emit(&program, &Post::rs274()).unwrap();
     assert!(!text.contains("G2 ") && !text.contains("G3 "), "{text}");
@@ -594,13 +600,13 @@ fn hostile_values_are_errors_never_panics() {
         let _ = offset_regions(&[rect(0.0, 0.0, b, b)], 1.0, 0.01);
         let _ = offset_regions(&[Region2 { outer: Loop2::circle(v(b, b), b), holes: vec![Loop2::circle(v(0.0, b), b)] }], b, 0.01);
         let t = Tool::new(1, ToolKind::FlatEndmill, b, b);
-        let pocket_params = PocketParams { stepover: b, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b };
-        let contour_params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b };
-        let bad_cut = Cut { heights: Heights { clearance: b, retract: b, top: b, bottom: -b }, feeds: Feeds { cut: b, plunge: b }, stepdown: b };
+        let pocket_params = PocketParams { stepover: b, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b, stock_to_leave_axial: 0.0 };
+        let contour_params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b, stock_to_leave_axial: 0.0, options: Default::default() };
+        let bad_cut = Cut { heights: Heights { clearance: b, retract: b, top: b, bottom: -b }, feeds: Feeds { cut: b, plunge: b }, stepdown: b, link: Default::default() };
         for c in [good_cut, bad_cut, Cut { stepdown: b, ..good_cut }] {
             for tl in [&t, &tool(6.0)] {
                 let _ = pocket(&regions, tl, &pocket_params, &c);
-                let _ = pocket(&regions, tl, &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 }, &c);
+                let _ = pocket(&regions, tl, &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &c);
                 let _ = contour(&regions, tl, &contour_params, &c);
             }
         }
@@ -614,32 +620,53 @@ fn hostile_values_are_errors_never_panics() {
         let _ = path.points(b);
         let _ = verify(&path, &good_cut.heights);
         let program = Program {
+            comment: String::new(),
             work_offset: None,
             name: "x".into(),
-            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: false, path }],
+            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: false, path, cycles: Vec::new() }],
         };
         let _ = emit(&program, &Post::rs274());
     }
     // Things that must be refused outright.
     assert!(
-        pocket(&regions, &tool(6.0), &PocketParams { stepover: 1e-9, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 }, &good_cut)
+        pocket(&regions, &tool(6.0), &PocketParams { stepover: 1e-9, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
             .is_err()
     );
     assert!(
-        pocket(&regions, &tool(60.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 }, &good_cut)
+        pocket(&regions, &tool(60.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
             .is_err()
     );
     assert!(
-        pocket(&[], &tool(6.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 }, &good_cut)
+        pocket(&[], &tool(6.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
             .is_err()
     );
     // A drill cuts only at its point: no contour or pocket with one.
     let drill = Tool::new(4, ToolKind::Drill, 6.0, 30.0);
     let square = [rect(0.0, 0.0, 20.0, 20.0)];
-    let side = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let side = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
     assert!(contour(&square, &drill, &side, &good_cut).unwrap_err().to_string().contains("a drill cannot mill"));
-    let lanes = PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let lanes = PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     assert!(pocket(&square, &drill, &lanes, &good_cut).is_err());
+    // The other tool kinds: a ball, bull nose or face mill mills by its diameter; the pointed
+    // and threading ones, and the chamfer mill, are refused with their reason.
+    for (kind, ok) in [
+        (ToolKind::BallEndmill, true),
+        (ToolKind::BullEndmill, true),
+        (ToolKind::FaceMill, true),
+        (ToolKind::ChamferMill, false),
+        (ToolKind::SpotDrill, false),
+        (ToolKind::Tap, false),
+    ] {
+        let other = Tool::new(5, kind, 6.0, 20.0);
+        assert_eq!(contour(&square, &other, &side, &good_cut).is_ok(), ok, "{}", kind.label());
+    }
+    // An older file's tool has none of the newer numbers; a newer one writes only those set.
+    let old: Tool = serde_json::from_str(r#"{"number":1,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0}"#).unwrap();
+    assert!(old.cutting_speed.is_none() && old.pitch.is_none() && old.validate().is_ok());
+    assert!(!serde_json::to_string(&old).unwrap().contains("corner_radius"));
+    let mut bull = Tool::new(2, ToolKind::BullEndmill, 6.0, 20.0);
+    bull.corner_radius = Some(4.0);
+    assert!(bull.validate().is_err(), "a corner radius above half the diameter");
     let open = Region2 { outer: Loop2 { segs: rect(0.0, 0.0, 10.0, 10.0).outer.segs.into_iter().take(3).collect() }, holes: vec![] };
     assert!(offset_regions(&[open], 1.0, 0.01).is_err());
     assert!(emit(&Program::default(), &Post::rs274()).is_err());
@@ -708,7 +735,7 @@ fn work_offsets_go_where_the_post_writes_them() {
 #[test]
 fn adaptive_stays_inside_the_walls_and_clears_everything_the_tool_can_reach() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
-    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01 };
+    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let path = adaptive(&regions, &tool(6.0), &params, &cut(0.0, -5.0, 2.0)).unwrap();
     let stats = path.stats();
     assert_eq!(stats.lowest_z, Some(-5.0));
@@ -733,7 +760,7 @@ fn adaptive_stays_inside_the_walls_and_clears_everything_the_tool_can_reach() {
 #[test]
 fn adaptive_keeps_the_stock_to_leave_on_the_walls() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
-    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01 };
+    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let path = adaptive(&regions, &tool(6.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
     for p in cutting_points(&path, 0.0) {
         assert!(p.x >= 3.5 - 0.01 && p.x <= 36.5 + 0.01 && p.y >= 3.5 - 0.01 && p.y <= 26.5 + 0.01, "cut into the stock at {p:?}");
@@ -746,7 +773,7 @@ fn adaptive_goes_round_an_island() {
         outer: Loop2::polygon(&[v(0.0, 0.0), v(40.0, 0.0), v(40.0, 30.0), v(0.0, 30.0)]),
         holes: vec![Loop2::polygon(&[v(15.0, 10.0), v(25.0, 10.0), v(25.0, 20.0), v(15.0, 20.0)])],
     }];
-    let params = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01 };
+    let params = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let path = adaptive(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 4.0)).unwrap();
     // The walls and the island are kept a tool radius away at the bottom. On
     // the way down, the planner's entries are placed against its region
@@ -768,7 +795,7 @@ fn adaptive_refuses_what_it_cannot_cut() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
     // A drill cannot mill.
     let drill = Tool::new(1, ToolKind::Drill, 6.0, 20.0);
-    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01 };
+    let params = AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     assert!(adaptive(&regions, &drill, &params, &cut(0.0, -5.0, 2.0)).is_err());
     // A stepover above the tool diameter.
     let wide = AdaptiveParams { stepover: 7.0, ..params };
@@ -787,7 +814,7 @@ fn adaptive_splits_a_pocket_at_a_narrow_passage() {
     // it, and the engine crosses (never clears) a passage. The in-tree pocket
     // operation is the one for pockets a tool only partially fits.
     let regions = [polygon(&[(0.0, 0.0), (30.0, 0.0), (30.0, 12.5), (50.0, 12.5), (50.0, 17.5), (30.0, 17.5), (30.0, 30.0), (0.0, 30.0)])];
-    let params = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01 };
+    let params = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let path = adaptive(&regions, &tool(6.0), &params, &cut(0.0, -3.0, 3.0)).unwrap();
     for p in cutting_points(&path, 0.0) {
         assert!(p.y >= 3.0 - 0.01 || (p.x >= 27.0 && p.x <= 53.0), "gouge at {p:?}");
@@ -813,8 +840,8 @@ fn conventional_clearing_walks_pockets_and_islands() {
     // direction (wrong-side steps are rejected and resumed, never
     // machined).
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
-    let pocket_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
-    let adaptive_params = AdaptiveParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01 };
+    let pocket_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let adaptive_params = AdaptiveParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let c = cut(0.0, -5.0, 2.0);
     let conventional = pocket(&regions, &tool(6.0), &pocket_params, &c).unwrap();
     assert_eq!(conventional.stats().lowest_z, Some(-5.0));
@@ -827,7 +854,7 @@ fn conventional_clearing_walks_pockets_and_islands() {
         outer: rect(0.0, 0.0, 60.0, 40.0).outer,
         holes: vec![Loop2::polygon(&[v(25.0, 15.0), v(35.0, 15.0), v(35.0, 25.0), v(25.0, 25.0)])],
     }];
-    let island_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let island_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let conventional_island = pocket(&island, &tool(6.0), &island_params, &cut(0.0, -2.0, 2.0)).unwrap();
     let climb_island = pocket(&island, &tool(6.0), &PocketParams { climb: true, ..island_params }, &cut(0.0, -2.0, 2.0)).unwrap();
     // Both walk the island: mirrored winding, floor coverage on par.
@@ -846,7 +873,7 @@ fn a_circle_wall_comes_out_as_exact_arcs() {
     // half a turn is written as two halves, and the wall stays true arcs.
     let disc = [Region2 { outer: Loop2::circle(v(0.0, 0.0), 10.0), holes: vec![] }];
     for side in [Side::Outside, Side::Inside] {
-        let params = ContourParams { side, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+        let params = ContourParams { side, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
         let path = contour(&disc, &tool(4.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
         let wall_radius = if side == Side::Outside { 12.0 } else { 8.0 };
         let mut arcs = 0;
@@ -858,5 +885,807 @@ fn a_circle_wall_comes_out_as_exact_arcs() {
             }
         }
         assert!(arcs >= 4, "{side:?}: {arcs} arcs for two depth passes");
+    }
+}
+
+// Face milling.
+
+fn face_params(strategy: FaceStrategy) -> FaceParams {
+    FaceParams {
+        strategy,
+        stepover: 15.0,
+        angle: 0.0,
+        overrun: 10.0,
+        stock_to_leave: 0.0,
+        finish_stepdown: None,
+        climb: true,
+        tolerance: 0.01,
+    }
+}
+
+/// The horizontal cutting segments (from, to) at height `z`.
+fn feed_runs_at(path: &Toolpath, z: f64) -> Vec<(Vec3, Vec3)> {
+    let mut at: Option<Vec3> = None;
+    let mut out = Vec::new();
+    for m in &path.moves {
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && (to.z - z).abs() < 1e-9
+            && (from.z - z).abs() < 1e-9
+            && Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y)) > 1e-9
+        {
+            out.push((from, *to));
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    out
+}
+
+/// Every point of a grid over `region`'s box that lies in the region is within `reach` of a cut
+/// at the final depth.
+fn assert_covered(path: &Toolpath, region: &Region2, below: f64, reach: f64) {
+    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for p in region.outer.polyline(0.01).iter() {
+        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let n = 24;
+    for i in 0..=n {
+        for j in 0..=n {
+            let q = Vec2::new(lo.x + (hi.x - lo.x) * i as f64 / n as f64, lo.y + (hi.y - lo.y) * j as f64 / n as f64);
+            if region.outer.contains(q) {
+                let d = dist_to_cuts(path, below, q);
+                assert!(d <= reach + 1e-6, "{q:?} is {d} from the nearest cut");
+            }
+        }
+    }
+}
+
+/// Where the tool goes down into the cut (a vertical feed): outside the region.
+fn assert_enters_outside(path: &Toolpath, region: &Region2) {
+    let mut at: Option<Vec3> = None;
+    let mut plunges = 0;
+    for m in &path.moves {
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && to.z < from.z - 1e-9
+            && Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y)) < 1e-9
+        {
+            plunges += 1;
+            assert!(!region.outer.contains(Vec2::new(to.x, to.y)), "plunge into the material at {to:?}");
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    assert!(plunges > 0);
+}
+
+#[test]
+fn zigzag_facing_covers_the_region_in_depth_passes_and_enters_outside() {
+    let region = rect(0.0, 0.0, 60.0, 40.0);
+    let t = tool(20.0);
+    let path = face(std::slice::from_ref(&region), &t, &face_params(FaceStrategy::Zigzag), &cut(0.0, -2.0, 1.0)).unwrap();
+    // Two depth passes, 40 / 15 rounds up to 3 steps: four passes each.
+    for z in [-1.0, -2.0] {
+        let mut runs = feed_runs_at(&path, z);
+        // The short feeds are the links in the air between passes.
+        runs.retain(|(a, b)| a.dist(*b) > 30.0);
+        assert_eq!(runs.len(), 4, "passes at {z}");
+        // Every pass runs from beyond one edge to beyond the other (overrun 10).
+        assert!(runs.iter().all(|(a, b)| a.x.min(b.x) <= -10.0 + 1e-6 && a.x.max(b.x) >= 70.0 - 1e-6));
+        // Zigzag: neighbouring passes run opposite ways, and the link stays in the air.
+        assert!(runs.windows(2).all(|w| (w[0].1.x - w[0].0.x).signum() != (w[1].1.x - w[1].0.x).signum()));
+    }
+    assert_eq!(path.stats().lowest_z, Some(-2.0));
+    assert_covered(&path, &region, -1.5, 10.0);
+    assert_enters_outside(&path, &region);
+    // Depth order: the plunges go -1 then -2.
+    let zs: Vec<f64> = path.moves.iter().filter_map(|m| if let Move::Feed { to, .. } = m { Some(to.z) } else { None }).collect();
+    let first_deep = zs.iter().position(|z| (*z + 2.0).abs() < 1e-9).unwrap();
+    assert!(zs[..first_deep].iter().all(|z| *z > -1.5));
+}
+
+#[test]
+fn one_way_facing_retracts_and_runs_every_pass_the_same_way() {
+    let region = rect(0.0, 0.0, 60.0, 40.0);
+    let t = tool(20.0);
+    let mut params = face_params(FaceStrategy::OneWay);
+    let climb = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -1.0, 1.0)).unwrap();
+    let runs = feed_runs_at(&climb, -1.0);
+    assert_eq!(runs.len(), 4);
+    // Climb milling: the material is on the right of the travel, so the passes run towards -X.
+    assert!(runs.iter().all(|(a, b)| b.x < a.x));
+    // Between passes: up to the retract height, rapid back, plunge outside.
+    let rapids_at_retract = climb.moves.iter().filter(|m| matches!(m, Move::Rapid { to } if (to.z - 2.0).abs() < 1e-9)).count();
+    assert!(rapids_at_retract >= 7, "{rapids_at_retract}");
+    assert_enters_outside(&climb, &region);
+    params.climb = false;
+    let conventional = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -1.0, 1.0)).unwrap();
+    assert!(feed_runs_at(&conventional, -1.0).iter().all(|(a, b)| b.x > a.x));
+}
+
+#[test]
+fn spiral_facing_runs_rings_inward_from_outside_the_region() {
+    let region = rect(0.0, 0.0, 60.0, 40.0);
+    let t = tool(20.0);
+    let path = face(std::slice::from_ref(&region), &t, &face_params(FaceStrategy::Spiral), &cut(0.0, -1.0, 1.0)).unwrap();
+    assert_enters_outside(&path, &region);
+    assert_covered(&path, &region, -0.5, 10.0);
+    // One plunge only: the rings are linked at depth.
+    let plunges = path.moves.iter().filter(|m| matches!(m, Move::Feed { feed, .. } if (*feed - 200.0).abs() < 1e-9)).count();
+    assert_eq!(plunges, 1);
+    // The first ring is the grown outline (overrun 10 beyond the 60 × 40 region, a radius from it).
+    let runs = feed_runs_at(&path, -1.0);
+    let min_x = runs.iter().map(|(a, b)| a.x.min(b.x)).fold(f64::INFINITY, f64::min);
+    close(min_x, -10.0, 0.01);
+}
+
+#[test]
+fn facing_angle_turns_the_passes_and_still_covers() {
+    let region = rect(0.0, 0.0, 60.0, 40.0);
+    let t = tool(20.0);
+    let mut params = face_params(FaceStrategy::Zigzag);
+    params.angle = PI / 2.0;
+    let path = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -1.0, 1.0)).unwrap();
+    let mut runs = feed_runs_at(&path, -1.0);
+    runs.retain(|(a, b)| a.dist(*b) > 30.0);
+    assert_eq!(runs.len(), 5); // 60 / 15 = 4 steps
+    assert!(runs.iter().all(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 50.0));
+    assert_covered(&path, &region, -0.5, 10.0);
+}
+
+#[test]
+fn facing_an_l_shape_covers_it() {
+    let region = polygon(&[(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (20.0, 20.0), (20.0, 50.0), (0.0, 50.0)]);
+    let t = tool(16.0);
+    let mut params = face_params(FaceStrategy::Zigzag);
+    params.stepover = 10.0;
+    params.overrun = 8.0;
+    let path = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -1.0, 1.0)).unwrap();
+    assert_covered(&path, &region, -0.5, 8.0);
+    assert_enters_outside(&path, &region);
+}
+
+#[test]
+fn finish_stepdown_and_stock_to_leave_set_the_depths() {
+    let region = rect(0.0, 0.0, 30.0, 30.0);
+    let t = tool(20.0);
+    let mut params = face_params(FaceStrategy::Zigzag);
+    params.stepover = 20.0;
+    params.finish_stepdown = Some(0.5);
+    let path = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -5.0, 2.0)).unwrap();
+    let mut zs: Vec<f64> = path.moves.iter().filter_map(|m| if let Move::Feed { to, .. } = m { Some(to.z) } else { None }).collect();
+    zs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut seen: Vec<f64> = Vec::new();
+    for z in zs {
+        if seen.iter().all(|s| (s - z).abs() > 1e-9) {
+            seen.push(z);
+        }
+    }
+    assert_eq!(seen.len(), 4);
+    for (got, want) in seen.iter().zip([-1.5, -3.0, -4.5, -5.0]) {
+        close(*got, want, 1e-9);
+    }
+    // Material left on the floor: nothing goes below bottom + stock.
+    params.stock_to_leave = 0.3;
+    params.finish_stepdown = None;
+    let path = face(std::slice::from_ref(&region), &t, &params, &cut(0.0, -5.0, 2.0)).unwrap();
+    assert_eq!(path.stats().lowest_z, Some(-4.7));
+}
+
+#[test]
+fn facing_refuses_what_cannot_be_faced() {
+    let region = rect(0.0, 0.0, 30.0, 30.0);
+    let regions = std::slice::from_ref(&region);
+    let params = face_params(FaceStrategy::Zigzag);
+    let flat = tool(20.0);
+    assert!(face(regions, &flat, &FaceParams { stepover: 25.0, ..params }, &cut(0.0, -1.0, 1.0)).is_err());
+    assert!(face(regions, &flat, &FaceParams { overrun: -1.0, ..params }, &cut(0.0, -1.0, 1.0)).is_err());
+    assert!(face(regions, &flat, &FaceParams { angle: f64::NAN, ..params }, &cut(0.0, -1.0, 1.0)).is_err());
+    assert!(face(regions, &flat, &FaceParams { stock_to_leave: 1.0, ..params }, &cut(0.0, -1.0, 1.0)).is_err());
+    assert!(face(regions, &flat, &params, &cut(0.0, 0.0, 1.0)).is_err());
+    assert!(face(&[], &flat, &params, &cut(0.0, -1.0, 1.0)).is_err());
+    let drill = Tool::new(2, ToolKind::Drill, 6.0, 30.0);
+    assert!(face(regions, &drill, &params, &cut(0.0, -1.0, 1.0)).is_err());
+    // A face mill and a bull nose mill are fine.
+    let mill = Tool::new(3, ToolKind::FaceMill, 50.0, 10.0);
+    assert!(face(regions, &mill, &FaceParams { stepover: 40.0, overrun: 25.0, ..params }, &cut(0.0, -1.0, 1.0)).is_ok());
+}
+
+fn drill_tool() -> Tool {
+    let mut t = Tool::new(2, ToolKind::Drill, 6.0, 40.0);
+    t.tip_angle = Some(118.0);
+    t
+}
+
+fn hole(x: f64, y: f64) -> DrillHole {
+    DrillHole { x, y, top: 0.0, bottom: -10.0, through: false }
+}
+
+fn drill_params(cycle: CycleKind) -> DrillParams {
+    DrillParams {
+        cycle,
+        depth: DepthMode::Bottom,
+        peck: 3.0,
+        chip_retract: 0.5,
+        dwell: 0.5,
+        rpm: 500.0,
+        expanded: false,
+        order: true,
+        return_to_r: false,
+    }
+}
+
+#[test]
+fn drilling_visits_the_nearest_hole_first_and_feeds_only_inside_the_holes() {
+    let holes = [hole(40.0, 0.0), hole(10.0, 0.0), hole(20.0, 0.0)];
+    let (path, cycles) = drill(&holes, &drill_tool(), &drill_params(CycleKind::Drill), &cut(0.0, -10.0, 1.0)).unwrap();
+    let xs: Vec<f64> = cycles.iter().map(|c| c.x).collect();
+    assert_eq!(xs, [10.0, 20.0, 40.0]);
+    for c in &cycles {
+        assert_eq!((c.retract, c.bottom, c.clearance), (2.0, -10.0, 10.0));
+        assert!(c.move_count > 0 && c.first_move + c.move_count <= path.moves.len());
+    }
+    let feeds: Vec<Vec3> = path.moves.iter().filter_map(|m| if let Move::Feed { to, .. } = m { Some(*to) } else { None }).collect();
+    assert_eq!(feeds.len(), 3);
+    assert!(feeds.iter().all(|p| p.z == -10.0));
+    // Not optimised: in the given order.
+    let (_, given) = drill(&holes, &drill_tool(), &DrillParams { order: false, ..drill_params(CycleKind::Drill) }, &cut(0.0, -10.0, 1.0)).unwrap();
+    assert_eq!(given.iter().map(|c| c.x).collect::<Vec<_>>(), [40.0, 10.0, 20.0]);
+}
+
+#[test]
+fn drilling_depth_modes_account_for_the_tip_and_breakthrough() {
+    let t = drill_tool();
+    let tip = tip_length(&t);
+    close(tip, 3.0 / (59.0f64.to_radians()).tan(), 1e-9);
+    let h = DrillHole { through: true, ..hole(0.0, 0.0) };
+    close(hole_depth(&h, &t, DepthMode::Bottom), -10.0, 1e-12);
+    close(hole_depth(&h, &t, DepthMode::FullDiameter), -10.0 - tip, 1e-9);
+    close(hole_depth(&h, &t, DepthMode::Through { breakthrough: 1.0 }), -11.0 - tip, 1e-9);
+    close(hole_depth(&hole(0.0, 0.0), &t, DepthMode::Through { breakthrough: 1.0 }), -10.0 - tip, 1e-9);
+    close(hole_depth(&h, &t, DepthMode::Depth { depth: 4.0 }), -4.0, 1e-12);
+}
+
+#[test]
+fn peck_and_chip_break_cycles_cut_the_depth_in_steps() {
+    let holes = [hole(5.0, 5.0)];
+    let (path, _) = drill(&holes, &drill_tool(), &drill_params(CycleKind::Peck), &cut(0.0, -10.0, 1.0)).unwrap();
+    let depths: Vec<f64> = path.moves.iter().filter_map(|m| if let Move::Feed { to, .. } = m { Some(to.z) } else { None }).collect();
+    assert_eq!(depths, [-1.0, -4.0, -7.0, -10.0]);
+    let (path, cycles) = drill(&holes, &drill_tool(), &drill_params(CycleKind::ChipBreak), &cut(0.0, -10.0, 1.0)).unwrap();
+    let depths: Vec<f64> = path.moves.iter().filter_map(|m| if let Move::Feed { to, .. } = m { Some(to.z) } else { None }).collect();
+    assert_eq!(depths, [-1.0, -4.0, -7.0, -10.0]);
+    assert_eq!(cycles[0].kind, CycleKind::ChipBreak);
+    // Deep holes with a zero peck are refused.
+    assert!(drill(&holes, &drill_tool(), &DrillParams { peck: 0.0, ..drill_params(CycleKind::Peck) }, &cut(0.0, -10.0, 1.0)).is_err());
+}
+
+#[test]
+fn tapping_needs_a_tap_and_feeds_pitch_times_speed() {
+    let mut tap = Tool::new(3, ToolKind::Tap, 6.0, 20.0);
+    let params = DrillParams { rpm: 300.0, ..drill_params(CycleKind::Tap) };
+    assert!(drill(&[hole(0.0, 0.0)], &tap, &params, &cut(0.0, -10.0, 1.0)).is_err(), "a tap without a pitch");
+    tap.pitch = Some(1.0);
+    let (path, cycles) = drill(&[hole(0.0, 0.0)], &tap, &params, &cut(0.0, -10.0, 1.0)).unwrap();
+    close(cycles[0].feed, 300.0, 1e-9);
+    assert!(path.moves.iter().any(|m| matches!(m, Move::Feed { feed, .. } if (*feed - 300.0).abs() < 1e-9)));
+    assert!(drill(&[hole(0.0, 0.0)], &drill_tool(), &params, &cut(0.0, -10.0, 1.0)).is_err(), "tapping with a drill");
+    assert!(drill(&[hole(0.0, 0.0)], &tap, &drill_params(CycleKind::Drill), &cut(0.0, -10.0, 1.0)).is_err(), "drilling with a tap");
+    // An end mill drills plainly but does not peck.
+    let mill = tool(6.0);
+    assert!(drill(&[hole(0.0, 0.0)], &mill, &drill_params(CycleKind::Drill), &cut(0.0, -10.0, 1.0)).is_ok());
+    assert!(drill(&[hole(0.0, 0.0)], &mill, &drill_params(CycleKind::Peck), &cut(0.0, -10.0, 1.0)).is_err());
+    assert!(drill_tool_warning(&mill, CycleKind::Drill).is_some());
+    assert!(drill_tool_warning(&drill_tool(), CycleKind::Drill).is_none());
+}
+
+#[test]
+fn written_canned_cycles_read_back_as_the_plain_moves() {
+    for kind in [CycleKind::Drill, CycleKind::Dwell, CycleKind::Peck, CycleKind::ChipBreak, CycleKind::Bore] {
+        let holes = [hole(10.0, 10.0), hole(20.0, 10.0)];
+        let (path, cycles) = drill(&holes, &drill_tool(), &drill_params(kind), &cut(0.0, -10.0, 1.0)).unwrap();
+        let g = kind.g_code();
+        let q = if matches!(kind, CycleKind::Peck | CycleKind::ChipBreak) { " Q3" } else { "" };
+        let p = if kind == CycleKind::Dwell { " P0.5" } else { "" };
+        let text = format!("G21 G90 G98\nG0 X10 Y10 Z10\nG{g} X10 Y10 Z-10 R2{q}{p} F600\nX20\nG80\nG0 Z10\n");
+        let written = Toolpath { moves: parse(&text).unwrap() };
+        let planned_cut: Vec<Vec3> = path.points(0.01).into_iter().filter(|p| p.1).map(|p| p.0).collect();
+        let written_cut: Vec<Vec3> = written.points(0.01).into_iter().filter(|p| p.1).map(|p| p.0).collect();
+        // Chip-break lifts differ by design; the cut ends and the hole bottoms must agree.
+        assert_eq!(planned_cut.last(), written_cut.last(), "{kind:?}");
+        assert_eq!(planned_cut.iter().filter(|p| p.z == -10.0).count(), written_cut.iter().filter(|p| p.z == -10.0).count(), "{kind:?}");
+        assert_eq!(cycles.len(), 2);
+        // Back at the clearance level after the last hole.
+        assert_eq!(written.moves.iter().rev().find_map(Move::target).map(|p| p.z), Some(10.0));
+    }
+}
+
+#[test]
+fn chamfer_mill_reaches_the_wanted_width_at_the_edge() {
+    let mut mill = Tool::new(4, ToolKind::ChamferMill, 12.0, 6.0);
+    mill.tip_angle = Some(90.0);
+    mill.tip_diameter = Some(2.0);
+    let params = ChamferParams { width: 1.0, tip_offset: 0.5, side: Side::Outside, climb: true, tolerance: 0.01 };
+    let p = chamfer_plan(&mill, &params, 0.0).unwrap();
+    close(p.depth, 1.0, 1e-9);
+    close(p.tip_z, -1.5, 1e-9);
+    close(p.offset, 1.0 + 0.5, 1e-9);
+    let region = rect(0.0, 0.0, 30.0, 20.0);
+    let path = chamfer(&[region], &mill, &params, &cut(0.0, -5.0, 1.0)).unwrap();
+    // The tool axis runs 1.5 mm from the outline, at the tip height.
+    let low: Vec<Vec3> = cutting_points(&path, -1.0);
+    assert!(!low.is_empty());
+    for p in &low {
+        close(p.z, -1.5, 1e-9);
+    }
+    close(dist_to_cuts(&path, -1.0, v(15.0, 0.0)), 1.5, 1e-3);
+    // A drill is no chamfer mill, and a chamfer wider than the tool allows is refused.
+    assert!(chamfer(&[rect(0.0, 0.0, 30.0, 20.0)], &drill_tool(), &params, &cut(0.0, -5.0, 1.0)).is_err());
+    assert!(chamfer_plan(&mill, &ChamferParams { width: 9.0, ..params }, 0.0).is_err());
+    // A smaller deburring width on a hole's edge.
+    let hole_edge = ChamferParams { width: 0.3, tip_offset: 0.0, side: Side::Inside, ..params };
+    let circle = Region2 { outer: Loop2::circle(v(0.0, 0.0), 5.0), holes: vec![] };
+    assert!(chamfer(&[circle], &mill, &hole_edge, &cut(0.0, -5.0, 1.0)).is_ok());
+}
+
+fn contour_with(side: Side, options: ContourOptions, stock: f64, axial: f64, region: &Region2, tl: &Tool) -> Result<Planned> {
+    let params = ContourParams { side, climb: true, stock_to_leave: stock, stock_to_leave_axial: axial, tolerance: 0.01, ramp_angle: 0.0, options };
+    contour_notes(&[region.clone()], tl, &params, &cut(0.0, -4.0, 2.0))
+}
+
+#[test]
+fn axial_stock_to_leave_raises_the_floor_of_every_milling_operation() {
+    let region = rect(0.0, 0.0, 40.0, 30.0);
+    let c = cut(0.0, -4.0, 2.0);
+    let low = |p: &Toolpath| p.stats().lowest_z.unwrap();
+    let contour_params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, stock_to_leave_axial: 0.5, tolerance: 0.01, ramp_angle: 0.0, options: Default::default() };
+    close(low(&contour(&[region.clone()], &tool(6.0), &contour_params, &c).unwrap()), -3.5, 1e-9);
+    let pocket_params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.5 };
+    close(low(&pocket(&[region.clone()], &tool(6.0), &pocket_params, &c).unwrap()), -3.5, 1e-9);
+    let adaptive_params = AdaptiveParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.5 };
+    close(low(&adaptive(&[region.clone()], &tool(6.0), &adaptive_params, &c).unwrap()), -3.5, 1e-9);
+    // Nothing left to cut.
+    let too_much = ContourParams { stock_to_leave_axial: 4.0, ..contour_params };
+    assert!(contour(&[region], &tool(6.0), &too_much, &c).is_err());
+}
+
+#[test]
+fn no_lead_leaves_the_path_as_it_was() {
+    let region = rect(0.0, 0.0, 40.0, 30.0);
+    let plain = contour_with(Side::Outside, ContourOptions::default(), 0.0, 0.0, &region, &tool(6.0)).unwrap();
+    let none = ContourOptions { lead_in: Lead { kind: LeadKind::None, size: 5.0, extension: 2.0 }, ..Default::default() };
+    assert_eq!(contour_with(Side::Outside, none, 0.0, 0.0, &region, &tool(6.0)).unwrap(), plain);
+    assert!(plain.warnings.is_empty());
+}
+
+#[test]
+fn leads_are_tangent_arcs_on_the_tool_side_with_the_plunge_at_their_start() {
+    let region = rect(0.0, 0.0, 40.0, 30.0);
+    let arc = Lead { kind: LeadKind::Arc, size: 4.0, extension: 0.0 };
+    for side in [Side::Outside, Side::Inside] {
+        let options = ContourOptions { lead_in: arc, lead_out: arc, overlap: 2.0, ..Default::default() };
+        let p = contour_with(side, options, 0.0, 0.0, &region, &tool(6.0)).unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        let shape = Shape::from_regions(&[region.clone()], 0.01).unwrap();
+        let mut at: Option<Vec3> = None;
+        let mut checked_arcs = 0;
+        for m in &p.path.moves {
+            if let Move::Feed { to, feed } = *m
+                && feed == 200.0
+            {
+                // The plunge is not on the wall's tool path: it is at least a lead away.
+                let d = shape.dist(Vec2::new(to.x, to.y));
+                assert!(d > 3.0 + 1.0, "plunge on the wall: {d}");
+            }
+            if let (Move::Arc { to, center, ccw, .. }, Some(from)) = (*m, at)
+                && (center.x - to.x).hypot(center.y - to.y) < 4.0 + 1e-6
+                && ((center.x - to.x).hypot(center.y - to.y) - 4.0).abs() < 1e-6
+            {
+                // A lead arc (radius 4, a quarter turn): every point keeps the tool's distance
+                // from the part or more, on the correct side.
+                close(arc_sweep(from, to, center, ccw).abs(), PI / 2.0, 1e-6);
+                for k in 0..=8 {
+                    let q = Vec2::new(center.x, center.y) + Vec2::from_angle(Vec2::new(from.x - center.x, from.y - center.y).angle() + arc_sweep(from, to, center, ccw) * f64::from(k) / 8.0) * 4.0;
+                    assert!(shape.dist(q) >= 3.0 - 1e-3, "lead gouges at {q:?}");
+                    assert_eq!(shape.inside(q, 3.0), side == Side::Inside);
+                }
+                checked_arcs += 1;
+            }
+            if let Some(t) = m.target() {
+                at = Some(t);
+            }
+        }
+        assert!(checked_arcs >= 2 * 2, "{side:?}: {checked_arcs} lead arcs");
+    }
+}
+
+#[test]
+fn an_inside_lead_that_does_not_fit_is_shrunk_with_a_warning() {
+    // A 14 mm wide slot: the tool centre has 4 mm either side of the middle.
+    let region = rect(0.0, 0.0, 60.0, 14.0);
+    let arc = Lead { kind: LeadKind::Arc, size: 12.0, extension: 0.0 };
+    let options = ContourOptions { lead_in: arc, lead_out: arc, ..Default::default() };
+    let p = contour_with(Side::Inside, options, 0.0, 0.0, &region, &tool(6.0)).unwrap();
+    assert!(p.warnings.iter().any(|w| w.contains("smaller")), "{:?}", p.warnings);
+    let shape = Shape::from_regions(&[region], 0.01).unwrap();
+    for (q, cutting) in p.path.points(0.005) {
+        if cutting {
+            assert!(shape.dist(Vec2::new(q.x, q.y)) >= 3.0 - 1e-3, "gouge at {q:?}");
+        }
+    }
+}
+
+#[test]
+fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
+    let region = rect(0.0, 0.0, 40.0, 30.0);
+    let arc = Lead { kind: LeadKind::Arc, size: 4.0, extension: 0.0 };
+    let options = ContourOptions { lead_in: arc, lead_out: arc, compensation: Compensation::Control, ..Default::default() };
+    let p = contour_with(Side::Outside, options, 0.0, 0.0, &region, &tool(6.0)).unwrap();
+    let comp: Vec<(CompMode, u32)> = p.path.moves.iter().filter_map(|m| if let Move::Compensate { mode, d } = *m { Some((mode, d)) } else { None }).collect();
+    // Climb round the outside: the tool is on the left of the programmed contour (G41), per pass.
+    assert_eq!(comp.len(), 4);
+    assert_eq!(comp[0], (CompMode::Left, 1));
+    assert_eq!(comp[1], (CompMode::Off, 0));
+    // Between on and off the programmed path is the part contour itself (no tool offset).
+    let shape = Shape::from_regions(&[region.clone()], 0.01).unwrap();
+    let mut on = false;
+    let mut at: Option<Vec3> = None;
+    let mut on_wall = 0;
+    for m in &p.path.moves {
+        match *m {
+            Move::Compensate { mode, .. } => on = mode != CompMode::Off,
+            Move::Feed { to, .. } if on && at.is_some_and(|a| (a.x - to.x).hypot(a.y - to.y) > 1e-9) => {
+                if shape.dist(Vec2::new(to.x, to.y)) < 1e-6 {
+                    on_wall += 1;
+                }
+            }
+            _ => {}
+        }
+        if let Some(t) = m.target() {
+            at = Some(t);
+        }
+    }
+    assert!(on_wall >= 4, "{on_wall}");
+    // Leads are required, and at least a tool radius.
+    assert!(contour_with(Side::Outside, ContourOptions { compensation: Compensation::Control, ..Default::default() }, 0.0, 0.0, &region, &tool(6.0)).is_err());
+    let small = Lead { kind: LeadKind::Arc, size: 2.0, extension: 0.0 };
+    let options = ContourOptions { lead_in: small, lead_out: small, compensation: Compensation::Control, ..Default::default() };
+    assert!(contour_with(Side::Outside, options, 0.0, 0.0, &region, &tool(6.0)).is_err());
+    // It is written, read back and compared with the same path.
+    let program = Program {
+        name: "comp".into(),
+        comment: String::new(),
+        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: false, path: p.path.clone(), cycles: Vec::new() }],
+        work_offset: None,
+    };
+    let post = Post::rs274();
+    let text = emit(&program, &post).unwrap();
+    assert!(text.contains("G41 D1") && text.contains("G40\n"), "{text}");
+    assert!(readback(&text, &program, &post).unwrap().within());
+    // A program whose compensation went missing in the text fails the readback.
+    let broken = text.replace("G41 D1\n", "");
+    assert!(!readback(&broken, &program, &post).unwrap().within());
+    let no_comp = Post { cutter_compensation: false, ..post };
+    assert!(emit(&program, &no_comp).is_err());
+}
+
+#[test]
+fn edge_chains_are_followed_on_the_chosen_side() {
+    use cad_values::Seg2;
+    let edges = [Seg2::Line { a: v(0.0, 0.0), b: v(30.0, 0.0) }, Seg2::Line { a: v(30.0, 20.0), b: v(30.0, 0.0) }];
+    let chains = Chain::join(&edges).unwrap();
+    assert_eq!(chains.len(), 1);
+    assert!(!chains[0].closed);
+    // The second edge was turned round to follow on.
+    let params = |side: PathSide| ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        stock_to_leave_axial: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        options: ContourOptions { path_side: side, ..Default::default() },
+    };
+    let c = cut(0.0, -2.0, 2.0);
+    for (side, sign) in [(PathSide::Left, 1.0), (PathSide::Right, -1.0)] {
+        let p = contour_chains(&chains, &tool(6.0), &params(side), &c).unwrap();
+        // The first straight run is 3 mm to the chosen side of the first edge.
+        let first = p.path.moves.iter().find_map(|m| if let Move::Feed { to, feed } = m { (*feed == 600.0).then_some(*to) } else { None }).unwrap();
+        close(first.y, 3.0 * sign, 1e-6);
+    }
+    // A single closed circle works, from a lead.
+    let circle = Seg2::Arc { center: v(0.0, 0.0), radius: 10.0, start: 0.0, sweep: std::f64::consts::TAU };
+    let chains = Chain::join(&[circle]).unwrap();
+    assert!(chains[0].closed);
+    let mut p = params(PathSide::Right);
+    p.options.lead_in = Lead { kind: LeadKind::Arc, size: 3.0, extension: 0.0 };
+    p.options.lead_out = p.options.lead_in;
+    let path = contour_chains(&chains, &tool(6.0), &p, &c).unwrap();
+    // Tool on the right of a counter-clockwise circle: outside, 13 mm from the centre.
+    for (q, cutting) in path.path.points(0.005) {
+        if cutting && q.z < -1.9 {
+            assert!((q.x.hypot(q.y) - 13.0).abs() < 1e-3 || q.x.hypot(q.y) > 13.0 - 1e-3);
+        }
+    }
+}
+
+/// The 40x30 boss at (10, 10) in a 60x50 stock.
+fn boss_in_stock() -> (Region2, Region2) {
+    (rect(10.0, 10.0, 50.0, 40.0), rect(0.0, 0.0, 60.0, 50.0))
+}
+
+fn dist_to_rect(p: Vec2, r: (f64, f64, f64, f64)) -> f64 {
+    let (dx, dy) = ((r.0 - p.x).max(0.0).max(p.x - r.2), (r.1 - p.y).max(0.0).max(p.y - r.3));
+    dx.hypot(dy)
+}
+
+/// Every cutting move keeps the tool a radius from the boss, the whole ring between boss and
+/// stock is cut at the bottom (`reach`: how far from a cut centre material may be left; adaptive
+/// clearing keeps a thin skin on walls), and, if `plunges` is set, no vertical plunge goes into the stock.
+fn assert_outside_ring(path: &Toolpath, bottom: f64, reach: f64, plunges: bool) {
+    let (boss, stock) = ((10.0, 10.0, 50.0, 40.0), (0.0, 0.0, 60.0, 50.0));
+    for p in cutting_points(path, 0.0) {
+        assert!(dist_to_rect(v(p.x, p.y), boss) >= 3.0 - 0.01, "gouge into the boss at {p:?}");
+    }
+    let mut cut_at_bottom = false;
+    for i in 0..=120 {
+        for j in 0..=100 {
+            let q = v(i as f64 * 0.5, j as f64 * 0.5);
+            if dist_to_rect(q, boss) > 1e-9 && dist_to_rect(q, stock) <= 1e-9 {
+                let d = dist_to_cuts(path, bottom + 1e-6, q);
+                assert!(d <= reach, "{q:?} is {d} from the nearest cut");
+                cut_at_bottom = true;
+            }
+        }
+    }
+    assert!(cut_at_bottom);
+    // No plunge into uncut material: a straight plunge happens outside the stock or down a channel
+    // the tool has cut before (a fifth of the radius from the earlier cut), everything else goes
+    // down on a helix or a ramp (an arc or a sloped feed).
+    let mut at: Option<Vec3> = None;
+    let mut outside_plunges = 0;
+    for (k, m) in path.moves.iter().enumerate() {
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && to.z < from.z - 1e-9
+            && v(from.x, from.y).dist(v(to.x, to.y)) < 1e-9
+            && plunges
+            && dist_to_rect(v(to.x, to.y), stock) > 1e-9
+        {
+            outside_plunges += 1;
+        }
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && to.z < from.z - 1e-9
+            && v(from.x, from.y).dist(v(to.x, to.y)) < 1e-9
+            && plunges
+            && dist_to_rect(v(to.x, to.y), stock) <= 1e-9
+        {
+            let before = Toolpath { moves: path.moves[..k].to_vec() };
+            let d = dist_to_cuts(&before, to.z + 1e-6, v(to.x, to.y));
+            assert!(d <= 0.6 + 1e-6, "plunge into the stock at {to:?} ({d} from an earlier cut)");
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    assert!(!plunges || outside_plunges > 0, "no entry from the open side");
+}
+
+#[test]
+fn adaptive_outside_clears_the_ring_between_the_boss_and_the_stock() {
+    let (boss, stock) = boss_in_stock();
+    let params = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
+    let path = adaptive_outside(&[boss], &stock, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
+    assert_eq!(path.stats().lowest_z, Some(-4.0));
+    assert_outside_ring(&path, -4.0, 3.0 * 1.2 + 0.01, true);
+}
+
+#[test]
+fn pocket_outside_clears_around_a_boss_and_keeps_the_stock_to_leave() {
+    let (boss, stock) = boss_in_stock();
+    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let path = pocket_outside(std::slice::from_ref(&boss), &stock, &tool(6.0), &params, &cut(0.0, -3.0, 3.0)).unwrap();
+    assert_outside_ring(&path, -3.0, 3.0 + 0.01, true);
+    let leave = PocketParams { stock_to_leave: 0.5, ..params };
+    let path = adaptive_outside(&[boss.clone()], &stock, &tool(6.0), &AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01, stock_to_leave_axial: 0.0 }, &cut(0.0, -2.0, 2.0)).unwrap();
+    for p in cutting_points(&path, 0.0) {
+        assert!(dist_to_rect(v(p.x, p.y), (10.0, 10.0, 50.0, 40.0)) >= 3.5 - 0.01, "cut into the stock to leave at {p:?}");
+    }
+    assert!(pocket_outside(&[boss], &rect(20.0, 20.0, 30.0, 30.0), &tool(6.0), &leave, &cut(0.0, -2.0, 2.0)).is_err(), "a part outside the stock is refused");
+}
+
+fn linked(mut c: Cut, stay_down: bool, lift: f64, lift_feed: bool) -> Cut {
+    c.link = Linking { stay_down, lift, lift_feed };
+    c
+}
+
+fn retracts(path: &Toolpath, retract: f64) -> usize {
+    path.moves.iter().filter(|m| matches!(m, Move::Rapid { to } if to.z >= retract - 1e-9)).count()
+}
+
+/// Every horizontal stretch of `path` (both ends and the middle on the same level) with its height.
+fn level_moves(path: &Toolpath) -> Vec<(Vec3, Vec3, bool)> {
+    let mut at: Option<Vec3> = None;
+    let mut out = Vec::new();
+    for m in &path.moves {
+        if let (Some(from), Some(to)) = (at, m.target())
+            && (from.z - to.z).abs() < 1e-9
+            && v(from.x, from.y).dist(v(to.x, to.y)) > 1e-9
+            && !matches!(m, Move::Arc { .. })
+        {
+            out.push((from, to, matches!(m, Move::Rapid { .. })));
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    out
+}
+
+#[test]
+fn stay_down_and_lifted_links_replace_retracts_without_leaving_the_region() {
+    let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![Loop2::circle(v(30.0, 20.0), 5.0)] }];
+    let shape = Shape::from_regions(&regions, 0.01).unwrap();
+    let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let base = pocket(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
+    assert_eq!(base, pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), false, 0.0, false)).unwrap(), "no linking option: the old path");
+    for (stay, lift, feed) in [(true, 0.0, false), (false, 1.0, false), (true, 1.0, false), (true, 1.0, true)] {
+        let path = pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), stay, lift, feed)).unwrap();
+        assert!(retracts(&path, 2.0) < retracts(&base, 2.0), "stay {stay} lift {lift}: {} !< {}", retracts(&path, 2.0), retracts(&base, 2.0));
+        assert_eq!(path.stats().lowest_z, Some(-4.0));
+        // Whatever stretch the tool travels, it stays a radius from the walls and the island.
+        for (a, b, _) in level_moves(&path).into_iter().filter(|m| m.0.z < 2.0 - 1e-9) {
+            for t in 0..=20 {
+                let q = v(a.x, a.y).lerp(v(b.x, b.y), t as f64 / 20.0);
+                assert!(shape.clear(q, 3.0 - 0.02), "a link at {a:?} to {b:?} leaves the region at {q:?}");
+            }
+        }
+        // A level link below the retract height is a lift: it is on ground cleared down to it.
+        let cleared_before = |k: usize, q: Vec2, z: f64| {
+            let before = Toolpath { moves: path.moves[..k].to_vec() };
+            z >= 0.0 - 1e-9 || dist_to_cuts(&before, z + 1e-6, q) <= 0.6 + 1e-6
+        };
+        let mut at: Option<Vec3> = None;
+        let mut lifts = 0;
+        for (k, m) in path.moves.iter().enumerate() {
+            if let (Move::Rapid { to }, Some(from)) = (m, at)
+                && (from.z - to.z).abs() < 1e-9
+                && to.z < 2.0 - 1e-9
+                && v(from.x, from.y).dist(v(to.x, to.y)) > 1e-9
+            {
+                lifts += 1;
+                for t in 0..=10 {
+                    let q = v(from.x, from.y).lerp(v(to.x, to.y), t as f64 / 10.0);
+                    assert!(cleared_before(k, q, to.z), "a lifted link crosses uncut ground at {q:?}, z {}", to.z);
+                }
+            }
+            if let Some(to) = m.target() {
+                at = Some(to);
+            }
+        }
+        if lift > 0.0 && !feed {
+            assert!(lifts > 0, "no link was lifted");
+        }
+    }
+    // Hostile lift heights are refused.
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        assert!(pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), false, bad, false)).is_err());
+    }
+}
+
+#[test]
+fn a_lifted_link_never_crosses_the_wall_between_two_pockets() {
+    // Two pockets with a 6 mm wall between them: a link below the top of the wall would cut it.
+    let regions = [rect(0.0, 0.0, 20.0, 20.0), rect(26.0, 0.0, 46.0, 20.0)];
+    let params = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let shape = Shape::from_regions(&regions, 0.01).unwrap();
+    for c in [linked(cut(0.0, -4.0, 2.0), true, 1.0, false), linked(cut(0.0, -4.0, 2.0), true, 1.0, true)] {
+        let path = pocket(&regions, &tool(6.0), &params, &c).unwrap();
+        for (a, b, _) in level_moves(&path) {
+            if a.z < 2.0 - 1e-9 {
+                for t in 0..=20 {
+                    let q = v(a.x, a.y).lerp(v(b.x, b.y), t as f64 / 20.0);
+                    assert!(shape.clear(q, 3.0 - 0.02), "a link leaves its pocket: {a:?} to {b:?} at {q:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_closed_contour_goes_straight_down_to_its_next_depth_when_staying_down() {
+    let regions = [rect(0.0, 0.0, 40.0, 30.0)];
+    let params = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        stock_to_leave_axial: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        options: ContourOptions::default(),
+    };
+    let t = tool(6.0);
+    let base = contour(&regions, &t, &params, &cut(0.0, -6.0, 2.0)).unwrap();
+    let down = contour(&regions, &t, &params, &linked(cut(0.0, -6.0, 2.0), true, 0.0, false)).unwrap();
+    assert!(retracts(&base, 2.0) >= 4 && retracts(&down, 2.0) <= 2, "{} then {}", retracts(&base, 2.0), retracts(&down, 2.0));
+    assert_eq!(down.stats().lowest_z, Some(-6.0));
+    // Same cutting, no retract in between: the plunges are vertical feeds at the contour's start.
+    assert!(down.stats().rapid_length < base.stats().rapid_length);
+    // Outside the part: never nearer than the tool radius.
+    let shape = Shape::from_regions(&regions, 0.01).unwrap();
+    for p in cutting_points(&down, 0.0) {
+        assert!(shape.dist(v(p.x, p.y)) >= 3.0 - 0.01 && !shape.inside(v(p.x, p.y), 3.0), "gouge at {p:?}");
+    }
+}
+
+#[test]
+fn facing_stays_down_or_lifts_between_passes_and_levels_over_air_and_the_faced_floor() {
+    let region = rect(0.0, 0.0, 40.0, 30.0);
+    let mut params = face_params(FaceStrategy::OneWay);
+    params.stepover = 10.0;
+    let base = face(std::slice::from_ref(&region), &tool(20.0), &params, &cut(0.0, -2.0, 1.0)).unwrap();
+    for (stay, lift) in [(true, 0.0), (false, 1.0)] {
+        let c = linked(cut(0.0, -2.0, 1.0), stay, lift, false);
+        let path = face(std::slice::from_ref(&region), &tool(20.0), &params, &c).unwrap();
+        assert!(retracts(&path, 2.0) < retracts(&base, 2.0), "stay {stay} lift {lift}");
+        assert_eq!(path.stats().lowest_z, Some(-2.0));
+        // A link that crosses the region is over ground the level before has faced.
+        let mut faced = 0.0_f64;
+        let mut cur = 0.0_f64;
+        for (a, b, _) in level_moves(&path) {
+            let mid = v(a.x, a.y).lerp(v(b.x, b.y), 0.5);
+            if a.z < cur - 1e-9 {
+                faced = cur;
+                cur = a.z;
+            }
+            if region.outer.contains(mid) && a.z > 0.0 - 1e-9 {
+                continue;
+            }
+            if region.outer.contains(mid) && (a.z - cur).abs() > 1e-9 {
+                assert!(a.z >= faced - 1e-9, "a link crosses the region below the faced floor: {a:?} to {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thin_allowance_is_cleared_in_rings_round_the_boss() {
+    // 1.5 mm of stock round the boss: the clearing engine has no room, parallel rings do the work.
+    let (boss, stock) = (rect(10.0, 10.0, 50.0, 40.0), rect(8.5, 8.5, 51.5, 41.5));
+    let a = AdaptiveParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
+    let path = adaptive_outside(std::slice::from_ref(&boss), &stock, &tool(6.0), &a, &cut(0.0, -4.0, 2.0)).unwrap();
+    assert_eq!(path.stats().lowest_z, Some(-4.0));
+    for p in cutting_points(&path, 0.0) {
+        assert!(dist_to_rect(v(p.x, p.y), (10.0, 10.0, 50.0, 40.0)) >= 3.0 - 0.01, "gouge into the boss at {p:?}");
+    }
+    let mut checked = 0;
+    for i in 0..=86 {
+        for j in 0..=66 {
+            let q = v(8.5 + i as f64 * 0.5, 8.5 + j as f64 * 0.5);
+            if dist_to_rect(q, (10.0, 10.0, 50.0, 40.0)) > 1e-9 {
+                assert!(dist_to_cuts(&path, -4.0 + 1e-6, q) <= 3.0 + 0.01, "{q:?} is not cleared");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100);
+    // Entries come from the air beside the stock: no straight plunge goes into it.
+    let mut at: Option<Vec3> = None;
+    for m in &path.moves {
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && to.z < from.z - 1e-9
+            && v(from.x, from.y).dist(v(to.x, to.y)) < 1e-9
+        {
+            assert!(dist_to_rect(v(to.x, to.y), (8.5, 8.5, 51.5, 41.5)) > 1e-9, "plunge into the stock at {to:?}");
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    let p = PocketParams { stepover: 2.0, climb: false, stock_to_leave: 0.5, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let path = pocket_outside(&[boss], &stock, &tool(6.0), &p, &cut(0.0, -2.0, 2.0)).unwrap();
+    for q in cutting_points(&path, 0.0) {
+        assert!(dist_to_rect(v(q.x, q.y), (10.0, 10.0, 50.0, 40.0)) >= 3.5 - 0.01, "cut into the stock to leave at {q:?}");
     }
 }

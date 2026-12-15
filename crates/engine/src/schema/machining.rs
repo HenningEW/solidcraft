@@ -3,17 +3,30 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// The Manufacture ribbon's buttons take no parameters: the app acts on the design and the faces picked.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ManufactureUiParams {}
+
+/// Headless sessions refuse the Manufacture ribbon's buttons and produce no result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ManufactureUiResult {}
+
 /// Post a setup's operations to machine code.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct PostParams {
     /// The setup whose operations are posted.
     pub setup: String,
-    /// A built-in JavaScript post (`linuxcnc`, `grbl`), a built-in declarative
-    /// post (`rs274`, `lnc`, …) or the name of a post saved on the design.
-    /// Default: `linuxcnc`.
+    /// A post file: its name in the posts folder (`linuxcnc` reads `linuxcnc.js`) or the
+    /// path of a `.js` file. The file is read again on every call. The name of a post saved
+    /// on the design, or of a declarative engine post (`rs274`, `lnc`, …), also works.
+    /// Default: the post of the setup, else of the setup's machine, else `linuxcnc`.
     #[serde(default)]
     pub post: Option<String>,
+    /// The folder the post is read from. Default: `posts` in the user's settings folder.
+    #[serde(default)]
+    pub posts_dir: Option<String>,
     /// The JavaScript text of a custom post. It wins over `post`. The script
     /// runs in a sandbox with fixed limits and no access to files, network or
     /// clock; see the machining-js crate for the API.
@@ -23,9 +36,136 @@ pub struct PostParams {
     /// `post.properties` (an unknown name is an error).
     #[serde(default)]
     pub properties: Option<serde_json::Map<String, serde_json::Value>>,
-    /// The program's name. Default: the setup's name.
+    /// The program's name or number. Default: the setup's program name, else the setup's name.
     #[serde(default)]
     pub program: Option<String>,
+    /// The program's comment for the header. Default: the setup's program comment.
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+/// List the post files that can write G-code.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PostsListParams {
+    /// The folder to list. Default: `posts` in the user's settings folder; on first use the
+    /// posts shipped with SolidCraft are copied there when it holds none.
+    #[serde(default)]
+    pub posts_dir: Option<String>,
+}
+
+/// One post file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PostEntry {
+    /// The file name without `.js`; what `machining.post` takes as `post`.
+    pub name: String,
+    pub path: String,
+    /// The post's own name (`post.name`).
+    pub title: Option<String>,
+    /// What the script says about itself (`post.description`).
+    pub description: Option<String>,
+    /// The file extension of the code it writes.
+    pub extension: Option<String>,
+    /// Why the script cannot be used, when it cannot be loaded.
+    pub error: Option<String>,
+}
+
+/// The posts folder and what is in it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PostsListResult {
+    /// The folder the posts were read from.
+    pub folder: String,
+    pub posts: Vec<PostEntry>,
+}
+
+/// Where the machine list file is: `path`, else `machining-machines.json` in the user's settings
+/// folder.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MachinesListParams {
+    /// A machine list file (`.json`). Default: the per-user list.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Which coolants a machine has.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct CoolantsParams {
+    #[serde(default)]
+    pub flood: bool,
+    #[serde(default)]
+    pub mist: bool,
+    #[serde(default)]
+    pub air: bool,
+    #[serde(default)]
+    pub through_tool: bool,
+}
+
+/// Add a machine to the list, or replace the one with the same id.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MachinesSaveParams {
+    /// A machine list file (`.json`). Default: the per-user list.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The machine's key (letters, digits, `-`, `_`). Default: made from the name. A setup
+    /// refers to its machine by it.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The post file's name (`linuxcnc`), used for the machine's G-code.
+    #[serde(default)]
+    pub post: Option<String>,
+    /// Free text for the controller.
+    #[serde(default)]
+    pub controller: Option<String>,
+    /// Rotary axes besides X, Y, Z: any of `A`, `B`, `C`.
+    #[serde(default)]
+    pub rotary_axes: Option<Vec<String>>,
+    /// Travel in X (mm).
+    #[serde(default)]
+    pub travel_x: Option<f64>,
+    #[serde(default)]
+    pub travel_y: Option<f64>,
+    #[serde(default)]
+    pub travel_z: Option<f64>,
+    /// Highest spindle speed (rev/min).
+    #[serde(default)]
+    pub max_spindle_rpm: Option<f64>,
+    /// Fastest cutting feed (mm/min).
+    #[serde(default)]
+    pub max_feed: Option<f64>,
+    /// Rapid traverse (mm/min).
+    #[serde(default)]
+    pub max_rapid: Option<f64>,
+    /// Places in the tool changer; 0 changes tools by hand.
+    #[serde(default)]
+    pub tool_positions: Option<u32>,
+    #[serde(default)]
+    pub coolants: Option<CoolantsParams>,
+}
+
+/// Take a machine out of the list.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MachinesRemoveParams {
+    /// A machine list file (`.json`). Default: the per-user list.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The machine's id.
+    pub id: String,
+}
+
+/// The machine list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MachinesResult {
+    /// The file read or written.
+    pub path: String,
+    /// The machines, ordered by name.
+    pub machines: Vec<serde_json::Value>,
 }
 
 /// The machine code block one posted operation produced, checked against
@@ -65,6 +205,244 @@ pub struct PostResult {
     pub readback: PostReadback,
 }
 
+/// Where the tool library file is: `path`, else `machining-tools.json` in the user's settings
+/// folder (`SOLIDCRAFT_SETTINGS_DIR` moves it).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LibraryListParams {
+    /// A library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Add a tool to the library, or replace the one with the same number.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LibrarySaveToolParams {
+    /// A library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The tool number, 1 to 9999. It names the tool in the library and in the machine's changer.
+    pub number: u32,
+    /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill` or `tap`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Cutting diameter (mm).
+    pub diameter: f64,
+    /// Length of the cutting edges (mm).
+    pub flute_length: f64,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub flutes: Option<u32>,
+    /// Spindle speed (rev/min) operations start from.
+    #[serde(default)]
+    pub spindle_rpm: Option<f64>,
+    /// Cutting feed (mm/min) operations start from.
+    #[serde(default)]
+    pub feed: Option<f64>,
+    /// Plunge feed (mm/min) operations start from.
+    #[serde(default)]
+    pub plunge_feed: Option<f64>,
+    /// Depth per pass (mm) operations start from.
+    #[serde(default)]
+    pub stepdown: Option<f64>,
+    /// Distance between passes (mm) operations start from.
+    #[serde(default)]
+    pub stepover: Option<f64>,
+    /// Cutting speed at the edge (m/min).
+    #[serde(default)]
+    pub cutting_speed: Option<f64>,
+    /// Feed per tooth (mm).
+    #[serde(default)]
+    pub feed_per_tooth: Option<f64>,
+    /// Whether operations start with coolant on.
+    #[serde(default)]
+    pub coolant: Option<bool>,
+    /// Overall length from the holder (mm).
+    #[serde(default)]
+    pub overall_length: Option<f64>,
+    /// Shank diameter (mm).
+    #[serde(default)]
+    pub shank_diameter: Option<f64>,
+    /// Corner radius of a bull nose mill (mm).
+    #[serde(default)]
+    pub corner_radius: Option<f64>,
+    /// Full tip angle of a chamfer mill, spot drill or drill (degrees).
+    #[serde(default)]
+    pub tip_angle: Option<f64>,
+    /// Diameter of the flat at the tip of a chamfer mill (mm).
+    #[serde(default)]
+    pub tip_diameter: Option<f64>,
+    /// Thread pitch of a tap (mm).
+    #[serde(default)]
+    pub pitch: Option<f64>,
+}
+
+/// Take a tool out of the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LibraryRemoveToolParams {
+    /// A library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The number of the tool to remove.
+    pub number: u32,
+}
+
+/// The library's tools, as `machining.tool.define` takes them.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LibraryResult {
+    /// The library file read or written.
+    pub path: String,
+    /// The tools, ordered by number.
+    pub tools: Vec<serde_json::Value>,
+}
+
 #[cfg(test)]
 #[path = "machining_tests.rs"]
 mod tests;
+
+/// A point on the wall of the hole to start from.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HoleSeed {
+    /// The body the hole is in.
+    pub body: String,
+    /// A point on the hole's wall (model mm), as picked in the view.
+    pub at: [f64; 3],
+    /// Select every reachable hole with this hole's diameter, not only this one (default true).
+    #[serde(default = "yes")]
+    pub same_diameter: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Find the holes of a setup's model: full cylindrical inner faces, with the counterbore or
+/// countersink and the drill point round the same axis counted as part of the hole.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HolesFindParams {
+    /// The setup: its tool axis says which holes the tool can reach, its work zero where they are.
+    pub setup: String,
+    /// Only the holes of this body. Default: the setup's model bodies, else every body.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// A picked hole: every reachable hole with its diameter is marked `selected`.
+    #[serde(default)]
+    pub seed: Option<HoleSeed>,
+    /// More picked holes; the selection is what the operation would drill.
+    #[serde(default)]
+    pub seeds: Vec<HoleSeed>,
+    /// Holes taken out of the selection again: the centre of their opening (model mm).
+    #[serde(default)]
+    pub excluded: Vec<[f64; 3]>,
+    /// Largest difference of diameters still counted the same (mm, default 0.01).
+    #[serde(default)]
+    pub diameter_tolerance: Option<f64>,
+}
+
+/// One hole.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HoleInfo {
+    /// The body it is in.
+    pub body: String,
+    /// The centre of its opening in model coordinates (mm).
+    pub position: [f64; 3],
+    /// The same point in the setup's work coordinates: X, Y, and Z of the opening.
+    pub position_work: [f64; 3],
+    /// Unit direction out of the opening, in model coordinates.
+    pub axis: [f64; 3],
+    /// Diameter of the narrowest full-round bore: the drill's diameter (mm).
+    pub diameter: f64,
+    /// Depth of the full-diameter bore below the opening (mm).
+    pub depth: f64,
+    /// Depth including the drill point's cone (mm).
+    pub depth_with_tip: f64,
+    pub through: bool,
+    /// Work Z of the opening, of the bottom (with the point) and of the end of the full bore.
+    pub top_z: f64,
+    pub bottom_z: f64,
+    pub floor_z: f64,
+    /// `plain`, `counterbore`, `countersink` or `threaded` (a thread feature sits on the hole).
+    pub kind: String,
+    /// The thread's designation when `kind` is `threaded`.
+    pub thread: Option<String>,
+    /// The tool can drill it: its axis is the tool axis, its opening faces the spindle and no body
+    /// is above the opening.
+    pub reachable: bool,
+    /// Why it cannot be reached.
+    pub reason: Option<String>,
+    /// With a `seed`: the hole has the seed's diameter (and is reachable).
+    pub selected: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HolesFindResult {
+    pub setup: String,
+    /// The first seed's diameter, when a seed was given and found.
+    pub seed_diameter: Option<f64>,
+    pub holes: Vec<HoleInfo>,
+}
+
+/// Hide or show a CAM setup or one of its operations in the view.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct VisibilityParams {
+    /// The setup. Without `op`, its stock, work zero and all its toolpaths are hidden or shown.
+    pub setup: String,
+    /// One operation of the setup: only its toolpath is hidden or shown.
+    #[serde(default)]
+    pub op: Option<String>,
+    /// `true` shows, `false` hides. Omitted, the current state flips.
+    #[serde(default)]
+    pub visible: Option<bool>,
+}
+
+/// What `machining.visibility` set.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VisibilityResult {
+    pub setup: String,
+    pub op: Option<String>,
+    /// Whether the setup or operation itself is shown now (an operation of a hidden setup is
+    /// still not drawn).
+    pub visible: bool,
+}
+
+/// Which way an operation moves in the program.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveDirection {
+    /// One place earlier.
+    Up,
+    /// One place later.
+    Down,
+}
+
+/// Move an operation within its setup's program.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OpMoveParams {
+    pub setup: String,
+    /// The operation's name.
+    pub name: String,
+    /// One place earlier or later. Give this or `to`.
+    #[serde(default)]
+    pub direction: Option<MoveDirection>,
+    /// The operation's new place in the program, counted from 0 (clamped to the last place).
+    #[serde(default)]
+    pub to: Option<u32>,
+}
+
+/// Where the operation is after `machining.op.move`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OpMoveResult {
+    pub setup: String,
+    pub name: String,
+    /// The place it was at, from 0.
+    pub from: u32,
+    /// The place it is at now.
+    pub to: u32,
+}

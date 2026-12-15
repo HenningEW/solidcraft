@@ -1,0 +1,132 @@
+//! The Manufacture workspace's ribbon buttons. Each one starts, in the app, what the matching
+//! `machining.*` command does with the design and the faces picked in the view; a script or an
+//! agent calls those `machining.*` commands directly, so these are refused without an app.
+
+use serde_json::Value;
+
+use super::CommandSpec;
+use crate::schema::machining::{ManufactureUiParams, ManufactureUiResult};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const CONTRACT: TypedContract<ManufactureUiParams> = TypedContract::new();
+
+macro_rules! ui_button {
+    ($id:literal, $label:literal, $tab:literal, $panel:literal, $icon:literal, $help:literal) => {
+        CommandSpec::new($id, $label, crate::checked!($id, refuse))
+            .at($tab, $panel)
+            .icon($icon)
+            .noundo()
+            .doc_only()
+            .contract(&CONTRACT)
+            .output(output_schema_for::<ManufactureUiResult>)
+            .params($help)
+    };
+}
+
+pub static COMMANDS: &[CommandSpec] = &[
+    ui_button!(
+        "ui.manufacture.setup",
+        "Setup",
+        "CAM SETUP",
+        "SETUP",
+        "cam_setup",
+        "Open the setup window in the app: machine, work zero, stock and program. With a setup already made it opens on that setup and OK replaces it. Headless callers use machining.setup"
+    ),
+    ui_button!(
+        "ui.manufacture.machines",
+        "Machines",
+        "CAM SETUP",
+        "MACHINE",
+        "cam_machine",
+        "Open the machine list in the app. Headless callers use machining.machines.list, machining.machines.save and machining.machines.remove"
+    ),
+    ui_button!(
+        "ui.manufacture.tool_library",
+        "Tool Library",
+        "CAM SETUP",
+        "TOOLS",
+        "cam_tool_library",
+        "Open the tool library in the app. Headless callers use machining.library.list, machining.library.save_tool and machining.library.remove_tool"
+    ),
+    ui_button!(
+        "ui.manufacture.op.face",
+        "Face",
+        "CAM MILLING",
+        "2D",
+        "cam_face",
+        "Open the face milling window in the app: tool and cutting data, the stock top or picked faces, heights and options. Headless callers use machining.op.face"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.contour",
+        "Contour",
+        "CAM MILLING",
+        "2D",
+        "cam_contour",
+        "Open the 2D contour window in the app: tool and cutting data, faces, heights and options. Headless callers use machining.op.contour"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.pocket",
+        "Pocket",
+        "CAM MILLING",
+        "2D",
+        "cam_pocket",
+        "Open the 2D pocket window in the app: tool and cutting data, faces, heights and options. Headless callers use machining.op.pocket"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.adaptive",
+        "Adaptive",
+        "CAM MILLING",
+        "2D",
+        "cam_adaptive",
+        "Open the adaptive clearing window in the app: tool and cutting data, faces, heights and options. Headless callers use machining.op.adaptive"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.drill",
+        "Drill",
+        "CAM MILLING",
+        "DRILLING",
+        "cam_drill",
+        "Open the drilling window in the app: tool and cutting data, a picked hole (every reachable hole of its diameter is selected), heights and the cycle (drill, dwell, peck, chip break, bore). Headless callers use machining.holes.find and machining.op.drill"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.tap",
+        "Tap",
+        "CAM MILLING",
+        "DRILLING",
+        "cam_tap",
+        "Open the tapping window in the app: the drilling window with the tapping cycle and the taps of the tool library. Headless callers use machining.op.tap"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.chamfer",
+        "Chamfer",
+        "CAM MILLING",
+        "2D",
+        "cam_chamfer",
+        "Open the chamfer window in the app: a chamfer mill breaks the edges of picked faces or the openings of picked holes; width, tip offset and a deburring preset. Headless callers use machining.op.chamfer"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.post",
+        "Make G-code",
+        "CAM OUTPUT",
+        "POST",
+        "cam_post",
+        "Open the G-code window in the app: the setup, the post (from the machine, changeable), the output file, then make the code. Headless callers use machining.post and machining.posts.list"
+    ),
+];
+
+/// An operation belongs to a setup: with none, its buttons say so instead of opening a window.
+fn needs_setup(s: &Session) -> std::result::Result<(), String> {
+    if s.doc.machining.setups.is_empty() { Err("Make a setup first".into()) } else { Ok(()) }
+}
+
+fn refuse(_: &mut Session, _: &Value) -> Result<Value> {
+    Err(EngineError::Other("the Manufacture ribbon buttons start in the app; call the machining.* commands instead".into()))
+}

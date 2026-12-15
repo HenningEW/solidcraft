@@ -1,0 +1,26 @@
+{
+  "en": {
+    "manufacture.clear_outside": "Clear outside the outline",
+    "manufacture.clear_outside_help": "The picked outlines are the parts that stay: the tool clears the stock around them, from the stock boundary inwards, entering from the open side. Needs the setup's stock.",
+    "manufacture.expanded": "Write as single blocks",
+    "manufacture.expanded_help": "No canned cycle (G81, G83, G84 and so on): every hole is plain moves, with peck lifts, dwell and, when tapping, the spindle turned round at the bottom. Works with every post.",
+    "manufacture.lift_at_feed": "Lifted links at feed",
+    "manufacture.lift_at_feed_help": "The sideways move of a lifted link runs at the cutting feed instead of rapid.",
+    "manufacture.lift_height": "Lift height",
+    "manufacture.lift_height_help": "A link that cannot stay down lifts this far above the cutting level instead of rising to the retract height, where the way is clear. Empty: always the retract height.",
+    "manufacture.stay_down": "Stay down",
+    "manufacture.stay_down_help": "A link between cuts that stays in ground already cleared runs at the cutting level at feed instead of rising to the retract height. Otherwise the tool lifts as usual."
+  },
+  "de": {
+    "manufacture.clear_outside": "Außerhalb der Kontur räumen",
+    "manufacture.clear_outside_help": "Die gewählten Konturen sind die stehenbleibenden Teile: das Werkzeug räumt das Rohteil um sie herum, vom Rohteilrand nach innen, und fährt von der offenen Seite an. Braucht das Rohteil der Aufspannung.",
+    "manufacture.expanded": "Als Einzelsätze ausgeben",
+    "manufacture.expanded_help": "Kein Bearbeitungszyklus (G81, G83, G84 usw.): jede Bohrung besteht aus einzelnen Fahrsätzen, mit Spanbruch-Rückzügen, Verweilzeit und beim Gewindebohren mit Spindelumkehr am Grund. Funktioniert mit jedem Post.",
+    "manufacture.lift_at_feed": "Abgehobene Verbindungen mit Vorschub",
+    "manufacture.lift_at_feed_help": "Die seitliche Bewegung einer abgehobenen Verbindung läuft mit dem Arbeitsvorschub statt im Eilgang.",
+    "manufacture.lift_height": "Abhebehöhe",
+    "manufacture.lift_height_help": "Eine Verbindung, die nicht unten bleiben kann, hebt nur so weit über die Schnitthöhe ab statt auf die Rückzugshöhe, wo der Weg frei ist. Leer: immer die Rückzugshöhe.",
+    "manufacture.stay_down": "Unten bleiben",
+    "manufacture.stay_down_help": "Eine Verbindung zwischen Schnitten, die im bereits geräumten Bereich bleibt, läuft mit Vorschub auf Schnitthöhe statt auf die Rückzugshöhe zu fahren. Sonst hebt das Werkzeug wie gewohnt ab."
+  }
+}

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam pocket</title>
+  <path d="M2.28 27.32L32 44.48L32 53.84L2.28 36.68Z" fill="#b8c3cf"/>
+  <path d="M61.72 27.32L32 44.48L32 53.84L61.72 36.68Z" fill="#8e9faf"/>
+  <path d="M32 10.16L61.72 27.32L32 44.48L2.28 27.32Z" fill="#e2e8ef"/>
+  <path d="M32 10.16L61.72 27.32L61.72 36.68L32 53.84L2.28 36.68L2.28 27.32Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 14.06L54.97 27.32L32 40.58L9.03 27.32Z" fill="#e2e8ef"/>
+  <defs><clipPath id="cam_pocket-cut"><path d="M32 14.06L54.97 27.32L32 40.58L9.03 27.32Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#cam_pocket-cut)">
+  <path d="M32 14.06L9.03 27.32L9.03 30.83L32 17.57Z" fill="#8e9faf"/>
+  <path d="M32 14.06L54.97 27.32L54.97 30.83L32 17.57Z" fill="#b8c3cf"/>
+  <path d="M32 17.57L54.97 30.83L32 44.09L9.03 30.83Z" fill="#b9ddf8"/>
+  <path d="M32 14.06L32 17.57" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9.03 30.83L32 17.57L54.97 30.83" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 21.08L46.19 29.27L32 37.46L17.81 29.27Z" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 25.37L38.75 29.27L32 33.17L25.25 29.27Z" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <path d="M32 14.06L54.97 27.32L32 40.58L9.03 27.32Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M2.28 27.32L2.28 36.68L32 53.84L61.72 36.68L61.72 27.32" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 44.48L32 53.84" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

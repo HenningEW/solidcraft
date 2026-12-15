@@ -8,6 +8,18 @@ use solidcraft_machining::{
 
 use super::*;
 
+/// The posts that ship as files in `assets/machining/posts/`; nothing is compiled in.
+const SHIPPED: [&str; 3] = ["linuxcnc", "grbl", "mach3"];
+
+fn bundled_source(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machining/posts").join(format!("{name}.js"));
+    std::fs::read_to_string(&path).unwrap()
+}
+
+fn bundled(name: &str) -> JsPost {
+    JsPost::load(&bundled_source(name)).unwrap()
+}
+
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2::new(x, y)
 }
@@ -21,23 +33,23 @@ fn tool(number: u32, d: f64) -> Tool {
 }
 
 fn cut(bottom: f64, stepdown: f64) -> Cut {
-    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown }
+    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown, link: Default::default() }
 }
 
 fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
-    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant, path }
+    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant, path, cycles: Vec::new() }
 }
 
 /// A contour round a plate with a round island (true arcs) and a pocket, two tools.
 fn machining_program() -> Program {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let plate = Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] };
-    let c = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let c = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
     let contour_path = contour(&[plate], &tool(1, 6.0), &c, &cut(-4.0, 2.0)).unwrap();
-    let p = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+    let p = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let pocket_path = pocket(&[rect(10.0, 10.0, 40.0, 30.0)], &tool(2, 4.0), &p, &cut(-3.0, 1.5)).unwrap();
     Program {
-        name: "Plate (rev 2)".into(),
+        comment: String::new(), name: "Plate (rev 2)".into(),
         work_offset: Some(2),
         operations: vec![op("Contour", tool(1, 6.0), true, contour_path), op("Pocket", tool(2, 4.0), false, pocket_path)],
     }
@@ -58,7 +70,7 @@ fn arc_program() -> Program {
             Move::Rapid { to: at(10.0, 20.0, 10.0) },
         ],
     };
-    Program { name: "arcs".into(), work_offset: None, operations: vec![op("Arcs", tool(1, 6.0), false, path)] }
+    Program { comment: String::new(), name: "arcs".into(), work_offset: None, operations: vec![op("Arcs", tool(1, 6.0), false, path)] }
 }
 
 /// A script with `post` metadata and the two needed events, then `extra`.
@@ -90,20 +102,17 @@ fn error_of(post: &JsPost, program: &Program) -> String {
 }
 
 #[test]
-fn bundled_posts_load_and_describe_themselves() {
-    assert_eq!(BUILTIN, ["linuxcnc", "grbl"]);
-    for name in BUILTIN {
-        assert!(builtin(name).is_some());
-        let post = JsPost::builtin(name).unwrap();
+fn shipped_posts_load_and_describe_themselves() {
+    for name in SHIPPED {
+        let post = bundled(name);
         let info = post.info();
         assert!(!info.name.is_empty() && !info.description.is_empty());
         assert_eq!(info.units, Units::Mm);
         assert_eq!(info.comment, Some(CommentDelimiters { open: "(".into(), close: ")".into() }));
     }
-    let info = JsPost::builtin("LinuxCNC").unwrap().info().clone();
+    let info = bundled("linuxcnc").info().clone();
     assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals), ("LinuxCNC", "ngc", 3));
     assert_eq!(info.properties.get("toolLengthComp"), Some(&json!(true)));
-    assert!(JsPost::builtin("nope").is_err() && builtin("nope").is_none());
 }
 
 #[test]
@@ -255,16 +264,16 @@ fn numbers_that_are_not_numbers_are_errors() {
     // A program with a coordinate that is not a number never reaches the script.
     let mut p = arc_program();
     p.operations[0].path.moves[1] = Move::Rapid { to: Vec3::new(f64::NAN, 0.0, 0.0) };
-    assert!(JsPost::builtin("linuxcnc").unwrap().encode(&p).is_err());
+    assert!(bundled("linuxcnc").encode(&p).is_err());
     let mut p = arc_program();
     p.operations[0].path.moves[2] = Move::Feed { to: Vec3::new(1.0, 0.0, 0.0), feed: f64::INFINITY };
-    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+    assert!(bundled("grbl").encode(&p).is_err());
     let mut p = arc_program();
     p.operations[0].path.moves[3] = Move::Arc { to: Vec3::new(0.0, 10.0, -1.0), center: v(f64::NAN, 0.0), ccw: true, feed: 600.0 };
-    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+    assert!(bundled("grbl").encode(&p).is_err());
     let mut p = arc_program();
     p.operations[0].spindle_rpm = f64::NAN;
-    assert!(JsPost::builtin("grbl").unwrap().encode(&p).is_err());
+    assert!(bundled("grbl").encode(&p).is_err());
 }
 
 #[test]
@@ -297,7 +306,7 @@ fn line_numbers_count_blocks_but_not_comments() {
 
 #[test]
 fn numbered_programs_read_back() {
-    let source = builtin("linuxcnc").unwrap().replace("lineNumbers: null", "lineNumbers: { start: 10, step: 10 }");
+    let source = bundled_source("linuxcnc").replace("lineNumbers: null", "lineNumbers: { start: 10, step: 10 }");
     let post = JsPost::load(&source).unwrap();
     let program = machining_program();
     let text = text_of(&post, &program);
@@ -384,13 +393,13 @@ fn arcs_carry_the_right_centre_and_sweep() {
     assert_eq!(arcs[1], "ARC cw 10 20 0 20 0 10 -4.71239 XY 0,10");
     // The bundled posts write the same I and J.
     let program = arc_program();
-    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &program);
+    let ngc = text_of(&bundled("linuxcnc"), &program);
     assert!(ngc.contains("G3 X0 Y10 I-10 J0 F600"), "{ngc}");
     assert!(ngc.contains("G2 X10 Y20 I0 J10"), "{ngc}");
     // The helix: Z written on the arc.
     let mut helix = arc_program();
     helix.operations[0].path.moves[4] = Move::Arc { to: Vec3::new(10.0, 20.0, -2.0), center: v(0.0, 20.0), ccw: false, feed: 600.0 };
-    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &helix);
+    let ngc = text_of(&bundled("linuxcnc"), &helix);
     assert!(ngc.contains("G2 X10 Y20 Z-2 I0 J10"), "{ngc}");
 }
 
@@ -399,7 +408,7 @@ fn an_arc_that_rounds_to_a_full_circle_becomes_a_line() {
     let mut p = arc_program();
     p.operations[0].path.moves[3] = Move::Arc { to: Vec3::new(10.0, 0.0002, -1.0), center: v(0.0, 0.0), ccw: true, feed: 600.0 };
     p.operations[0].path.moves.remove(4);
-    let ngc = text_of(&JsPost::builtin("linuxcnc").unwrap(), &p);
+    let ngc = text_of(&bundled("linuxcnc"), &p);
     assert!(!ngc.contains("G3 ") && !ngc.contains("G2 "), "{ngc}");
 }
 
@@ -464,11 +473,11 @@ fn output_is_deterministic_and_has_no_clock_or_chance() {
     let r: Vec<f64> = a.lines().next().unwrap().split(' ').skip(1).map(|s| s.parse().unwrap()).collect();
     assert!(r.iter().all(|x| (0.0..1.0).contains(x)) && r[0] != r[1]);
     // A loaded post is reusable and its runs do not leak state into each other.
-    let ngc = JsPost::builtin("linuxcnc").unwrap();
+    let ngc = bundled("linuxcnc");
     let p = machining_program();
     let first = ngc.encode(&p).unwrap();
     assert_eq!(first, ngc.encode(&p).unwrap());
-    assert_eq!(first, JsPost::builtin("linuxcnc").unwrap().encode(&p).unwrap());
+    assert_eq!(first, bundled("linuxcnc").encode(&p).unwrap());
 }
 
 #[test]
@@ -488,7 +497,7 @@ fn properties_override_defaults_and_unknown_ones_are_refused() {
     let late = load("function onProgramStart() { property('missing'); }");
     assert!(late.encode(&arc_program()).is_err());
     // The bundled posts take their options this way.
-    let ngc = JsPost::builtin("linuxcnc").unwrap();
+    let ngc = bundled("linuxcnc");
     let mut no_comp = Map::new();
     no_comp.insert("toolLengthComp".into(), json!(false));
     no_comp.insert("endMove".into(), json!("g53z"));
@@ -501,7 +510,7 @@ fn properties_override_defaults_and_unknown_ones_are_refused() {
 
 #[test]
 fn linuxcnc_writes_the_program_the_way_the_controller_reads_it() {
-    let text = text_of(&JsPost::builtin("linuxcnc").unwrap(), &machining_program());
+    let text = text_of(&bundled("linuxcnc"), &machining_program());
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "(Plate (rev 2))".replace("(rev 2)", "rev 2"));
     assert_eq!(lines[1], "G17 G21 G40 G49 G80 G90 G94");
@@ -522,7 +531,7 @@ fn linuxcnc_writes_the_program_the_way_the_controller_reads_it() {
 
 #[test]
 fn grbl_pauses_for_a_manual_tool_change() {
-    let text = text_of(&JsPost::builtin("grbl").unwrap(), &machining_program());
+    let text = text_of(&bundled("grbl"), &machining_program());
     assert!(text.contains("(Tool change: T2 flat end mill D4)\nM0\nS12000 M3"), "{text}");
     assert!(text.contains("(Tool change: T1 flat end mill D6)\nM0"), "{text}");
     assert!(!text.contains("M6") && !text.contains("G43") && !text.contains(';'), "{text}");
@@ -531,15 +540,15 @@ fn grbl_pauses_for_a_manual_tool_change() {
     let mut props = Map::new();
     props.insert("coolant".into(), json!(true));
     props.insert("pauseForToolChange".into(), json!(false));
-    let text = JsPost::builtin("grbl").unwrap().encode_with(&machining_program(), &props).unwrap().text;
+    let text = bundled("grbl").encode_with(&machining_program(), &props).unwrap().text;
     assert!(text.contains("M8") && text.contains("M9") && !text.contains("M0"), "{text}");
 }
 
 #[test]
 fn bundled_posts_read_back_within_tolerance() {
     for program in [machining_program(), arc_program()] {
-        for name in BUILTIN {
-            let post = JsPost::builtin(name).unwrap();
+        for name in SHIPPED {
+            let post = bundled(name);
             let code = post.encode(&program).unwrap();
             assert_eq!(code.extension, post.info().extension);
             let rb = readback(&code.text, &program, &post.readback_post()).unwrap();
@@ -553,7 +562,7 @@ fn bundled_posts_read_back_within_tolerance() {
 #[test]
 fn a_post_is_a_machine_output() {
     use solidcraft_machining::MachineOutput;
-    let post = JsPost::builtin("grbl").unwrap();
+    let post = bundled("grbl");
     assert_eq!((MachineOutput::name(&post), MachineOutput::extension(&post)), ("GRBL", "nc"));
     let boxed: Box<dyn MachineOutput> = Box::new(post);
     assert!(boxed.encode(&arc_program()).unwrap().text.contains("G3"));
@@ -561,8 +570,8 @@ fn a_post_is_a_machine_output() {
 
 #[test]
 fn a_program_the_post_cannot_hold_is_refused() {
-    let post = JsPost::builtin("linuxcnc").unwrap();
-    let empty = Program { name: "x".into(), operations: vec![], work_offset: None };
+    let post = bundled("linuxcnc");
+    let empty = Program { comment: String::new(), name: "x".into(), operations: vec![], work_offset: None };
     assert!(post.encode(&empty).is_err());
     let mut p = arc_program();
     p.work_offset = Some(7);
@@ -570,4 +579,123 @@ fn a_program_the_post_cannot_hold_is_refused() {
     let mut p = arc_program();
     p.operations[0].spindle_rpm = 0.0;
     assert!(post.encode(&p).is_err());
+}
+
+fn drilling_program(cycle: solidcraft_machining::CycleKind, tool: Tool) -> Program {
+    drilling_program_as(cycle, tool, false)
+}
+
+fn drilling_program_as(cycle: solidcraft_machining::CycleKind, tool: Tool, expanded: bool) -> Program {
+    use solidcraft_machining::{DepthMode, DrillHole, DrillParams, drill};
+    let hole = |x: f64| DrillHole { x, y: 10.0, top: 0.0, bottom: -8.0, through: false };
+    let params = DrillParams {
+        cycle,
+        depth: DepthMode::Bottom,
+        peck: 3.0,
+        chip_retract: 0.5,
+        dwell: 0.5,
+        rpm: 400.0,
+        order: true,
+        return_to_r: false,
+        expanded,
+    };
+    let (path, cycles) = drill(&[hole(10.0), hole(20.0), hole(30.0)], &tool, &params, &cut(-8.0, 1.0)).unwrap();
+    let mut o = op("Drill", tool, false, path);
+    o.cycles = cycles;
+    Program { comment: String::new(), name: "Holes".into(), work_offset: None, operations: vec![o] }
+}
+
+#[test]
+fn drilling_cycles_are_written_as_canned_cycles_or_plain_moves() {
+    use solidcraft_machining::CycleKind;
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    for kind in [CycleKind::Drill, CycleKind::Dwell, CycleKind::Peck, CycleKind::ChipBreak, CycleKind::Bore] {
+        let program = drilling_program(kind, drill_tool.clone());
+        let post = bundled("linuxcnc");
+        let text = text_of(&post, &program);
+        let g = format!("G{}", kind.g_code());
+        assert_eq!(text.lines().filter(|l| l.contains(&g)).count(), 1, "one cycle block: {text}");
+        assert!(text.contains("G98") && text.contains("G80"), "{text}");
+        let rb = readback(&text, &program, &post.readback_post()).unwrap();
+        assert!(rb.within(), "{kind:?}: {rb:?}\n{text}");
+        // GRBL has no canned cycles: every hole is plain moves.
+        let grbl = bundled("grbl");
+        let plain = text_of(&grbl, &program);
+        assert!(!plain.contains(&g) && !plain.contains("G80"), "{plain}");
+        let rb = readback(&plain, &program, &grbl.readback_post()).unwrap();
+        assert!(rb.within(), "{kind:?}: {rb:?}\n{plain}");
+    }
+}
+
+#[test]
+fn tapping_is_rigid_on_linuxcnc_and_reverses_the_spindle_on_grbl() {
+    use solidcraft_machining::CycleKind;
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    let program = drilling_program(CycleKind::Tap, tap);
+    let post = bundled("linuxcnc");
+    let text = text_of(&post, &program);
+    assert!(text.contains("G84") && text.contains("F400"), "{text}");
+    assert!(readback(&text, &program, &post.readback_post()).unwrap().within(), "{text}");
+    let grbl = bundled("grbl");
+    let plain = text_of(&grbl, &program);
+    assert_eq!(plain.matches("M4").count(), 3, "{plain}");
+    assert!(readback(&plain, &program, &grbl.readback_post()).unwrap().within(), "{plain}");
+}
+
+#[test]
+fn mach3_writes_incremental_arc_centres_cycles_and_its_dwell_unit() {
+    use solidcraft_machining::CycleKind;
+    let post = bundled("mach3");
+    assert_eq!((post.info().name.as_str(), post.info().extension.as_str()), ("Mach3/Mach4", "tap"));
+    let arcs = text_of(&post, &arc_program());
+    assert!(arcs.contains("G91.1") && arcs.contains("G3"), "{arcs}");
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    let program = drilling_program(CycleKind::Tap, tap);
+    let text = text_of(&post, &program);
+    assert!(text.contains("G84") && text.contains("G80"), "{text}");
+    assert!(readback(&text, &program, &post.readback_post()).unwrap().within(), "{text}");
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    let program = drilling_program(CycleKind::Dwell, drill_tool);
+    assert!(text_of(&post, &program).contains("P0.5"));
+    let mut props = Map::new();
+    props.insert("dwellInMilliseconds".into(), json!(true));
+    let ms = post.encode_with(&program, &props).unwrap().text;
+    assert!(ms.contains("P500") && !ms.contains("P0.5"), "{ms}");
+    props.insert("cannedCycles".into(), json!(false));
+    let plain = post.encode_with(&program, &props).unwrap().text;
+    assert!(!plain.contains("G82") && plain.contains("G4 P500"), "{plain}");
+    assert!(readback(&plain, &program, &post.readback_post()).unwrap().within(), "{plain}");
+}
+
+#[test]
+fn cycles_written_as_single_blocks_have_no_canned_cycle_in_any_post() {
+    use solidcraft_machining::CycleKind;
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    for name in ["linuxcnc", "grbl", "mach3"] {
+        let post = bundled(name);
+        for kind in [CycleKind::Drill, CycleKind::Dwell, CycleKind::Peck, CycleKind::ChipBreak, CycleKind::Bore, CycleKind::Tap] {
+            let tool = if kind == CycleKind::Tap { tap.clone() } else { drill_tool.clone() };
+            let program = drilling_program_as(kind, tool, true);
+            let text = text_of(&post, &program);
+            let canned = text.split_whitespace().any(|w| ["G81", "G82", "G83", "G84", "G85", "G73", "G98", "G99"].contains(&w));
+            assert!(!canned, "{name} {kind:?}: {text}");
+            let rb = readback(&text, &program, &post.readback_post()).unwrap();
+            assert!(rb.within(), "{name} {kind:?}: {rb:?}\n{text}");
+            if kind == CycleKind::Tap {
+                // The spindle turns round at the bottom of each hole and back at the top.
+                let words = |w: &str| text.split_whitespace().filter(|x| *x == w).count();
+                assert_eq!((words("M4"), words("M3")), (3, 3 + 1), "{name}: {text}");
+            }
+            if kind == CycleKind::Dwell {
+                assert!(text.contains("G4") || text.contains("G04"), "{name}: {text}");
+            }
+        }
+    }
 }

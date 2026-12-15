@@ -40,6 +40,9 @@ pub struct Segments<'a> {
     /// Draws each segment's symbol (painter, segment rect, index, ink) in place of its label. The
     /// labels stay the hover text, the accessible names and the handles.
     pub glyphs: Option<&'a dyn Fn(&egui::Painter, egui::Rect, usize, egui::Color32)>,
+    /// With `icons`, a segment shows its icon alone, centred; the label stays the hover text, the
+    /// accessible name and the handle. Page tabs use it so every window's tabs read the same.
+    pub icon_only: bool,
 }
 
 pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Segments<'_>) -> bool {
@@ -69,6 +72,7 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
         intrinsic,
         proportional,
         glyphs,
+        icon_only,
     } = config;
     let accent = solidcraft_theme::TabAccent::current(ui.ctx());
     let t = Tokens::get();
@@ -85,7 +89,9 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
         .map(|option| ui.painter().layout_no_wrap((*option).to_owned(), crate::type_face::semibold(font_size), t.form_ink).size().x)
         .fold(0.0, f32::max);
     let need = if intrinsic { total } else { (widest + 2.0 * t.space_8) * options.len() as f32 };
-    if enabled.is_empty()
+    // Page tabs are always tabs: a label that does not fit is clipped, never a dropdown.
+    if !page_switch
+        && enabled.is_empty()
         && disabled.is_empty()
         && disabled_reasons.is_empty()
         && !proportional
@@ -181,14 +187,15 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
         }
         let font = if on { crate::type_face::semibold(font_size) } else { egui::FontId::proportional(font_size) };
         let galley = ui.painter().layout_no_wrap((*text).to_string(), font.clone(), t.form_ink);
-        let icon_width = if icons.get(index).is_some() { t.space_14 + t.space_6 } else { 0.0 };
+        let icon_only_here = icon_only && icons.get(index).is_some();
+        let icon_width = if icons.get(index).is_some() && !icon_only_here { t.space_14 + t.space_6 } else { 0.0 };
         let count_width =
             if page_switch { counts.get(index).map_or(0.0, |count| super::page_switch::badge_width(ui, *count) + t.space_6) } else { 0.0 };
         let text_rect = egui::Rect::from_min_size(
             egui::pos2(segment.center().x - (galley.size().x + icon_width + count_width) / 2.0 + icon_width, segment.top()),
             vec2(galley.size().x, segment.height()),
         );
-        if let Some(icon) = icons.get(index) {
+        if let Some(icon) = icons.get(index).filter(|_| !icon_only_here) {
             crate::icons::paint_ink(
                 ui.painter(),
                 egui::Rect::from_center_size(
@@ -215,6 +222,12 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str], config: Se
         };
         match glyphs {
             Some(glyph) => glyph(ui.painter(), segment.shrink2(vec2(t.space_4, t.space_2)), index, ink),
+            None if icon_only_here => {
+                let side = t.space_16 + t.space_4;
+                if let Some(icon) = icons.get(index) {
+                    crate::icons::paint_ink(ui.painter(), egui::Rect::from_center_size(segment.center(), vec2(side, side)), icon, ink);
+                }
+            }
             None => paint_text(ui, text_rect, text, font, ink, false),
         };
         if page_switch && let Some(count) = counts.get(index) {
