@@ -267,7 +267,7 @@ fn prepare(regions: &[Region2], stock: Option<&Region2>, tool: &Tool, margin: f6
 /// The region of outside roughing: the stock outline grown by `margin` tool radii (two: the tool
 /// centre leaves the stock by a radius, and every pass can run in the air beside it), minus the parts'
 /// outer contours grown by the stock to leave. A part's holes are inside the part, not islands.
-fn outside_ring(parts: &[Region2], stock: &Region2, tool: &Tool, margin: f64, leave: f64, tolerance: f64) -> Result<Vec<Region2>> {
+pub(crate) fn outside_ring(parts: &[Region2], stock: &Region2, tool: &Tool, margin: f64, leave: f64, tolerance: f64) -> Result<Vec<Region2>> {
     let stock = fit_arcs(std::slice::from_ref(stock), tolerance);
     let grown = offset_regions(&[Region2 { outer: stock[0].outer.clone(), holes: Vec::new() }], -margin * tool.radius(), tolerance)?;
     let mut islands = Vec::new();
@@ -327,7 +327,7 @@ fn clear_prepared(
 /// arc output need lines and arcs, so every free-form segment is fitted by
 /// them within the operation's tolerance first. A region with a segment
 /// that cannot be fitted stays as it is and is followed as a line chain.
-fn fit_arcs(regions: &[Region2], tolerance: f64) -> Vec<Region2> {
+pub(crate) fn fit_arcs(regions: &[Region2], tolerance: f64) -> Vec<Region2> {
     regions
         .iter()
         .map(|region| Region2 {
@@ -341,7 +341,7 @@ fn fit_arcs(regions: &[Region2], tolerance: f64) -> Vec<Region2> {
 /// crate's own offsetting, preparing for the planner): outers shrink by
 /// `stock`, islands grow, and each island stays with the outer it sits in.
 /// A region whose outer vanished is dropped.
-fn prepare_stock(regions: &[Region2], stock: f64, tolerance: f64) -> Result<Vec<Region2>> {
+pub(crate) fn prepare_stock(regions: &[Region2], stock: f64, tolerance: f64) -> Result<Vec<Region2>> {
     if stock <= 0.0 {
         return Ok(regions.to_vec());
     }

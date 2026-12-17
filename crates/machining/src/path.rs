@@ -27,6 +27,9 @@ pub enum Move {
     /// or right of the programmed path with the tool's offset number `d`, or off. The tool does
     /// not move; the programmed path of the moves in between is the part contour.
     Compensate { mode: CompMode, d: u32 },
+    /// The spindle changes its speed (rev/min, same direction) before the next move: slower while
+    /// the tool goes down into full material, back to the operation's speed after.
+    Spindle { rpm: f64 },
 }
 
 /// A cutter radius compensation setting (G41, G42, G40).
@@ -57,7 +60,7 @@ impl Move {
     pub fn target(&self) -> Option<Vec3> {
         match *self {
             Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } => Some(to),
-            Move::Dwell { .. } | Move::Compensate { .. } => None,
+            Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => None,
         }
     }
 }
@@ -92,6 +95,21 @@ pub struct PathStats {
 }
 
 impl Toolpath {
+    /// Ends at `z` or above: straight up from where the last cut left the tool, so that a tool change or
+    /// the next operation never starts beside or in the part.
+    pub fn rise_to(&mut self, z: f64) {
+        if let Some(at) = self.moves.iter().rev().find_map(Move::target)
+            && at.z < z - 1e-9
+        {
+            self.moves.push(Move::Rapid { to: Vec3::new(at.x, at.y, z) });
+        }
+    }
+
+    /// The height the path starts from: the clearance of its operation.
+    pub fn start_height(&self) -> Option<f64> {
+        self.moves.iter().find_map(Move::target).map(|p| p.z)
+    }
+
     pub fn stats(&self) -> PathStats {
         let mut s = PathStats::default();
         let mut pos: Option<Vec3> = None;
@@ -112,7 +130,7 @@ impl Toolpath {
                     s.cut_minutes += if feed > 0.0 { len / feed } else { 0.0 };
                 }
                 Move::Dwell { seconds } => s.cut_minutes += seconds.max(0.0) / 60.0,
-                Move::Compensate { .. } => {}
+                Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
             if let Some(to) = m.target() {
                 s.lowest_z = Some(s.lowest_z.map_or(to.z, |z: f64| z.min(to.z)));
@@ -146,7 +164,7 @@ impl Toolpath {
                     }
                     out.push((to, true));
                 }
-                Move::Dwell { .. } | Move::Compensate { .. } => {}
+                Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
             if let Some(to) = m.target() {
                 pos = Some(to);

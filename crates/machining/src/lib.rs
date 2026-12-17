@@ -15,18 +15,24 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod auto;
 mod chamfer;
 mod chain;
 mod check;
+mod clear;
 mod cutting;
 mod cycle;
 mod drill;
+mod entry;
 mod face;
+mod field;
 mod gcode;
 mod lead;
 mod library;
 mod link;
+mod load;
 mod machine;
+mod material;
 mod offset;
 mod ops;
 mod params;
@@ -36,14 +42,24 @@ mod planner;
 mod post;
 mod program;
 mod readback;
+mod rough;
 pub mod silhouette;
+mod skeleton;
 mod tool;
+mod trochoid;
 
+pub use auto::{AutoData, AutoNote, MachineLimits, Typed, rough_data, rough_stepdown};
 pub use check::{verify, verify_linked};
+pub use clear::{ClearParams, Cleared, Strategy, clear};
+pub use entry::{Entry, EntryKind};
+pub use field::Field;
+pub use rough::{RoughLevel, Roughed, rough};
 pub use cutting::{Cutting, solve};
 pub use gcode::{emit, parse, work_offset_code};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
 pub use machine::{Coolants, MACHINES_FORMAT, MAX_MACHINES, Machine, MachineLibrary, ROTARY_AXES, valid_key};
+pub use load::{LoadReport, deepest_engagement, engagement_for, feed_factor, mean_chip, overload};
+pub use material::{CuttingRange, MATERIALS_FORMAT, MAX_MATERIALS, Material, MaterialGroup, MaterialLibrary, Start, valid_material_id};
 pub use offset::offset_regions;
 pub use chamfer::{ChamferPlan, chamfer, plan as chamfer_plan};
 pub use cycle::{CHIP_RETRACT, Cycle, CycleKind, PECK_CLEARANCE, expand as expand_cycle};
@@ -56,7 +72,7 @@ pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep};
 pub use post::{CommentStyle, LineNumbers, Post, Units};
 pub use program::{MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback};
-pub use tool::{Tool, ToolKind};
+pub use tool::{CuttingPreset, MAX_PRESETS, Tool, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum CamError {

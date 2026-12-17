@@ -9,7 +9,7 @@ use crate::{Result, invalid};
 
 /// The file format version [`ToolLibrary`] writes. A file with a higher one is refused rather than
 /// read wrongly.
-pub const LIBRARY_FORMAT: u32 = 1;
+pub const LIBRARY_FORMAT: u32 = 2;
 /// Most tools one library holds.
 pub const MAX_LIBRARY_TOOLS: usize = 2048;
 
@@ -28,7 +28,7 @@ fn format() -> u32 {
 
 impl Default for ToolLibrary {
     fn default() -> Self {
-        ToolLibrary { format: LIBRARY_FORMAT, tools: Vec::new() }
+        ToolLibrary { format: 1, tools: Vec::new() }
     }
 }
 
@@ -53,6 +53,12 @@ impl ToolLibrary {
         Ok(())
     }
 
+    /// The lowest format that holds these tools. Format 1 knows no presets: a version that reads only
+    /// that one refuses the file instead of saving it without them.
+    fn set_format(&mut self) {
+        self.format = if self.tools.iter().any(|t| !t.presets.is_empty()) { LIBRARY_FORMAT } else { 1 };
+    }
+
     pub fn tool(&self, number: u32) -> Option<&Tool> {
         self.tools.iter().find(|t| t.number == number)
     }
@@ -73,6 +79,7 @@ impl ToolLibrary {
             }
         }
         self.tools.sort_by_key(|t| t.number);
+        self.set_format();
         Ok(())
     }
 
@@ -80,6 +87,7 @@ impl ToolLibrary {
     pub fn remove(&mut self, number: u32) -> bool {
         let before = self.tools.len();
         self.tools.retain(|t| t.number != number);
+        self.set_format();
         self.tools.len() != before
     }
 }
@@ -100,6 +108,36 @@ mod tests {
         assert!(lib.remove(2));
         assert!(!lib.remove(2));
         lib.validate().unwrap();
+    }
+
+    #[test]
+    fn presets_belong_to_materials_and_raise_the_format() {
+        use crate::CuttingPreset;
+        let preset = |name: &str, material: &str, vc: f64, trochoidal: bool| CuttingPreset {
+            name: name.into(),
+            material: Some(material.into()),
+            cutting_speed: Some(vc),
+            trochoidal,
+            ..CuttingPreset::default()
+        };
+        let mut tool = Tool::new(5, ToolKind::FlatEndmill, 10.0, 22.0);
+        let mut lib = ToolLibrary::default();
+        lib.upsert(tool.clone()).unwrap();
+        assert_eq!(lib.format, 1, "an older version still reads it");
+        tool.presets = vec![preset("C45", "c45", 180.0, false), preset("C45 tro", "c45", 320.0, true), preset("Alu", "aluminium", 500.0, false)];
+        assert_eq!((tool.preset_for("c45", false), tool.preset_for("c45", true)), (Some(0), Some(1)));
+        assert_eq!((tool.preset_for("aluminium", true), tool.preset_for("1.4301", false)), (Some(2), None));
+        lib.upsert(tool.clone()).unwrap();
+        assert_eq!(lib.format, LIBRARY_FORMAT);
+        let again: ToolLibrary = serde_json::from_str(&serde_json::to_string(&lib).unwrap()).unwrap();
+        assert_eq!(again, lib);
+        for bad in [preset("C45", "c45", 1.0, false), preset("", "c45", 1.0, false), preset("x", "a b", 1.0, false), preset("x", "c45", -1.0, false)] {
+            let mut t = tool.clone();
+            t.presets.push(bad);
+            assert!(lib.upsert(t).is_err());
+        }
+        assert!(lib.remove(5));
+        assert_eq!(lib.format, 1);
     }
 
     #[test]

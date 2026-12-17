@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use solidcraft_machining::{Coolants, Machine, MachineLibrary, valid_key};
 
 use super::CommandSpec;
+use super::machining_files::Library;
 use crate::params::{bad, str_};
 use crate::schema::machining::{MachinesListParams, MachinesRemoveParams, MachinesResult, MachinesSaveParams};
 use crate::schema::{TypedContract, output_schema_for};
@@ -15,9 +16,7 @@ const LIST: TypedContract<MachinesListParams> = TypedContract::new();
 const SAVE: TypedContract<MachinesSaveParams> = TypedContract::new();
 const REMOVE: TypedContract<MachinesRemoveParams> = TypedContract::new();
 
-/// The machine list's file name in the settings folder.
-#[cfg(not(target_arch = "wasm32"))]
-const FILE_NAME: &str = "machining-machines.json";
+const FILE: Library = Library { file: "machining-machines.json", what: "machine list" };
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.machines.list", "List Machines", crate::checked!("machining.machines.list", list_cmd))
@@ -33,7 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MachinesResult>)
         .params(
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
-             controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); \
+             controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); \
              tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool} → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.machines.remove", "Remove Machine", crate::checked!("machining.machines.remove", remove_cmd))
@@ -92,6 +91,8 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     machine.max_spindle_rpm = params.max_spindle_rpm;
     machine.max_feed = params.max_feed;
     machine.max_rapid = params.max_rapid;
+    machine.spindle_power = params.spindle_power;
+    machine.acceleration = params.acceleration;
     machine.tool_positions = params.tool_positions.unwrap_or(0);
     if let Some(c) = params.coolants {
         machine.coolants = Coolants { flood: c.flood, mist: c.mist, air: c.air, through_tool: c.through_tool };
@@ -124,66 +125,18 @@ pub(super) fn find(id: &str) -> Option<Machine> {
     read("machining.post", &path).ok()?.machine(id).cloned()
 }
 
-/// The list file the command works on: the `path` given, else the per-user one.
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve(cmd: &str, p: &Value) -> Result<std::path::PathBuf> {
-    match str_(p, "path").map(str::trim).filter(|s| !s.is_empty()) {
-        Some(path) => {
-            let path = std::path::PathBuf::from(path);
-            if path.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("json")) {
-                return Err(bad(cmd, "`path` must be a .json file"));
-            }
-            Ok(path)
-        }
-        None => crate::plugin::user_storage::settings_dir()
-            .map(|dir| dir.join(FILE_NAME))
-            .ok_or_else(|| bad(cmd, "there is no settings folder for the machine list; pass `path`")),
-    }
+    FILE.resolve(cmd, p)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read(cmd: &str, path: &std::path::Path) -> Result<MachineLibrary> {
-    // A file bigger than any sensible list is refused before it is read.
-    const MAX_BYTES: u64 = 8 * 1024 * 1024;
-    let text = match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAX_BYTES => return Err(bad(cmd, "the machine list file is too large")),
-        Ok(_) => std::fs::read_to_string(path).map_err(|e| bad(cmd, format!("cannot read {}: {e}", path.display())))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(MachineLibrary::default()),
-        Err(e) => return Err(bad(cmd, format!("cannot read {}: {e}", path.display()))),
-    };
-    let list: MachineLibrary = serde_json::from_str(&text).map_err(|e| bad(cmd, format!("{} is not a machine list: {e}", path.display())))?;
-    list.validate().map_err(|e| bad(cmd, e.to_string()))?;
-    Ok(list)
+    let content: MachineLibrary = FILE.read(cmd, path)?;
+    content.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(content)
 }
 
-/// Write the list beside its final name first and move it into place, so a crash or a full disk
-/// never leaves half a list.
-#[cfg(not(target_arch = "wasm32"))]
-fn write(cmd: &str, path: &std::path::Path, list: &MachineLibrary) -> Result<()> {
-    let text = serde_json::to_string_pretty(list).map_err(|e| bad(cmd, e.to_string()))?;
-    if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
-        std::fs::create_dir_all(folder).map_err(|e| bad(cmd, format!("cannot make {}: {e}", folder.display())))?;
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = std::path::PathBuf::from(temporary);
-    std::fs::write(&temporary, text + "\n").map_err(|e| bad(cmd, format!("cannot write {}: {e}", temporary.display())))?;
-    std::fs::rename(&temporary, path).map_err(|e| bad(cmd, format!("cannot write {}: {e}", path.display())))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn resolve(cmd: &str, _: &Value) -> Result<std::path::PathBuf> {
-    Err(bad(cmd, "the machine list is a file on this computer; the web version has none"))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn read(cmd: &str, _: &std::path::Path) -> Result<MachineLibrary> {
-    Err(bad(cmd, "the machine list is a file on this computer; the web version has none"))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn write(cmd: &str, _: &std::path::Path, _: &MachineLibrary) -> Result<()> {
-    Err(bad(cmd, "the machine list is a file on this computer; the web version has none"))
+fn write(cmd: &str, path: &std::path::Path, content: &MachineLibrary) -> Result<()> {
+    FILE.write(cmd, path, content)
 }
 
 #[cfg(test)]

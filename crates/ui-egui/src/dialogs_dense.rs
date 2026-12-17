@@ -875,9 +875,8 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
             picks_range(host, d, &app.session, rows, PickLayout::Inline);
         }
     } else if matches!(d.kind, Kind::Manufacture(_)) {
-        // The tabs first, then the faces on the Geometry tab, with the rest of its rows below them.
-        if crate::dialogs_manufacture::tabs(app, host, d) {
-            let range = 0..d.inputs.len();
+        // The tabs first, then the picks of the page (geometry, or points heights are measured from).
+        for range in crate::dialogs_manufacture::tabs(app, host, d) {
             picks_range(host, d, &app.session, range, PickLayout::Inline);
         }
     } else if matches!(d.kind, Kind::ManufactureSetup(_)) {

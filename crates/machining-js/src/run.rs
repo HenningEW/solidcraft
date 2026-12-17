@@ -85,6 +85,12 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
                 }
                 moves.push(json!([3, seconds]));
             }
+            Move::Spindle { rpm } => {
+                if !(rpm > 0.0) || !(rpm <= 1.0e6) {
+                    return Err(unsafe_input(format!("operation `{}`: the spindle speed must be above 0", op.name)));
+                }
+                moves.push(json!([5, rpm]));
+            }
             Move::Compensate { mode, d } => {
                 let code = match mode {
                     CompMode::Left => 1,

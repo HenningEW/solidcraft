@@ -48,6 +48,66 @@ impl ToolKind {
     }
 }
 
+/// Most cutting data presets one tool has.
+pub const MAX_PRESETS: usize = 64;
+
+/// The cutting data of a tool for one material, as its catalogue gives it. The tool's own cutting
+/// data is what counts where no preset fits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CuttingPreset {
+    pub name: String,
+    /// The key of the material in the material library it is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The maker's values for trochoidal milling: taken as they are there, and only there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trochoidal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cutting_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_per_tooth: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spindle_rpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plunge_feed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stepdown: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stepover: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coolant: Option<bool>,
+    /// For going down into full material, where only the end cuts: cutting speed (m/min), feed per
+    /// tooth (mm) and the steepest way down (degrees). Without them roughing works them out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_feed_per_tooth: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_angle: Option<f64>,
+}
+
+impl CuttingPreset {
+    fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() || self.name.chars().count() > 128 {
+            return invalid("a tool's cutting data preset needs a name of at most 128 characters");
+        }
+        if self.material.as_deref().is_some_and(|m| !crate::valid_material_id(m)) {
+            return invalid("a cutting data preset names its material by the key in the material library");
+        }
+        let values = [self.cutting_speed, self.feed_per_tooth, self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover, self.entry_speed, self.entry_feed_per_tooth];
+        if self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
+            return invalid("the steepest way down is 0.1 to 60 degrees");
+        }
+        if values.iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
+            return invalid("the values of a cutting data preset must be above 0");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     /// The pocket the machine holds it in (`T` word).
@@ -83,6 +143,13 @@ pub struct Tool {
     /// Whether operations start with coolant on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coolant: Option<bool>,
+    /// For going down into full material (see [`CuttingPreset::entry_speed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_feed_per_tooth: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_angle: Option<f64>,
     /// Overall length from the holder (mm).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overall_length: Option<f64>,
@@ -101,6 +168,9 @@ pub struct Tool {
     /// Thread pitch of a tap (mm).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch: Option<f64>,
+    /// Cutting data for single materials, besides the general data above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<CuttingPreset>,
 }
 
 fn two() -> u32 {
@@ -130,7 +200,18 @@ impl Tool {
             tip_angle: None,
             tip_diameter: None,
             pitch: None,
+            entry_speed: None,
+            entry_feed_per_tooth: None,
+            entry_angle: None,
+            presets: Vec::new(),
         }
+    }
+
+    /// The preset for the material with key `material`: for trochoidal milling the maker's values for
+    /// it when there are any, else (and for everything else) the ordinary ones.
+    pub fn preset_for(&self, material: &str, trochoidal: bool) -> Option<usize> {
+        let find = |special: bool| self.presets.iter().position(|p| p.trochoidal == special && p.material.as_deref() == Some(material));
+        if trochoidal { find(true).or_else(|| find(false)) } else { find(false) }
     }
     pub fn radius(&self) -> f64 {
         self.diameter * 0.5
@@ -154,6 +235,9 @@ impl Tool {
         if [self.cutting_speed, self.feed_per_tooth, self.overall_length, self.shank_diameter, self.pitch].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return invalid("a tool's cutting speed, feed per tooth, lengths, shank diameter and pitch must be above 0");
         }
+        if [self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) || self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
+            return invalid("a tool's speed and feed for going down must be above 0, and the way down 0.1 to 60 degrees steep");
+        }
         if self.overall_length.is_some_and(|l| l < self.flute_length) {
             return invalid("a tool's overall length cannot be shorter than its flutes");
         }
@@ -165,6 +249,15 @@ impl Tool {
         }
         if self.tip_diameter.is_some_and(|d| !(d >= 0.0) || d >= self.diameter) {
             return invalid("a tool's tip diameter is between 0 and its diameter");
+        }
+        if self.presets.len() > MAX_PRESETS {
+            return invalid(format!("a tool has at most {MAX_PRESETS} cutting data presets"));
+        }
+        for (i, preset) in self.presets.iter().enumerate() {
+            preset.validate()?;
+            if self.presets[..i].iter().any(|p| p.name.trim() == preset.name.trim()) {
+                return invalid(format!("the tool has two cutting data presets named `{}`", preset.name.trim()));
+            }
         }
         Ok(())
     }

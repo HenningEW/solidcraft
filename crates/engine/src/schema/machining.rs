@@ -141,6 +141,12 @@ pub struct MachinesSaveParams {
     /// Rapid traverse (mm/min).
     #[serde(default)]
     pub max_rapid: Option<f64>,
+    /// Power the spindle can cut with for long (kW).
+    #[serde(default)]
+    pub spindle_power: Option<f64>,
+    /// How fast the axes speed up (m/s²).
+    #[serde(default)]
+    pub acceleration: Option<f64>,
     /// Places in the tool changer; 0 changes tools by hand.
     #[serde(default)]
     pub tool_positions: Option<u32>,
@@ -215,6 +221,122 @@ pub struct LibraryListParams {
     pub path: Option<String>,
 }
 
+/// A tool's cutting data for one material, as its catalogue gives it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct CuttingPresetParams {
+    /// Its name, used once per tool.
+    pub name: String,
+    /// The `id` of the material in the material library it is for.
+    #[serde(default)]
+    pub material: Option<String>,
+    /// The maker's values for trochoidal milling, used only there.
+    #[serde(default)]
+    pub trochoidal: Option<bool>,
+    /// Cutting speed (m/min).
+    #[serde(default)]
+    pub cutting_speed: Option<f64>,
+    /// Feed per tooth (mm).
+    #[serde(default)]
+    pub feed_per_tooth: Option<f64>,
+    /// Spindle speed (rev/min).
+    #[serde(default)]
+    pub spindle_rpm: Option<f64>,
+    /// Cutting feed (mm/min).
+    #[serde(default)]
+    pub feed: Option<f64>,
+    /// Plunge feed (mm/min).
+    #[serde(default)]
+    pub plunge_feed: Option<f64>,
+    /// Depth per pass (mm).
+    #[serde(default)]
+    pub stepdown: Option<f64>,
+    /// Distance between passes (mm).
+    #[serde(default)]
+    pub stepover: Option<f64>,
+    /// Cutting speed (m/min) for going down into full material. Default: roughing works it out.
+    #[serde(default)]
+    pub entry_speed: Option<f64>,
+    /// Feed per tooth (mm) for going down into full material.
+    #[serde(default)]
+    pub entry_feed_per_tooth: Option<f64>,
+    /// The steepest way down into full material (degrees).
+    #[serde(default)]
+    pub entry_angle: Option<f64>,
+    #[serde(default)]
+    pub coolant: Option<bool>,
+}
+
+/// Where the material library file is: `path`, else `machining-materials.json` in the user's
+/// settings folder.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MaterialsListParams {
+    /// A material library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Add a workpiece material to the library, or replace the one with the same id.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MaterialsSaveParams {
+    /// A material library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The material's key (letters, digits, `.`, `-`, `_`). Default: made from the name.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    /// Other names it is found by (`1.7225` for `42CrMo4`).
+    #[serde(default)]
+    pub aliases: Option<Vec<String>>,
+    /// `aluminium`, `unalloyed_steel`, `low_alloy_steel`, `stainless_steel` or `other` (default).
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The Brinell hardness (HB) the data is for.
+    #[serde(default)]
+    pub hardness: Option<f64>,
+    /// Specific cutting force kc1.1 (N/mm²). Default: the group's.
+    #[serde(default)]
+    pub kc1: Option<f64>,
+    /// How the specific cutting force grows with thinner chips. Default: the group's.
+    #[serde(default)]
+    pub mc: Option<f64>,
+    /// Trochoidal milling: cutting speed from, to (m/min).
+    #[serde(default)]
+    pub speed: Option<[f64; 2]>,
+    /// Trochoidal milling: feed per tooth from, to (share of the diameter).
+    #[serde(default)]
+    pub feed_per_tooth: Option<[f64; 2]>,
+    /// Trochoidal milling: width of cut from, to (share of the diameter).
+    #[serde(default)]
+    pub width: Option<[f64; 2]>,
+    /// Where the values come from, and remarks.
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Take a material out of the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MaterialsRemoveParams {
+    /// A material library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The material's key.
+    pub id: String,
+}
+
+/// The materials in the library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MaterialsResult {
+    /// The library file read or written.
+    pub path: String,
+    /// Each with id, name, aliases, group, hardness, kc1, mc, range and notes.
+    pub materials: Vec<serde_json::Value>,
+}
+
 /// Add a tool to the library, or replace the one with the same number.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -256,6 +378,15 @@ pub struct LibrarySaveToolParams {
     /// Feed per tooth (mm).
     #[serde(default)]
     pub feed_per_tooth: Option<f64>,
+    /// Cutting speed (m/min) for going down into full material. Default: roughing works it out.
+    #[serde(default)]
+    pub entry_speed: Option<f64>,
+    /// Feed per tooth (mm) for going down into full material.
+    #[serde(default)]
+    pub entry_feed_per_tooth: Option<f64>,
+    /// The steepest way down into full material (degrees).
+    #[serde(default)]
+    pub entry_angle: Option<f64>,
     /// Whether operations start with coolant on.
     #[serde(default)]
     pub coolant: Option<bool>,
@@ -277,6 +408,9 @@ pub struct LibrarySaveToolParams {
     /// Thread pitch of a tap (mm).
     #[serde(default)]
     pub pitch: Option<f64>,
+    /// Cutting data for single materials, besides the general data above.
+    #[serde(default)]
+    pub presets: Option<Vec<CuttingPresetParams>>,
 }
 
 /// Take a tool out of the library.

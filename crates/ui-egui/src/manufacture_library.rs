@@ -61,12 +61,17 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "stepover",
     "cutting_speed",
     "feed_per_tooth",
+    "entry_speed",
+    "entry_feed_per_tooth",
+    "entry_angle",
     "coolant",
     "overall_length",
     "shank_diameter",
     "corner_radius",
     "tip_angle",
     "tip_diameter",
+    "pitch",
+    "presets",
 ];
 
 fn kind_index(id: &str) -> usize {
@@ -80,6 +85,72 @@ pub(crate) fn kind_label(app: &SolveApp, id: &str) -> String {
 
 fn text(tool: &Value, key: &str) -> String {
     tool[key].as_f64().map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
+}
+
+/// One set of cutting data as it is typed: the tool's general one, or a preset for a material.
+#[derive(Clone, Debug, Default)]
+struct CutDraft {
+    name: String,
+    /// The id of the material in the material library; empty for none.
+    material: String,
+    trochoidal: bool,
+    cut: CuttingFields,
+    plunge_feed: String,
+    /// For going down into full material; empty: roughing works them out.
+    entry_speed: String,
+    entry_feed_per_tooth: String,
+    entry_angle: String,
+    stepdown: String,
+    stepover: String,
+    coolant: bool,
+}
+
+impl CutDraft {
+    /// The cutting data of a tool, or of one of its presets: they use the same keys.
+    fn of(data: &Value) -> CutDraft {
+        CutDraft {
+            name: data["name"].as_str().unwrap_or_default().to_owned(),
+            material: data["material"].as_str().unwrap_or_default().to_owned(),
+            trochoidal: data["trochoidal"].as_bool().unwrap_or(false),
+            cut: CuttingFields::of(Cutting {
+                vc: data["cutting_speed"].as_f64(),
+                fz: data["feed_per_tooth"].as_f64(),
+                n: data["spindle_rpm"].as_f64(),
+                vf: data["feed"].as_f64(),
+            }),
+            plunge_feed: text(data, "plunge_feed"),
+            entry_speed: text(data, "entry_speed"),
+            entry_feed_per_tooth: text(data, "entry_feed_per_tooth"),
+            entry_angle: text(data, "entry_angle"),
+            stepdown: text(data, "stepdown"),
+            stepover: text(data, "stepover"),
+            coolant: data["coolant"].as_bool().unwrap_or(false),
+        }
+    }
+
+    /// Write the typed and worked out values into `params`, or say which one is no number.
+    fn write(&self, app: &SolveApp, size: (Option<f64>, Option<u32>), params: &mut Value) -> Result<(), String> {
+        for (key, value, what) in
+            [("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed"), ("stepdown", &self.stepdown, "manufacture.stepdown"), ("stepover", &self.stepover, "manufacture.stepover"),
+             ("entry_speed", &self.entry_speed, "manufacture.entry_speed"), ("entry_feed_per_tooth", &self.entry_feed_per_tooth, "manufacture.entry_feed_per_tooth"), ("entry_angle", &self.entry_angle, "manufacture.entry_angle")]
+        {
+            if !value.trim().is_empty() {
+                params[key] = json!(positive(app, value, app.tr_by_id(what))?);
+            }
+        }
+        let cutting = self.cut.values(size.0, size.1);
+        for (key, value) in [("cutting_speed", cutting.vc), ("feed_per_tooth", cutting.fz), ("spindle_rpm", cutting.n), ("feed", cutting.vf)] {
+            if let Some(value) = value {
+                params[key] = json!(value);
+            }
+        }
+        params["coolant"] = json!(self.coolant);
+        Ok(())
+    }
+}
+
+fn positive(app: &SolveApp, text: &str, what: &str) -> Result<f64, String> {
+    crate::dialogs_manufacture::number(text).filter(|v| *v > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
 }
 
 /// A tool as it is typed: every row is text until it is saved.
@@ -97,11 +168,10 @@ struct Draft {
     tip_angle: String,
     tip_diameter: String,
     pitch: String,
-    cut: CuttingFields,
-    plunge_feed: String,
-    stepdown: String,
-    stepover: String,
-    coolant: bool,
+    /// The general cutting data first, then the presets.
+    sets: Vec<CutDraft>,
+    /// The set the cutting data page shows.
+    set: usize,
 }
 
 fn next_free(tools: &[Value]) -> u64 {
@@ -124,11 +194,8 @@ impl Draft {
             tip_angle: String::new(),
             tip_diameter: String::new(),
             pitch: String::new(),
-            cut: CuttingFields::default(),
-            plunge_feed: String::new(),
-            stepdown: String::new(),
-            stepover: String::new(),
-            coolant: false,
+            sets: vec![CutDraft::default()],
+            set: 0,
         }
     }
 
@@ -146,16 +213,8 @@ impl Draft {
             tip_angle: text(tool, "tip_angle"),
             tip_diameter: text(tool, "tip_diameter"),
             pitch: text(tool, "pitch"),
-            cut: CuttingFields::of(Cutting {
-                vc: tool["cutting_speed"].as_f64(),
-                fz: tool["feed_per_tooth"].as_f64(),
-                n: tool["spindle_rpm"].as_f64(),
-                vf: tool["feed"].as_f64(),
-            }),
-            plunge_feed: text(tool, "plunge_feed"),
-            stepdown: text(tool, "stepdown"),
-            stepover: text(tool, "stepover"),
-            coolant: tool["coolant"].as_bool().unwrap_or(false),
+            sets: std::iter::once(CutDraft::of(tool)).chain(tool["presets"].as_array().into_iter().flatten().map(CutDraft::of)).collect(),
+            set: 0,
         }
     }
 
@@ -175,9 +234,7 @@ impl Draft {
 
     /// The `machining.library.save_tool` parameters, or what is wrong with the typed values.
     fn params(&self, app: &SolveApp) -> Result<Value, String> {
-        let number = |text: &str, what: &str| -> Result<f64, String> {
-            crate::dialogs_manufacture::number(text).filter(|v| *v > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
-        };
+        let number = |text: &str, what: &str| positive(app, text, what);
         let kind = KINDS.get(self.kind).unwrap_or(&KINDS[0]);
         let mut params = json!({
             "number": number(&self.number, tr!(app, "manufacture.library.number"))? as u64,
@@ -185,10 +242,24 @@ impl Draft {
             "diameter": number(&self.diameter, tr!(app, "manufacture.library.diameter"))?,
             "flute_length": number(&self.flute_length, tr!(app, "manufacture.library.flute_length"))?,
             "description": self.description.trim(),
-            "coolant": self.coolant,
         });
-        let (diameter, flutes) = self.size();
-        let cutting = self.cut.values(diameter, flutes);
+        let mut presets = Vec::new();
+        for (i, set) in self.sets.iter().enumerate() {
+            if i == 0 {
+                set.write(app, self.size(), &mut params)?;
+                continue;
+            }
+            if set.name.trim().is_empty() {
+                return Err(tr!(app, "manufacture.library.preset_needs_name").to_owned());
+            }
+            let mut preset = json!({"name": set.name.trim(), "trochoidal": set.trochoidal});
+            if !set.material.is_empty() {
+                preset["material"] = json!(set.material);
+            }
+            set.write(app, self.size(), &mut preset)?;
+            presets.push(preset);
+        }
+        params["presets"] = json!(presets);
         let optional = [
             ("flutes", &self.flutes, "manufacture.library.flutes", true),
             ("overall_length", &self.overall_length, "manufacture.library.overall_length", true),
@@ -197,9 +268,6 @@ impl Draft {
             ("tip_angle", &self.tip_angle, "manufacture.library.tip_angle", kind.tip_angle.is_some()),
             ("tip_diameter", &self.tip_diameter, "manufacture.library.tip_diameter", kind.tip_diameter),
             ("pitch", &self.pitch, "manufacture.library.pitch", kind.pitch),
-            ("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed", true),
-            ("stepdown", &self.stepdown, "manufacture.stepdown", true),
-            ("stepover", &self.stepover, "manufacture.stepover", true),
         ];
         for (key, value, what, used) in optional {
             if !used || value.trim().is_empty() {
@@ -207,11 +275,6 @@ impl Draft {
             }
             let parsed = number(value, app.tr_by_id(what))?;
             params[key] = if key == "flutes" { json!(parsed as u64) } else { json!(parsed) };
-        }
-        for (key, value) in [("cutting_speed", cutting.vc), ("feed_per_tooth", cutting.fz), ("spindle_rpm", cutting.n), ("feed", cutting.vf)] {
-            if let Some(value) = value {
-                params[key] = json!(value);
-            }
         }
         Ok(params)
     }
@@ -625,8 +688,81 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
     }
 }
 
-fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
-    let (diameter, flutes) = d.size();
+impl Draft {
+    /// A new preset after the shown set, starting from its values.
+    fn add_preset(&mut self) {
+        let Some(shown) = self.sets.get(self.set) else { return };
+        let preset = CutDraft { name: String::new(), material: String::new(), ..shown.clone() };
+        self.sets.push(preset);
+        self.set = self.sets.len() - 1;
+    }
+
+    /// Take the shown preset out; the general data stays.
+    fn remove_preset(&mut self) {
+        if self.set > 0 && self.set < self.sets.len() {
+            self.sets.remove(self.set);
+            self.set -= 1;
+        }
+    }
+}
+
+/// The cutting data: which set at the top (the general one, or a preset for one material), then
+/// its rows.
+fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
+    let (diameter, flutes) = draft.size();
+    let unnamed = tr!(app, "manufacture.library.preset_new");
+    let names: Vec<String> = draft
+        .sets
+        .iter()
+        .enumerate()
+        .map(|(i, set)| match i {
+            0 => tr!(app, "manufacture.preset_general").to_owned(),
+            _ if set.name.trim().is_empty() => unnamed.to_owned(),
+            _ => set.name.clone(),
+        })
+        .collect();
+    let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+    ui_kit::choice_row(ui, tr!(app, "manufacture.preset"), "manufacture_tool_preset", &mut draft.set, &shown);
+    let (mut add, mut remove) = (false, false);
+    ui_kit::row(ui, "", |ui| {
+        add = ui_kit::button(ui, tr!(app, "manufacture.library.preset_add"), Button::Enabled(true)).clicked();
+        remove = ui_kit::button(ui, tr!(app, "manufacture.library.preset_remove"), Button::Enabled(draft.set > 0)).clicked();
+    });
+    if add {
+        draft.add_preset();
+    } else if remove {
+        draft.remove_preset();
+    }
+    let general = draft.set == 0;
+    let Some(d) = draft.sets.get_mut(draft.set) else { return };
+    if !general {
+        let materials = crate::manufacture_materials::listed(app);
+        let none = tr!(app, "manufacture.library.preset_no_material");
+        let mut labels = vec![none.to_owned()];
+        labels.extend(materials.iter().map(|m| m.name.clone()));
+        let mut at = materials.iter().position(|m| m.id == d.material).map_or(0, |i| i + 1);
+        if at == 0 && !d.material.is_empty() {
+            // A material this computer's library lacks keeps its key.
+            labels.push(d.material.clone());
+            at = labels.len() - 1;
+        }
+        let before = at;
+        let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+        ui_kit::choice_row(ui, tr!(app, "manufacture.material"), "manufacture_preset_material", &mut at, &options);
+        if at != before {
+            let old = labels.get(before).cloned().unwrap_or_default();
+            let chosen = at.checked_sub(1).and_then(|i| materials.get(i));
+            d.material = chosen.map(|m| m.id.clone()).unwrap_or_default();
+            // The name follows the material until the user gives one.
+            if let Some(m) = chosen
+                && (d.name.trim().is_empty() || d.name == old)
+            {
+                d.name = m.name.clone();
+            }
+        }
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.preset_name"), &mut d.name, "");
+        ui_kit::checkbox(ui, tr!(app, "manufacture.library.preset_trochoidal"), &mut d.trochoidal).on_hover_text(tr!(app, "manufacture.library.preset_trochoidal_help"));
+    }
     d.cut.update(diameter, flutes);
     let calculated = tr!(app, "manufacture.calculated");
     let label = |id: &str, cell: &crate::cutting_fields::Cell| {
@@ -641,6 +777,15 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
     ui_kit::text_row(ui, tr!(app, "manufacture.plunge_feed"), &mut d.plunge_feed, "mm/min");
     ui_kit::text_row(ui, tr!(app, "manufacture.stepdown"), &mut d.stepdown, "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.stepover"), &mut d.stepover, "mm");
+    ui_kit::caption(ui, "", tr!(app, "manufacture.library.entry_hint"));
+    let auto = tr!(app, "manufacture.automatic");
+    for (id, value, unit) in [
+        ("manufacture.entry_speed", &mut d.entry_speed, "m/min"),
+        ("manufacture.entry_feed_per_tooth", &mut d.entry_feed_per_tooth, "mm"),
+        ("manufacture.entry_angle", &mut d.entry_angle, "°"),
+    ] {
+        ui_kit::text_row(ui, app.tr_by_id(id), value, &format!("{auto} ({unit})"));
+    }
     ui_kit::checkbox(ui, tr!(app, "manufacture.coolant"), &mut d.coolant);
 }
 
@@ -658,9 +803,9 @@ mod tests {
         draft.set_kind(kind_index("bull_endmill"));
         draft.corner_radius = "0.5".into();
         draft.tip_angle = "45".into();
-        draft.cut.vc.text = "150".into();
-        draft.cut.fz.text = "0.05".into();
-        draft.cut.update(Some(6.0), Some(2));
+        draft.sets[0].cut.vc.text = "150".into();
+        draft.sets[0].cut.fz.text = "0.05".into();
+        draft.sets[0].cut.update(Some(6.0), Some(2));
         let params = draft.params(&h.app).unwrap();
         assert_eq!(params["kind"], "bull_endmill");
         assert_eq!(params["corner_radius"], 0.5);
@@ -668,6 +813,32 @@ mod tests {
         assert_eq!(params["spindle_rpm"], 7958.0);
         assert_eq!(params["cutting_speed"], 150.0);
         assert_eq!(Draft::of(&params).kind, kind_index("bull_endmill"));
+    }
+
+    /// A preset starts from the shown values, is saved with its material, and is read back.
+    #[test]
+    fn manufacture_library_editor_saves_presets_for_materials() {
+        let h = Harness::new();
+        let mut draft = Draft::new_tool(&[]);
+        draft.sets[0].cut.vc.text = "120".into();
+        draft.sets[0].cut.fz.text = "0.03".into();
+        draft.sets[0].cut.update(Some(6.0), Some(2));
+        draft.add_preset();
+        assert_eq!((draft.set, draft.sets[1].cut.vc.text.as_str()), (1, "120"));
+        assert!(draft.params(&h.app).is_err(), "a preset needs a name");
+        (draft.sets[1].name, draft.sets[1].material) = ("Aluminium".into(), "aluminium".into());
+        draft.sets[1].cut.vc.text = "400".into();
+        draft.sets[1].cut.update(Some(6.0), Some(2));
+        let params = draft.params(&h.app).unwrap();
+        assert_eq!((&params["cutting_speed"], &params["presets"][0]["cutting_speed"]), (&json!(120.0), &json!(400.0)));
+        assert_eq!((&params["presets"][0]["material"], &params["presets"][0]["spindle_rpm"]), (&json!("aluminium"), &json!(21221.0)));
+        let mut again = Draft::of(&params);
+        assert_eq!((again.sets.len(), again.sets[1].name.as_str()), (2, "Aluminium"));
+        again.remove_preset();
+        assert_eq!(again.sets.len(), 2, "the general data stays");
+        again.set = 1;
+        again.remove_preset();
+        assert_eq!((again.sets.len(), again.set), (1, 0));
     }
 
     #[test]

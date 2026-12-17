@@ -754,12 +754,12 @@ pub const SECTIONS: &[Section] = &[
     },
     Section { tab: "CAM SETUP", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
     Section { tab: "CAM SETUP", panel: "MACHINE", promoted: 1, ids: &["ui.manufacture.machines"] },
-    Section { tab: "CAM SETUP", panel: "TOOLS", promoted: 1, ids: &["ui.manufacture.tool_library"] },
+    Section { tab: "CAM SETUP", panel: "TOOLS", promoted: 2, ids: &["ui.manufacture.tool_library", "ui.manufacture.materials"] },
     Section {
         tab: "CAM MILLING",
         panel: "2D",
-        promoted: 5,
-        ids: &["ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.adaptive", "ui.manufacture.op.chamfer"],
+        promoted: 6,
+        ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.adaptive", "ui.manufacture.op.chamfer"],
     },
     Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.tap"] },
     Section {

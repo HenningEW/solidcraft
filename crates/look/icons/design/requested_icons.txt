@@ -55,6 +55,7 @@ cam_face	false
 cam_machine	false
 cam_pocket	false
 cam_post	false
+cam_rough	false
 cam_setup	false
 cam_tab_axes	false
 cam_tab_contours	false

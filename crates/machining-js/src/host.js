@@ -346,6 +346,15 @@
         H.ev.onCompensation({ mode: ["off", "left", "right"][m[1]], d: m[2], from: from });
         continue;
       }
+      if (t === 5) {
+        // The spindle changes speed inside the operation (slower while going down into the material).
+        if (H.rpm !== m[1]) {
+          need("onSpindle", "a spindle speed");
+          H.ev.onSpindle(m[1], H.lastOp);
+          H.rpm = m[1];
+        }
+        continue;
+      }
       var mv = { x: m[1], y: m[2], z: m[3], from: from };
       if (k === tapOut) {
         need("onSpindleReverse", "tapping as single blocks (the spindle turns round at the bottom)");

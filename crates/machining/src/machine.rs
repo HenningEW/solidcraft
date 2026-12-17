@@ -47,6 +47,10 @@ pub struct Machine {
     pub max_feed: Option<f64>,
     /// Rapid traverse speed (mm/min).
     pub max_rapid: Option<f64>,
+    /// Power the spindle can cut with for long (kW).
+    pub spindle_power: Option<f64>,
+    /// How fast the axes speed up (m/s²).
+    pub acceleration: Option<f64>,
     /// Places in the tool changer; 0 changes tools by hand.
     pub tool_positions: u32,
     pub coolants: Coolants,
@@ -100,6 +104,8 @@ impl Machine {
             ("the spindle speed", self.max_spindle_rpm),
             ("the cutting feed", self.max_feed),
             ("the rapid speed", self.max_rapid),
+            ("the spindle power", self.spindle_power),
+            ("the acceleration", self.acceleration),
         ] {
             if let Some(v) = value
                 && !(v.is_finite() && v > 0.0 && v <= 1.0e7)

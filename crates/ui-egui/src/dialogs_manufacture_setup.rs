@@ -1,7 +1,8 @@
 //! The setup window of the Manufacture workspace. It reads left to right over its tabs and top to
 //! bottom on each: 1. Machine (from the machine list; its post writes the G-code), 2. Work zero
 //! (a point on the stock or model box, or a picked point; the work offset G54 to G59), 3. Stock
-//! (a box around the model with offsets, or a box of fixed size), 4. Program (number or name, and
+//! (a box around the model with offsets, or a box of fixed size; what it is made of and how hard
+//! it is), 4. Program (number or name, and
 //! comment). OK runs `machining.setup`; with a setup already made the window opens on it and OK
 //! replaces it, keeping its operations.
 
@@ -12,8 +13,9 @@ use crate::tool_form::{Control, Field};
 use crate::SolveApp;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
-use solidcraft_engine::cmd::{OrientationAxes, orientation_axes};
+use solidcraft_engine::cmd::{DesignMaterial, OrientationAxes, design_material, orientation_axes};
 use solidcraft_engine::doc::machining::{BoxAxisRef, CamAxisPick, CamStock, WcsOrientationMode, WcsOriginMode};
+use solidcraft_machining::Material;
 use std::ops::Range;
 
 /// The tabs, left to right, by their stable names.
@@ -71,6 +73,15 @@ pub struct Setup {
     pub orient: usize,
     /// Reverse the picked X, Y, Z.
     pub flip: [bool; 3],
+    /// The library's materials, and the setup's own copy when it differs from the library's.
+    pub materials: Vec<Material>,
+    /// 0 the design's material, else 1 + the place in the list of materials.
+    pub material: usize,
+    /// The measured hardness (HB); empty for the material's usual one.
+    pub hardness: String,
+    design: DesignMaterial,
+    /// The last of `materials` is the setup's own copy, not the library's.
+    stored_material: bool,
     /// Kept from the setup being changed.
     multiple_offsets: bool,
 }
@@ -160,6 +171,14 @@ fn orientation_json(c: &Setup, inputs: &[SelInput]) -> Value {
 }
 
 impl Setup {
+    /// The material that counts: the chosen one, else the design's.
+    fn workpiece(&self) -> Option<&Material> {
+        match self.material.checked_sub(1) {
+            Some(i) => self.materials.get(i),
+            None => self.design.known.as_ref(),
+        }
+    }
+
     /// The work frame the picks give; `None` with the model's own axes, `Err` while the picks do not give one.
     fn axes(&self, app: &SolveApp, inputs: &[SelInput]) -> Result<Option<OrientationAxes>, String> {
         if self.orient == 0 {
@@ -270,6 +289,8 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         return Err(tr!(app, "manufacture.no_model").to_owned());
     }
     let machines = app.manufacture.machines.clone();
+    let materials = crate::manufacture_materials::listed(app);
+    let design = design_material(&app.session, existing.map_or(&[], |s| s.model_bodies.as_slice()), &materials);
     let size = |axis: usize| bounds.map_or(100.0, |(lo, hi)| (hi[axis] - lo[axis]).max(1.0));
     let mut c = Setup {
         tab: MACHINE,
@@ -293,6 +314,11 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         bounds,
         orient: 0,
         flip: [false; 3],
+        materials,
+        material: 0,
+        hardness: String::new(),
+        design,
+        stored_material: false,
         multiple_offsets: false,
     };
     let mut inputs = vec![
@@ -342,6 +368,15 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         }
         c.program = setup.post_opts.program_name.clone();
         c.comment = setup.post_opts.program_comment.clone();
+        if let Some(own) = &setup.material {
+            let at = c.materials.iter().position(|m| m == own).unwrap_or_else(|| {
+                c.materials.push(own.clone());
+                c.stored_material = true;
+                c.materials.len() - 1
+            });
+            c.material = at + 1;
+        }
+        c.hardness = setup.hardness.map(|h| h.to_string()).unwrap_or_default();
         c.multiple_offsets = setup.post_opts.multiple_wcs_offsets;
         if let Some(id) = &setup.machine {
             c.machine = c.machines.iter().position(|m| m["id"].as_str() == Some(id)).map_or(0, |i| i + 1);
@@ -494,7 +529,55 @@ fn stock_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &
     if let Some(size) = &size {
         fields.push(Field::value("manufacture_stock_size", tr!(app, "manufacture.stock_size"), size));
     }
-    host.show(fields)
+    let changed = host.show(fields);
+    material_rows(app, host, c) || changed
+}
+
+/// What the workpiece is made of and how hard it is. The design's material is the first choice;
+/// any other can be chosen here without changing the design.
+fn material_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> bool {
+    let names = c.design.names.join(", ");
+    let from_design = match &c.design.known {
+        Some(m) => tr!(app, "manufacture.material_design_is", name = &m.name).to_owned(),
+        None => tr!(app, "manufacture.material_design").to_owned(),
+    };
+    let names_listed: Vec<String> = c
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            // The setup's own copy, where the library has another version of it or none.
+            let stored = i + 1 == c.materials.len() && c.stored_material;
+            if stored { tr!(app, "manufacture.material_stored", name = &m.name).to_owned() } else { m.name.clone() }
+        })
+        .collect();
+    let mut labels = vec![from_design.as_str()];
+    labels.extend(names_listed.iter().map(String::as_str));
+    let before = c.material;
+    let mut changed = host.show([Field::choice("manufacture_material", tr!(app, "manufacture.material"), &mut c.material, &labels)]);
+    if c.material != before {
+        // A measured hardness belongs to the material it was measured on.
+        c.hardness.clear();
+    }
+    let Some(material) = c.workpiece().cloned() else {
+        let why = match c.design.names.len() {
+            0 => tr!(app, "manufacture.material_unset").to_owned(),
+            1 => tr!(app, "manufacture.material_unknown", name = &names).to_owned(),
+            _ => tr!(app, "manufacture.material_mixed", name = &names).to_owned(),
+        };
+        return host.show([Field::hint("manufacture_material_hint", &why)]) || changed;
+    };
+    let usual = material.hardness.map(|h| h.to_string()).unwrap_or_default();
+    changed |= host.show([Field::text("manufacture_hardness", tr!(app, "manufacture.hardness"), &mut c.hardness, &usual).with_help(tr!(app, "manufacture.hardness_help"))]);
+    let hardness = if c.hardness.trim().is_empty() { material.hardness } else { crate::dialogs_manufacture::number(&c.hardness) };
+    if let Some((factor, inside)) = hardness.and_then(|h| material.speed_factor(h)) {
+        let factor = format!("{:.0} %", factor * 100.0);
+        host.show([Field::value("manufacture_hardness_factor", tr!(app, "manufacture.hardness_factor"), &factor)]);
+        if !inside {
+            host.show([Field::warning("manufacture_hardness_outside", tr!(app, "manufacture.hardness_outside"))]);
+        }
+    }
+    changed
 }
 
 /// The command OK runs: `machining.setup` with every value of the window.
@@ -512,12 +595,23 @@ pub fn commands(app: &SolveApp, c: &Setup, inputs: &[SelInput]) -> Result<Vec<(S
     let mode = ["stock_box_point", "model_box_point", "selected_point"].get(c.zero_from).copied().unwrap_or("selected_point");
     let machine = c.machine.checked_sub(1).and_then(|i| c.machines.get(i)).and_then(|m| m["id"].as_str());
     let program = c.program.trim();
+    let hardness = match c.hardness.trim() {
+        "" => None,
+        // Without a material the row is not shown.
+        _ if c.workpiece().is_none() => None,
+        text => Some(
+            crate::dialogs_manufacture::number(text)
+                .filter(|h| (10.0..=1000.0).contains(h))
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.hardness")).to_owned())?,
+        ),
+    };
     let mut params = json!({
         "work_offset": c.offset + 1, "work_origin": origin, "orientation": orientation_json(c, inputs),
         "stock": {"min": lo, "max": hi}, "stock_spec": stock_spec,
         "wcs_origin_mode": mode,
         "box_point": {"x": axis_ref(c.point[0]), "y": axis_ref(c.point[1]), "z": axis_ref(c.point[2])},
         "machine": machine,
+        "material": c.material.checked_sub(1).and_then(|i| c.materials.get(i)), "hardness": hardness,
         "post_opts": {"program_name": if program.is_empty() { "1001" } else { program }, "program_comment": c.comment.trim(),
                       "wcs_offset": c.offset + 1, "multiple_wcs_offsets": c.multiple_offsets},
     });
@@ -604,6 +698,46 @@ mod tests {
         assert_eq!(h.app.session.doc.machining.setups[0].work_origin, [40.0, 30.0, 10.0]);
     }
 
+    /// The design's material is the first choice; another one can always be chosen, with a measured
+    /// hardness, and the design keeps its own.
+    #[test]
+    fn manufacture_setup_window_overrides_the_designs_material() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10,"body_name":"Part"})).unwrap();
+        h.app.session.doc_mut().materials.insert("Part".into(), "Aluminum".into());
+        let ok = |h: &mut Harness, c: &Setup, inputs: &[SelInput]| {
+            for (id, params) in commands(&h.app, c, inputs).unwrap() {
+                h.app.run(&id, params).unwrap();
+            }
+        };
+        let (kind, inputs) = open(&h.app).unwrap();
+        let mut c = setup_window(kind);
+        assert_eq!((c.material, c.workpiece().map(|m| m.id.as_str())), (0, Some("aluminium")));
+        ok(&mut h, &c, &inputs);
+        assert_eq!(h.app.session.doc.machining.setups[0].material, None, "follows the design");
+        c = setup_window(open(&h.app).unwrap().0);
+        c.material = c.materials.iter().position(|m| m.id == "42crmo4").unwrap() + 1;
+        c.hardness = "260".into();
+        ok(&mut h, &c, &inputs);
+        let setup = &h.app.session.doc.machining.setups[0];
+        assert_eq!((setup.material.as_ref().map(|m| m.id.as_str()), setup.hardness), (Some("42crmo4"), Some(260.0)));
+        assert!(!setup_window(open(&h.app).unwrap().0).stored_material, "the library has it");
+        h.app.manufacture.materials = Some(Vec::new());
+        let without = setup_window(open(&h.app).unwrap().0);
+        assert_eq!((without.stored_material, without.workpiece().map(|m| m.id.as_str())), (true, Some("42crmo4")), "the design has its own copy");
+        h.app.manufacture.materials = None;
+        assert_eq!(h.app.session.doc.materials["Part"], "Aluminum", "the design keeps its material");
+        let mut again = setup_window(open(&h.app).unwrap().0);
+        assert_eq!((again.workpiece().map(|m| m.id.as_str()), again.hardness.as_str()), (Some("42crmo4"), "260"));
+        again.hardness = "weich".into();
+        assert!(commands(&h.app, &again, &inputs).is_err());
+        // Back to the design's.
+        (again.material, again.hardness) = (0, String::new());
+        ok(&mut h, &again, &inputs);
+        let setup = &h.app.session.doc.machining.setups[0];
+        assert_eq!((setup.material.as_ref(), setup.hardness), (None, None));
+    }
+
     /// The 3D view's stock is the setup's stored box (bounding box plus offsets, what the planner
     /// reads), follows the open window live, and is a glass block that is not picked.
     #[test]
@@ -624,6 +758,20 @@ mod tests {
         assert_eq!(sc.guide_trans.len(), 36 * crate::gpu::TRI_SIZE, "six faces of two triangles");
         assert_eq!(sc.guide_lines.len(), 12 * crate::gpu::LINE_SIZE, "twelve edges");
         assert!(sc.tris.is_empty() && sc.trans.is_empty(), "no opaque or pickable geometry");
+        // A highlight kept from outside the workspace does not bring its colours along: the glass
+        // stays glass (it once came out in the X axis's opaque red).
+        let glass = |h: &Harness| {
+            let sc = crate::viewport::build_highlight(&h.app);
+            let at = sc.guide_trans.len() - crate::gpu::TRI_SIZE + 24;
+            let index = u32::from_le_bytes(sc.guide_trans[at..at + 4].try_into().unwrap());
+            sc.palette.entries()[index as usize]
+        };
+        let fresh = glass(&h);
+        assert!(fresh[3] < 100, "{fresh:?}");
+        crate::manufacture::enter(&mut h.app, false).unwrap();
+        let _ = crate::viewport::build_highlight(&h.app);
+        crate::manufacture::enter(&mut h.app, true).unwrap();
+        assert_eq!(glass(&h), fresh);
         // The open window changes the shown box before OK.
         let (kind, inputs) = open(&h.app).unwrap();
         c = setup_window(kind);

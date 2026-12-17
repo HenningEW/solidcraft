@@ -17,11 +17,15 @@ pub(crate) struct ShownOp {
     pub setup: String,
     pub name: String,
     pub error: Option<String>,
+    /// What the planner warns about.
+    pub warnings: Vec<String>,
     pub rapid: Vec<Vec<[f64; 3]>>,
     pub feed: Vec<Vec<[f64; 3]>>,
     /// The feed moves that change height (plunges, ramps), which are also in `feed`.
     pub plunge: Vec<Vec<[f64; 3]>>,
     pub cut_length: f64,
+    /// Roughing: how long it cuts.
+    pub minutes: Option<f64>,
     /// The openings of the holes a drilling operation works on.
     pub holes: Vec<[f64; 3]>,
 }
@@ -45,6 +49,11 @@ pub struct State {
     pub(crate) machines: Vec<Value>,
     /// The machine list window, while it is open.
     pub(crate) machines_window: Option<crate::manufacture_machines::Window>,
+    /// The workpiece materials of the material library file when a window that offers them was last
+    /// opened; `None` before that.
+    pub(crate) materials: Option<Vec<solidcraft_machining::Material>>,
+    /// The material library window, while it is open.
+    pub(crate) materials_window: Option<crate::manufacture_materials::Window>,
     /// The post files of the posts folder, as `machining.posts.list` gave them.
     pub(crate) posts: Vec<Value>,
 }
@@ -89,6 +98,8 @@ fn refresh(app: &mut SolveApp) {
             setup: setup.clone(),
             name: op["name"].as_str().unwrap_or_default().to_owned(),
             error: op["error"].as_str().map(str::to_owned),
+            warnings: op["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+            minutes: op["rough"]["minutes"].as_f64(),
             rapid: polylines(&op["rapid"]),
             feed: polylines(&op["feed"]),
             plunge: polylines(&op["plunge"]),
@@ -125,6 +136,7 @@ fn open_setup_named(app: &mut SolveApp, name: Option<&str>) {
     }
     // A machine list that cannot be read only leaves the machines out.
     let _ = crate::manufacture_machines::refresh(app);
+    let _ = crate::manufacture_materials::refresh(app);
     match crate::dialogs_manufacture_setup::open_setup(app, name) {
         Ok((kind, inputs)) => {
             app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
@@ -175,6 +187,7 @@ fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
     // A library that cannot be read only leaves its tools out; the design's own are offered.
     let _ = refresh_library(app);
     let _ = crate::manufacture_machines::refresh(app);
+    let _ = crate::manufacture_materials::refresh(app);
     match crate::dialogs_manufacture::for_operation_in(app, Some(setup), name) {
         Ok((kind, inputs)) => {
             app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
@@ -192,11 +205,13 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         "setup" => open_setup(app),
         "machines" => crate::manufacture_machines::toggle(app),
         "tool_library" => crate::manufacture_library::toggle(app),
+        "materials" => crate::manufacture_materials::toggle(app),
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
-        "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" => {
+        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" => {
             let _ = refresh_library(app);
             let _ = crate::manufacture_machines::refresh(app);
+            let _ = crate::manufacture_materials::refresh(app);
             return false;
         }
         "post" => crate::manufacture_output::open(app),
@@ -211,6 +226,7 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     refresh(app);
     crate::manufacture_library::show(app, ui.ctx());
     crate::manufacture_machines::show(app, ui.ctx());
+    crate::manufacture_materials::show(app, ui.ctx());
 }
 
 /// What the view knows of the operation `name` of `setup`: its toolpath, or why there is none.
@@ -335,6 +351,45 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
     }
 }
 
+/// The levels the open operation window's Heights page describes.
+fn shown_levels(app: &SolveApp) -> Vec<crate::dialogs_manufacture_heights::Level> {
+    match app.dialog.as_ref().map(|dialog| &dialog.kind) {
+        Some(crate::dialogs::Kind::Manufacture(c)) if active(app) => crate::dialogs_manufacture_heights::shown(c),
+        _ => Vec::new(),
+    }
+}
+
+/// The heights of the open operation window as planes over the stock: the levels that bound the
+/// cutting filled, the travel levels as outlines.
+pub(crate) fn draw_heights(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    let t = solidcraft_theme::Tokens::get();
+    for level in shown_levels(app) {
+        let base = if level.cuts { t.accent } else { t.warning };
+        let edge = sc.color(crate::viewport::c4(base));
+        let corners = level.corners.map(|p| p.map(|v| v as f32));
+        if level.cuts {
+            let fill = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 40)));
+            for k in [0, 1, 2, 0, 2, 3] {
+                sc.guide_tri(corners[k], fill);
+            }
+        }
+        for i in 0..4 {
+            sc.guide_line(corners[i], corners[(i + 1) % 4], edge, 1.8);
+        }
+    }
+}
+
+/// Everything [`draw_stock`], [`draw_zero`] and [`draw_heights`] draw follows.
+pub(crate) fn hash_drawn(app: &SolveApp, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    stock_preview(app).map(|(lo, hi)| (lo.map(f64::to_bits), hi.map(f64::to_bits))).hash(h);
+    zero_preview(app).map(|(at, offset)| (at.map(f64::to_bits), offset)).hash(h);
+    frame_preview(app).map(|f| f.map(|v| v.map(f64::to_bits))).hash(h);
+    for level in shown_levels(app) {
+        (level.corners.map(|p| p.map(f64::to_bits)), level.cuts).hash(h);
+    }
+}
+
 /// A ring and a cross at the opening of a hole.
 fn hole_marker(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], stroke: Stroke) {
     let Some(p) = proj.on_screen_at(at) else { return };
@@ -354,6 +409,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         && let Some(p) = proj.on_screen_at(at)
     {
         painter.text(p + vec2(t.space_6, t.space_6), egui::Align2::LEFT_TOP, format!("G{offset}"), egui::FontId::proportional(t.font_small), t.form_ink);
+    }
+    for level in shown_levels(app) {
+        if let Some(p) = proj.on_screen_at(level.corners[1]) {
+            let colour = if level.cuts { t.accent } else { t.warning };
+            painter.text(p + vec2(t.space_6, 0.0), egui::Align2::LEFT_CENTER, app.tr_by_id(level.label), egui::FontId::proportional(t.font_small), colour);
+        }
     }
     let marker = Stroke::new(1.6, t.accent);
     let ops = painted(app);

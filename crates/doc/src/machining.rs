@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
-use solidcraft_machining::{Post, Tool};
+use solidcraft_machining::{Material, Post, Tool};
 use solidcraft_geom::prelude::*;
 
 use crate::{DocError, Expr, ProfileSel, Result};
@@ -166,6 +166,13 @@ pub struct CamSetup {
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<String>,
+    /// The workpiece's material, a copy of the material library's. Absent: the library's material the
+    /// design gives the setup's bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Material>,
+    /// The workpiece's Brinell hardness (HB). Absent: the one the material's cutting data is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardness: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<CamOperation>,
 }
@@ -213,6 +220,8 @@ impl CamSetup {
             post_opts: SetupPostOpts::default(),
             machine: None,
             post: None,
+            material: None,
+            hardness: None,
             operations: Vec::new(),
         }
     }
@@ -244,6 +253,12 @@ impl CamSetup {
         }
         if self.operations.len() > MAX_OPS {
             return Err(DocError::Invalid(format!("a CAM setup has at most {MAX_OPS} operations")));
+        }
+        if let Some(material) = &self.material {
+            material.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
+        }
+        if self.hardness.is_some_and(|h| !(10.0..=1000.0).contains(&h)) {
+            return Err(DocError::Invalid("the workpiece hardness must be 10 to 1000 HB".into()));
         }
         if self.model_bodies.len() > 256 {
             return Err(DocError::Invalid("a CAM setup has at most 256 model bodies".into()));
@@ -670,6 +685,8 @@ pub enum CamGeometry {
     Polygons { regions: Vec<PolygonRegion> },
     /// The outline of the setup's stock seen along the tool axis (face milling's default).
     StockTop,
+    /// The setup's part: its bodies, cut in slices. Roughing clears everything around and inside them.
+    Model,
     /// Single body edges, joined end to end into open or closed chains (a contour operation
     /// follows them; the tool is on the left or right of their direction).
     Edges { edges: Vec<CamEdgeRef> },
@@ -773,7 +790,7 @@ impl CamGeometry {
                 }
                 Ok(())
             }
-            CamGeometry::StockTop => Ok(()),
+            CamGeometry::StockTop | CamGeometry::Model => Ok(()),
             CamGeometry::Edges { edges } => {
                 if edges.is_empty() || edges.len() > MAX_REGIONS {
                     return Err(DocError::Invalid(format!("an operation needs 1 to {MAX_REGIONS} edges")));
@@ -959,6 +976,103 @@ pub struct CamAdaptiveParams {
     pub region: CamClearRegion,
 }
 
+/// How a roughing operation gets down into full material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamEntryKind {
+    /// The gentlest that fits: where there is no material, then winding down, then a ramp.
+    #[default]
+    Auto,
+    Helix,
+    Ramp,
+    /// Beside the stock, or into a bore that is already there.
+    Open,
+    Plunge,
+}
+
+/// Roughing: cutting data and path are worked out from the tool, the material and the pace. The values
+/// held here as `Option` are the ones typed instead of the worked out ones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamRoughParams {
+    /// From 0 (gentle: a weak clamping, a fragile part) to 1 (fast: a firm one).
+    pub pace: f64,
+    #[serde(default = "true_val")]
+    pub climb: bool,
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave: Expr,
+    #[serde(default = "zero_mm")]
+    pub stock_to_leave_axial: Expr,
+    #[serde(default = "tol_mm")]
+    pub tolerance: Expr,
+    /// Picked outlines: inside them or around them.
+    #[serde(default, skip_serializing_if = "CamClearRegion::is_pocket")]
+    pub region: CamClearRegion,
+    /// Cut only what the operations before it have left of the stock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rest: bool,
+    /// The part's slopes: levels this far apart are cut upwards after every full depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_up: Option<Expr>,
+    #[serde(default)]
+    pub entry: CamEntryKind,
+    /// How steep the way down is; absent: the tool's, else 3 degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_angle: Option<Expr>,
+    /// The winding way down widens towards the top by this angle.
+    pub taper: Expr,
+    /// m/min, mm
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutting_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_per_tooth: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_feed_per_tooth: Option<f64>,
+}
+
+impl CamRoughParams {
+    fn validate(&self) -> Result<()> {
+        if !(0.0..=1.0).contains(&self.pace) {
+            return Err(DocError::Invalid("the pace must be between 0 (gentle) and 1 (fast)".into()));
+        }
+        check_expr(&self.stock_to_leave, "stock_to_leave")?;
+        check_expr(&self.stock_to_leave_axial, "stock_to_leave_axial")?;
+        check_expr(&self.tolerance, "tolerance")?;
+        check_expr(&self.taper, "taper")?;
+        for (e, label) in [(&self.step_up, "step_up"), (&self.entry_angle, "entry_angle")] {
+            if let Some(e) = e {
+                check_expr(e, label)?;
+            }
+        }
+        if [self.cutting_speed, self.feed_per_tooth, self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
+            return Err(DocError::Invalid("cutting speeds and feeds per tooth must be above 0".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Default roughing params: the middle of the slider.
+pub fn default_rough_params() -> CamRoughParams {
+    CamRoughParams {
+        pace: 0.5,
+        climb: true,
+        stock_to_leave: zero_mm(),
+        stock_to_leave_axial: zero_mm(),
+        tolerance: tol_mm(),
+        region: CamClearRegion::Pocket,
+        rest: false,
+        step_up: None,
+        entry: CamEntryKind::Auto,
+        entry_angle: None,
+        taper: Expr::new("3 deg"),
+        cutting_speed: None,
+        feed_per_tooth: None,
+        entry_speed: None,
+        entry_feed_per_tooth: None,
+    }
+}
+
 /// How face milling covers its region.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1099,6 +1213,85 @@ fn chip_mm() -> Expr {
     Expr::new("0.5 mm")
 }
 
+/// A picked height on the model. It is found again whenever the operation is planned, so it
+/// follows the model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamHeightPick {
+    Face(CamFaceRef),
+    /// A point of an edge: `along` runs from 0 (its start) to 1 (its end).
+    Edge { edge: CamEdgeRef, along: f64 },
+    /// A fixed point in the model, for a point that belongs to no body.
+    At([f64; 3]),
+}
+
+/// What a height of an operation is measured from, along the setup's tool axis.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamHeightFrom {
+    /// The setup's work zero.
+    #[default]
+    Zero,
+    /// The raw stock.
+    StockTop,
+    StockBottom,
+    /// The finished part.
+    ModelTop,
+    ModelBottom,
+    /// The geometry the operation works on: its lowest point for the bottom height, its highest
+    /// point for the others.
+    Geometry,
+    /// Other heights of the same operation.
+    Top,
+    Bottom,
+    Retract,
+    Point(CamHeightPick),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CamHeightsFrom {
+    #[serde(default)]
+    pub clearance: CamHeightFrom,
+    #[serde(default)]
+    pub retract: CamHeightFrom,
+    #[serde(default)]
+    pub top: CamHeightFrom,
+    #[serde(default)]
+    pub bottom: CamHeightFrom,
+}
+
+impl CamHeightsFrom {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// A height may only be measured from one below it in the list clearance, retract, top,
+    /// bottom, or the bottom from the top: never from itself or in a circle.
+    pub fn validate(&self) -> Result<()> {
+        use CamHeightFrom as From;
+        if self.retract == From::Retract || matches!(self.top, From::Top | From::Retract) || matches!(self.bottom, From::Bottom | From::Retract) {
+            return Err(DocError::Invalid("a CAM height is measured from itself or from a height above it".into()));
+        }
+        if self.top == From::Bottom && self.bottom == From::Top {
+            return Err(DocError::Invalid("the top and the bottom height are measured from each other".into()));
+        }
+        for from in [&self.clearance, &self.retract, &self.top, &self.bottom] {
+            let fine = match from {
+                From::Point(CamHeightPick::At(at)) => at.iter().all(|v| v.is_finite()),
+                From::Point(CamHeightPick::Face(face)) => !face.body.is_empty() && face.at.iter().all(|v| v.is_finite()),
+                From::Point(CamHeightPick::Edge { edge, along }) => {
+                    !edge.body.is_empty() && edge.at.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(along)
+                }
+                _ => true,
+            };
+            if !fine {
+                return Err(DocError::Invalid("a picked CAM height is not valid".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Heights and feeds as expressions (`depth + 1 mm`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CamCut {
@@ -1109,6 +1302,9 @@ pub struct CamCut {
     #[serde(default = "zero_mm")]
     pub top: Expr,
     pub bottom: Expr,
+    /// What each height is measured from; the height's expression is the distance above it.
+    #[serde(default, skip_serializing_if = "CamHeightsFrom::is_default")]
+    pub from: CamHeightsFrom,
     pub stepdown: Expr,
     #[serde(default = "feed_mm")]
     pub feed: Expr,
@@ -1205,6 +1401,15 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         coolant: bool,
     },
+    Rough {
+        name: String,
+        tool: u32,
+        geometry: CamGeometry,
+        params: CamRoughParams,
+        cut: CamCut,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coolant: bool,
+    },
     Face {
         name: String,
         tool: u32,
@@ -1246,6 +1451,7 @@ impl CamOperation {
             CamOperation::Contour { name, .. }
             | CamOperation::Pocket { name, .. }
             | CamOperation::Adaptive { name, .. }
+            | CamOperation::Rough { name, .. }
             | CamOperation::Face { name, .. }
             | CamOperation::Drill { name, .. }
             | CamOperation::Chamfer { name, .. } => name,
@@ -1257,6 +1463,7 @@ impl CamOperation {
             CamOperation::Contour { tool, .. }
             | CamOperation::Pocket { tool, .. }
             | CamOperation::Adaptive { tool, .. }
+            | CamOperation::Rough { tool, .. }
             | CamOperation::Face { tool, .. }
             | CamOperation::Drill { tool, .. }
             | CamOperation::Chamfer { tool, .. } => *tool,
@@ -1268,6 +1475,7 @@ impl CamOperation {
             CamOperation::Contour { geometry, .. }
             | CamOperation::Pocket { geometry, .. }
             | CamOperation::Adaptive { geometry, .. }
+            | CamOperation::Rough { geometry, .. }
             | CamOperation::Face { geometry, .. }
             | CamOperation::Drill { geometry, .. }
             | CamOperation::Chamfer { geometry, .. } => geometry,
@@ -1279,6 +1487,7 @@ impl CamOperation {
             CamOperation::Contour { cut, .. }
             | CamOperation::Pocket { cut, .. }
             | CamOperation::Adaptive { cut, .. }
+            | CamOperation::Rough { cut, .. }
             | CamOperation::Face { cut, .. }
             | CamOperation::Drill { cut, .. }
             | CamOperation::Chamfer { cut, .. } => cut,
@@ -1292,6 +1501,7 @@ impl CamOperation {
         }
         self.geometry().validate()?;
         let cut = self.cut();
+        cut.from.validate()?;
         check_expr(&cut.clearance, "clearance")?;
         check_expr(&cut.retract, "retract")?;
         check_expr(&cut.top, "top")?;
@@ -1326,6 +1536,12 @@ impl CamOperation {
                 check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
                 check_expr(&params.tolerance, "tolerance")?;
                 check_spindle(*spindle_rpm)?;
+            }
+            CamOperation::Rough { params, geometry, .. } => {
+                params.validate()?;
+                if *geometry == CamGeometry::Model && params.region == CamClearRegion::Outside {
+                    return Err(DocError::Invalid("roughing the part has no outline to stay outside of".into()));
+                }
             }
             CamOperation::Drill { params, spindle_rpm, .. } => {
                 check_expr(&params.peck, "peck")?;
@@ -1457,6 +1673,7 @@ pub fn default_cut(bottom: Expr, stepdown: Expr) -> CamCut {
         retract: retract_mm(),
         top: zero_mm(),
         bottom,
+        from: CamHeightsFrom::default(),
         stepdown,
         feed: feed_mm(),
         plunge_feed: plunge_mm(),

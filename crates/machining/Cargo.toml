@@ -17,6 +17,8 @@ cad-values = { workspace = true }
 # cross-compile for wasm32 with the WASI SDK toolchain (see the wasm job).
 raygeo = "=1.73.0"
 serde = { workspace = true }
+# The Voronoi diagram of a pocket's boundary samples, whose inner edges are its centre line.
+spade = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

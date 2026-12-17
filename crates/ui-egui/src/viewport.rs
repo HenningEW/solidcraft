@@ -9424,6 +9424,9 @@ fn highlight_geometry_key_with(app: &SolveApp, model_key: u64, selected: &[Sel])
     app.session.uid.hash(&mut h);
     app.session.revision.hash(&mut h);
     (std::sync::Arc::as_ptr(&crate::open_meshing::shown_world(app)) as usize).hash(&mut h);
+    // What the Manufacture workspace draws takes its colours before the highlight does: a highlight
+    // kept from before it came or went has other colours at those places of the palette.
+    crate::manufacture::hash_drawn(app, &mut h);
     selected.len().hash(&mut h);
     for item in selected {
         hash_sel(item, &mut h);
@@ -9622,10 +9625,6 @@ fn highlight_key_with_projection_and_scene(app: &SolveApp, model_key: u64, route
     for p in preview_points(app) {
         [p.x, p.y, p.z].map(f64::to_bits).hash(&mut h);
     }
-    // The Manufacture stock (follows its setup window live).
-    crate::manufacture::stock_preview(app).map(|(lo, hi)| (lo.map(f64::to_bits), hi.map(f64::to_bits))).hash(&mut h);
-    crate::manufacture::zero_preview(app).map(|(at, offset)| (at.map(f64::to_bits), offset)).hash(&mut h);
-    crate::manufacture::frame_preview(app).map(|f| f.map(|v| v.map(f64::to_bits))).hash(&mut h);
     // The routes' centrelines follow the shown placements (a drag moves them) and the routes
     // themselves (a command makes or edits one), so both belong to the key.
     routes.len().hash(&mut h);
@@ -10193,6 +10192,7 @@ fn build_highlight_with_projection(app: &SolveApp, routes: &[(String, Vec<Vec3>)
         // The Manufacture workspace's stock, a glass block round the part (never picked).
         crate::manufacture::draw_stock(&mut sc, app);
         crate::manufacture::draw_zero(&mut sc, app);
+        crate::manufacture::draw_heights(&mut sc, app);
         // The Origin item whose Browser row is under the pointer (#15658): a drawn one lights up
         // below; a hidden one is drawn lit for the hover only, and stays out of the pick lists.
         // A hidden axis joins the drawn ones below and is drawn as they are, lit.

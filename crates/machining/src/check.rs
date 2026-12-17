@@ -93,6 +93,11 @@ pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
                     return fail(i, "a dwell must be 0 seconds or longer");
                 }
             }
+            Move::Spindle { rpm } => {
+                if !(rpm > 0.0) || !(rpm <= 1.0e6) {
+                    return fail(i, "the spindle speed must be above 0");
+                }
+            }
             Move::Compensate { mode, d } => {
                 if mode != CompMode::Off && d == 0 {
                     return fail(i, "cutter compensation needs the tool's offset number");

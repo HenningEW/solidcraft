@@ -1,0 +1,638 @@
+//! Roughing (`machining.op.rough`): cutting data from the tool, the setup's material and machine and
+//! the pace; picked outlines, or the setup's part cut in exact slices; and the stock as the operations
+//! before this one have left it.
+
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
+
+use cad_values::{Loop2, Plane, Region2, Vec2, Vec3};
+use serde_json::{Value, json};
+use solidcraft_doc::Expr;
+use solidcraft_doc::expr::Kind;
+use solidcraft_doc::machining::{CamClearRegion, CamCut, CamEntryKind, CamGeometry, CamRoughParams, CamSetup, default_rough_params};
+use solidcraft_geom::prelude::*;
+use solidcraft_kernel::{BoolOp, FaceSurface};
+use solidcraft_machining::{
+    AutoData, AutoNote, ClearParams, Cut, Entry, EntryKind, Feeds, Field, Heights, Linking, MachineLimits, RoughLevel, Roughed, Tool, ToolKind, Toolpath, Typed,
+    rough, rough_data, rough_stepdown,
+};
+
+use super::machining::{WorkFrame, eval_len, resolve_geometry, setup_material, stock_local, stock_outline, work_frame};
+use crate::params::{bad, bool_, expr, num, str_};
+use crate::{Result, Session};
+
+type Found<T> = std::result::Result<T, String>;
+
+/// Slices through curved or sloped bodies are at most this far apart (mm); a widest place between two
+/// slices is missed by no more than a few thousandths on any radius a cutter can follow.
+const SLICE: f64 = 0.5;
+const MAX_SLICES: f64 = 400.0;
+/// How far beside a flat face a slice is taken (mm).
+const BESIDE: f64 = 1.0e-3;
+const JOIN: f64 = 1.0e-6;
+/// Roughing plans kept, so showing, posting and changing a later operation do not plan them again.
+const KEPT: usize = 12;
+
+/// The operations of a setup already planned, in program order: what is left of the stock for the next.
+#[derive(Default)]
+pub(super) struct Done {
+    pub paths: Vec<(Toolpath, Tool, bool)>,
+}
+
+impl Done {
+    /// Takes away what the operations before have cut; only bores with `bores`.
+    fn cut(&self, field: &mut Field, bores: bool) -> Found<()> {
+        for (path, tool, drills) in &self.paths {
+            // The shape of a tap or a spot drill is no bore to go down in.
+            if (*drills || !bores) && tool.kind != ToolKind::Tap {
+                field.run(path, tool).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The roughing parameters of `machining.op.rough`.
+pub(super) fn params(cmd: &str, p: &Value, model: bool) -> Result<CamRoughParams> {
+    let mut out = default_rough_params();
+    if let Some(pace) = num(p, "pace") {
+        out.pace = pace;
+    }
+    if let Some(v) = bool_(p, "climb") {
+        out.climb = v;
+    }
+    for (key, slot) in [("stock_to_leave", &mut out.stock_to_leave), ("stock_to_leave_axial", &mut out.stock_to_leave_axial), ("tolerance", &mut out.tolerance), ("taper", &mut out.taper)] {
+        if let Some(v) = expr(p, key) {
+            *slot = v;
+        }
+    }
+    out.region = match str_(p, "region") {
+        None | Some("pocket") => CamClearRegion::Pocket,
+        Some("outside") => CamClearRegion::Outside,
+        Some(other) => return Err(bad(cmd, format!("`region` must be pocket or outside (not `{other}`)"))),
+    };
+    out.rest = bool_(p, "rest").unwrap_or(model);
+    out.step_up = expr(p, "step_up").filter(|e| !e.as_str().trim().is_empty());
+    out.entry = match str_(p, "entry") {
+        None | Some("auto") => CamEntryKind::Auto,
+        Some("helix") => CamEntryKind::Helix,
+        Some("ramp") => CamEntryKind::Ramp,
+        Some("open") => CamEntryKind::Open,
+        Some("plunge") => CamEntryKind::Plunge,
+        Some(other) => return Err(bad(cmd, format!("`entry` must be auto, helix, ramp, open or plunge (not `{other}`)"))),
+    };
+    out.entry_angle = expr(p, "entry_angle").filter(|e| !e.as_str().trim().is_empty());
+    for (key, slot) in [
+        ("cutting_speed", &mut out.cutting_speed),
+        ("feed_per_tooth", &mut out.feed_per_tooth),
+        ("entry_speed", &mut out.entry_speed),
+        ("entry_feed_per_tooth", &mut out.entry_feed_per_tooth),
+    ] {
+        *slot = num(p, key);
+    }
+    Ok(out)
+}
+
+/// The depth per pass when none is given.
+pub(super) fn default_stepdown(s: &Session, setup: &CamSetup, tool: &Tool) -> Expr {
+    let material = setup_material(s, setup, &super::machining_materials::library().materials);
+    Expr::new(format!("{} mm", (rough_stepdown(tool, material.as_ref().map(|m| m.id.as_str())) * 1.0e4).round() / 1.0e4))
+}
+
+/// What the setup's machine can do.
+fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f64>) {
+    let Some(m) = setup.machine.as_deref().and_then(super::machining_machines::find) else { return Default::default() };
+    (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
+}
+
+fn angle(s: &Session, e: &Expr, key: &str) -> Found<f64> {
+    s.doc.eval(e.as_str(), Kind::Angle).map_err(|err| format!("{key}: {err}"))
+}
+
+/// The cutting data of a roughing operation, `depth` mm per pass.
+fn data(s: &Session, setup: &CamSetup, tool: &Tool, p: &CamRoughParams, depth: f64) -> Found<AutoData> {
+    let material = setup_material(s, setup, &super::machining_materials::library().materials);
+    let typed = Typed {
+        speed: p.cutting_speed,
+        feed_per_tooth: p.feed_per_tooth,
+        entry_speed: p.entry_speed,
+        entry_feed_per_tooth: p.entry_feed_per_tooth,
+        entry_angle: p.entry_angle.as_ref().map(|e| angle(s, e, "entry_angle").map(f64::to_degrees)).transpose()?,
+        angle: None,
+    };
+    rough_data(tool, material.as_ref(), setup.hardness, p.pace, depth, &typed, &machine(setup).0).map_err(|e| e.to_string())
+}
+
+/// The cutting data the operation an open window describes would get (the parameters of
+/// `machining.op.rough`, with the tool as `machining.tool.define` takes it in `tool`).
+pub fn planned_rough(s: &Session, p: &Value) -> Found<AutoData> {
+    let cmd = "machining.op.rough";
+    let setup = s.doc.machining.setup(str_(p, "setup").unwrap_or_default()).ok_or("there is no setup")?;
+    let tool: Tool = serde_json::from_value(p["tool"].clone()).map_err(|e| format!("tool: {e}"))?;
+    let params = params(cmd, p, false).map_err(|e| e.to_string())?;
+    let depth = match expr(p, "stepdown") {
+        Some(e) => eval_len(s, &e, "stepdown")?,
+        None => rough_stepdown(&tool, None),
+    };
+    data(s, setup, &tool, &params, depth)
+}
+
+/// A note about the cutting data as a warning text; `None` where nothing has to be done.
+fn note(note: AutoNote) -> Option<&'static str> {
+    Some(match note {
+        AutoNote::NoMaterial => "the setup has no material: the tool's general cutting data was taken, without knowing the load",
+        AutoNote::NoPreset => "the tool has no cutting data for the setup's material: its general data was taken",
+        AutoNote::FromMaterial => "the tool has no cutting data: guide values of the material were taken",
+        AutoNote::HardnessOutside => "the hardness is beyond the material's table: check the cutting speed",
+        AutoNote::PowerLimited => "the spindle's power limits this pass: a smaller depth per pass may be faster",
+        AutoNote::DeeperThanFlutes => "the pass is deeper than the tool's flutes",
+        AutoNote::RpmLimited | AutoNote::FeedLimited | AutoNote::NoForce => return None,
+    })
+}
+
+/// A planned roughing operation.
+pub(super) struct Made {
+    pub path: Toolpath,
+    pub rpm: f64,
+    pub peak: f64,
+    pub minutes: f64,
+    pub warnings: Vec<String>,
+}
+
+/// Plans a roughing operation in what `done` has left of the stock.
+pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &CamRoughParams, cut: &CamCut, tool: &Tool, done: &Done) -> Found<Made> {
+    let text = |e: solidcraft_machining::CamError| e.to_string();
+    let heights = super::machining_heights::resolve(s, setup, geometry, cut)?;
+    heights.validate().map_err(text)?;
+    let stepdown = eval_len(s, &cut.stepdown, "stepdown")?;
+    let axial = eval_len(s, &p.stock_to_leave_axial, "stock_to_leave_axial")?;
+    if !(stepdown > 0.0) || !(axial >= 0.0) {
+        return Err("the stepdown must be above 0 and the stock to leave at least 0".into());
+    }
+    let floor = heights.bottom + axial;
+    if !(heights.top > floor + 1e-6) {
+        return Err("the top is not above the bottom: there is nothing to clear".into());
+    }
+    let passes = ((heights.top - floor) / stepdown - 1e-9).ceil().max(1.0);
+    if passes > 2_000.0 {
+        return Err("more than 2000 depth passes: the stepdown is too small".into());
+    }
+    let passes = passes as usize;
+    let depth = (heights.top - floor) / passes as f64;
+    let main: Vec<f64> = (1..=passes).map(|k| if k == passes { floor } else { heights.top - depth * k as f64 }).collect();
+
+    let data = data(s, setup, tool, p, depth)?;
+    let (_, acceleration, rapid) = machine(setup);
+    let clear = ClearParams {
+        pace: p.pace,
+        max_angle: Some(data.angle),
+        climb: p.climb,
+        stock_to_leave: eval_len(s, &p.stock_to_leave, "stock_to_leave")?,
+        tolerance: eval_len(s, &p.tolerance, "tolerance")?,
+        max_feed: machine(setup).0.max_feed,
+        acceleration,
+        rapid,
+        ..ClearParams::default()
+    };
+    let entry = Entry {
+        kind: match p.entry {
+            CamEntryKind::Auto => EntryKind::Auto,
+            CamEntryKind::Helix => EntryKind::Helix,
+            CamEntryKind::Ramp => EntryKind::Ramp,
+            CamEntryKind::Open => EntryKind::Hole,
+            CamEntryKind::Plunge => EntryKind::Plunge,
+        },
+        angle: data.entry_angle.to_radians(),
+        taper: angle(s, &p.taper, "taper")?,
+        feed: Some(data.entry_feed),
+        speeds: Some((data.entry_rpm, data.rpm)),
+    };
+    let one = Cut {
+        heights: Heights { bottom: floor, ..heights },
+        feeds: Feeds { cut: data.feed, plunge: data.entry_feed },
+        stepdown,
+        link: Linking { stay_down: false, lift: 0.0, lift_feed: false },
+    };
+
+    let frame = work_frame(setup)?;
+    let stock = stock_local(setup, &frame);
+    let model = *geometry == CamGeometry::Model;
+    let outline = if model || p.region == CamClearRegion::Outside { Some(stock_outline(setup)?) } else { None };
+    let levels = if model {
+        let step_up = p.step_up.as_ref().map(|e| eval_len(s, e, "step_up")).transpose()?.filter(|v| *v > 1e-6);
+        part_levels(s, setup, &frame, heights.top, &main, axial, step_up)?
+    } else {
+        let regions = resolve_geometry(s, setup, geometry)?;
+        let mut above = heights.top;
+        main.iter()
+            .map(|z| {
+                let up = std::mem::replace(&mut above, *z);
+                let open = p.region == CamClearRegion::Outside;
+                let (pockets, parts) = if open { (Vec::new(), regions.clone()) } else { (regions.clone(), Vec::new()) };
+                RoughLevel { z: *z, above: up, pockets, parts, open }
+            })
+            .collect()
+    };
+    let mut field = if p.rest || model {
+        let (lo, hi) = stock.ok_or("the setup has no stock (machining.setup with a stock first)")?;
+        Field::new(Vec3::new(lo[0], lo[1], lo[2].min(floor) - 1.0), Vec3::new(hi[0], hi[1], hi[2]), tool.radius()).map_err(text)?
+    } else {
+        // Only what was picked counts: solid material from the top down.
+        let picked: Vec<&Region2> = outline.iter().chain(levels.iter().take(1).flat_map(|l| &l.pockets)).collect();
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for q in picked.iter().flat_map(|r| r.outer.polyline(0.05)) {
+            (lo, hi) = (Vec2::new(lo.x.min(q.x), lo.y.min(q.y)), Vec2::new(hi.x.max(q.x), hi.y.max(q.y)));
+        }
+        Field::new(Vec3::new(lo.x, lo.y, floor - 1.0), Vec3::new(hi.x, hi.y, heights.top), tool.radius()).map_err(text)?
+    };
+    done.cut(&mut field, !(p.rest || model))?;
+
+    let made = planned(&levels, outline.as_ref(), field, tool, &clear, &entry, &one)?;
+    if made.path.moves.is_empty() {
+        return Err("there is no material left that this tool reaches".into());
+    }
+    let mut warnings: Vec<String> = data.notes.iter().filter_map(|n| note(*n)).map(String::from).collect();
+    if made.plunged && p.entry != CamEntryKind::Plunge {
+        warnings.push("there is no room to wind or ramp down at some place: the tool goes straight down there".into());
+    }
+    if made.dives > 0 {
+        warnings.push(format!("the cutter goes straight down into material in {} places: do not run this path", made.dives));
+    }
+    if made.missed > 0.0 {
+        warnings.push(format!("material is left standing that this tool could reach ({:.0} mm² over all depths): check the path, or rough the rest with another operation", made.missed.max(1.0)));
+    }
+    Ok(Made { path: made.path, rpm: data.rpm, peak: made.peak, minutes: made.minutes, warnings })
+}
+
+/// [`rough`], with the last plans kept.
+fn planned(levels: &[RoughLevel], outline: Option<&Region2>, mut field: Field, tool: &Tool, clear: &ClearParams, entry: &Entry, cut: &Cut) -> Found<Roughed> {
+    static PLANS: Mutex<VecDeque<(u64, Roughed)>> = Mutex::new(VecDeque::new());
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{levels:?}{outline:?}{tool:?}{clear:?}{entry:?}{cut:?}").hash(&mut h);
+    field.digest().hash(&mut h);
+    let key = h.finish();
+    if let Some((_, made)) = PLANS.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key) {
+        return Ok(made.clone());
+    }
+    let made = rough(levels, outline, &mut field, tool, clear, entry, cut).map_err(|e| e.to_string())?;
+    let mut plans = PLANS.lock().unwrap_or_else(PoisonError::into_inner);
+    plans.push_back((key, made.clone()));
+    while plans.len() > KEPT {
+        plans.pop_front();
+    }
+    Ok(made)
+}
+
+/// The depths of roughing the part: every full pass, then upwards the part's flat faces (and, with
+/// `step_up`, its slopes) that lie between it and the pass above.
+fn part_levels(s: &Session, setup: &CamSetup, frame: &WorkFrame, top: f64, main: &[f64], axial: f64, step_up: Option<f64>) -> Found<Vec<RoughLevel>> {
+    let state = s.model.state();
+    let shape = PartShape::of(s, &state, setup, frame)?;
+    let mut order: Vec<(f64, f64)> = Vec::new();
+    let mut above = top;
+    for &z in main {
+        order.push((z, above));
+        let mut between: Vec<f64> = shape.flats.iter().map(|f| f + axial).filter(|f| *f > z + 1e-4 && *f < above - 1e-4).collect();
+        if let Some(step) = step_up.filter(|_| shape.sloped) {
+            let n = ((above - z) / step - 1e-9).ceil().clamp(1.0, 1_000.0) as usize;
+            between.extend((1..n).map(|k| z + (above - z) * k as f64 / n as f64));
+        }
+        between.sort_by(f64::total_cmp);
+        between.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        order.extend(between.into_iter().map(|b| (b, above)));
+        above = z;
+    }
+    if order.len() > 2_000 {
+        return Err("more than 2000 levels: use larger steps".into());
+    }
+    // From the top down, what stands above each level is what the tool must stay out of.
+    let mut down: Vec<usize> = (0..order.len()).collect();
+    down.sort_by(|a, b| order[*b].0.total_cmp(&order[*a].0));
+    let mut shadow = Shadow { shape: &shape, frame, at: f64::INFINITY, regions: Vec::new(), last: Vec::new() };
+    let mut levels: Vec<Option<RoughLevel>> = vec![None; order.len()];
+    for i in down {
+        let (z, above) = order[i];
+        shadow.down_to(z - axial + BESIDE)?;
+        let (parts, pockets) = nested(&shadow.regions);
+        levels[i] = Some(RoughLevel { z, above, pockets, parts, open: true });
+    }
+    Ok(levels.into_iter().flatten().collect())
+}
+
+/// The part seen from the tool.
+struct PartShape<'a> {
+    bodies: Vec<&'a solidcraft_kernel::Body>,
+    /// Work Z of its faces square to the tool axis.
+    flats: Vec<f64>,
+    span: [f64; 2],
+    /// It has faces that are neither flat nor upright.
+    sloped: bool,
+}
+
+impl<'a> PartShape<'a> {
+    fn of(s: &Session, state: &'a solidcraft_doc::ModelState, setup: &CamSetup, frame: &WorkFrame) -> Found<PartShape<'a>> {
+        let mut out = PartShape { bodies: Vec::new(), flats: Vec::new(), span: [0.0; 2], sloped: false };
+        out.span = super::machining::model_span(s, setup, frame).ok_or("the setup has no part to rough")?;
+        for body in state.bodies.iter().filter(|b| setup.model_bodies.is_empty() || setup.model_bodies.contains(&b.name)) {
+            let b = &body.body;
+            if b.is_mesh() {
+                return Err(format!("`{}` is a mesh: roughing needs a solid", body.name));
+            }
+            for face in 0..b.face_count() {
+                let upright = |axis: Vec3| axis.dot(frame.z).abs() > 1.0 - 1e-9;
+                match solidcraft_kernel::face_surface(b, face) {
+                    Some(FaceSurface::Plane { normal, point }) => {
+                        if upright(normal.vec()) {
+                            out.flats.push(frame.local(point).z);
+                        } else if normal.vec().dot(frame.z).abs() > 1e-9 {
+                            out.sloped = true;
+                        }
+                    }
+                    Some(FaceSurface::Cylinder { axis, .. }) if upright(axis.vec()) => {}
+                    _ => out.sloped = true,
+                }
+            }
+            out.bodies.push(b);
+        }
+        out.flats.sort_by(f64::total_cmp);
+        out.flats.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        Ok(out)
+    }
+}
+
+/// What the tool must stay out of at one height: every slice of the part from there up, seen from above.
+struct Shadow<'a, 'b> {
+    shape: &'a PartShape<'b>,
+    frame: &'a WorkFrame,
+    at: f64,
+    regions: Vec<Region2>,
+    last: Vec<Vec<Region2>>,
+}
+
+impl Shadow<'_, '_> {
+    /// Goes down to the height `z`.
+    fn down_to(&mut self, z: f64) -> Found<()> {
+        let [low, high] = self.shape.span;
+        let from = self.at.min(high + BESIDE);
+        let mut cuts: Vec<f64> = vec![z];
+        // A flat face changes the slice: just above and just below it.
+        cuts.extend(self.shape.flats.iter().flat_map(|f| [f + BESIDE, f - BESIDE]));
+        if self.shape.sloped && from > z {
+            let step = SLICE.max((high - low) / MAX_SLICES);
+            let n = ((from - z) / step).ceil().clamp(1.0, MAX_SLICES) as usize;
+            cuts.extend((1..n).map(|k| z + (from - z) * k as f64 / n as f64));
+        }
+        cuts.retain(|c| *c >= z && *c < self.at && *c > low && *c < high);
+        cuts.sort_by(|a, b| b.total_cmp(a));
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 0.2 * BESIDE);
+        self.last.resize(self.shape.bodies.len(), Vec::new());
+        for c in cuts {
+            let plane = Plane { origin: self.frame.o + self.frame.z * c, x: self.frame.x, y: self.frame.y };
+            for (body, last) in self.shape.bodies.iter().zip(&mut self.last) {
+                let slice = solidcraft_kernel::plane_section_regions(body, &plane, JOIN).map_err(|e| format!("the part cannot be sliced at Z {c:.3}: {e}"))?;
+                if slice.is_empty() || same(&slice, last) {
+                    continue;
+                }
+                self.regions = if self.regions.is_empty() {
+                    slice.clone()
+                } else {
+                    solidcraft_kernel::planar_regions_boolean(&self.regions, &slice, BoolOp::Union, JOIN)
+                        .map_err(|e| format!("the part's slices cannot be joined at Z {c:.3}: {e}"))?
+                };
+                *last = slice;
+            }
+        }
+        self.at = z;
+        Ok(())
+    }
+}
+
+/// Whether two slices are the same outline: as many loops, each with the same size and place.
+fn same(a: &[Region2], b: &[Region2]) -> bool {
+    let marks = |regions: &[Region2]| -> Vec<[f64; 5]> {
+        let mut out: Vec<[f64; 5]> = regions
+            .iter()
+            .flat_map(|r| std::iter::once(&r.outer).chain(&r.holes))
+            .map(|l| {
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for q in l.polyline(1.0e-3) {
+                    (lo, hi) = ([lo[0].min(q.x), lo[1].min(q.y)], [hi[0].max(q.x), hi[1].max(q.y)]);
+                }
+                [l.signed_area().abs(), lo[0], lo[1], hi[0], hi[1]]
+            })
+            .collect();
+        out.sort_by(|a, b| a.iter().zip(b).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    };
+    let (a, b) = (marks(a), marks(b));
+    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1.0e-4)
+}
+
+/// The parts that stand free in the stock, and the closed areas inside them, each with the parts that
+/// stand in it as islands.
+fn nested(shadow: &[Region2]) -> (Vec<Region2>, Vec<Region2>) {
+    let first = |l: &Loop2| l.polyline(0.01).first().copied();
+    let held = |part: &Region2, by: &Loop2| first(&part.outer).is_some_and(|q| by.contains(q));
+    let inside = |part: &Region2, skip: usize| shadow.iter().enumerate().any(|(i, other)| i != skip && other.holes.iter().any(|h| held(part, h)));
+    let parts = shadow.iter().enumerate().filter(|(i, part)| !inside(part, *i)).map(|(_, part)| part.clone()).collect();
+    let mut pockets = Vec::new();
+    for (i, part) in shadow.iter().enumerate() {
+        for hole in &part.holes {
+            let in_hole: Vec<&Region2> = shadow.iter().enumerate().filter(|(k, other)| *k != i && held(other, hole)).map(|(_, other)| other).collect();
+            // A part inside a pocket of another island belongs to that one.
+            let direct = in_hole.iter().filter(|a| !in_hole.iter().any(|b| b.holes.iter().any(|h| held(a, h))));
+            pockets.push(Region2 { outer: hole.clone(), holes: direct.map(|r| r.outer.clone()).collect() });
+        }
+    }
+    (parts, pockets)
+}
+
+/// The part of a reply a roughing operation adds.
+pub(super) fn reply(made: &Made) -> Value {
+    json!({"minutes": made.minutes, "peak_angle": made.peak.to_degrees(), "spindle_rpm": made.rpm})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    /// A 60 x 40 x 20 block with a stepped pocket (12 and 6 mm deep) and a boss in it, in stock with 2 mm
+    /// around and 1 mm on top; a 10 mm and a 4 mm end mill.
+    fn part() -> Session {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 60, "width": 40, "height": 20, "body_name": "Teil"}));
+        run(&mut s, "solid.box", json!({"corner": [8, 8, 8], "length": 30, "width": 24, "height": 20, "operation": "cut"}));
+        run(&mut s, "solid.box", json!({"corner": [30, 8, 14], "length": 22, "width": 24, "height": 20, "operation": "cut"}));
+        let preset = json!([{"name": "C45", "material": "c45", "cutting_speed": 120, "feed_per_tooth": 0.05}]);
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 10, "flute_length": 30, "flutes": 4, "presets": preset}));
+        run(&mut s, "machining.tool.define", json!({"number": 2, "diameter": 4, "flute_length": 12, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.02}));
+        run(&mut s, "machining.tool.define", json!({"number": 3, "kind": "drill", "diameter": 12, "flute_length": 40, "spindle_rpm": 2000, "feed": 200}));
+        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [-2, -2, 0], "max": [62, 42, 21]}, "material": "C45"}));
+        s
+    }
+
+    fn field(s: &Session, tools: usize) -> Field {
+        let setup = &s.doc.machining.setups[0];
+        let frame = work_frame(setup).unwrap();
+        let (lo, hi) = stock_local(setup, &frame).unwrap();
+        let mut field = Field::new(Vec3::new(lo[0], lo[1], -21.0), Vec3::new(hi[0], hi[1], hi[2]), 2.0).unwrap();
+        let mut done = Done::default();
+        for op in &setup.operations[..tools] {
+            let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = op else { panic!("not roughing") };
+            let tool = s.doc.machining.tool(*tool).unwrap();
+            let made = build(s, setup, geometry, params, cut, tool, &done).unwrap();
+            done.paths.push((made.path, tool.clone(), false));
+        }
+        done.cut(&mut field, false).unwrap();
+        field
+    }
+
+    #[test]
+    fn roughing_the_part_leaves_only_the_part() {
+        let mut s = part();
+        let common = json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": "5 mm", "stock_to_leave_axial": "0.2 mm", "stock_to_leave": "0.2 mm"});
+        let started = std::time::Instant::now();
+        let reply = run(&mut s, "machining.op.rough", common.clone());
+        println!("grob {:?} {reply}", started.elapsed());
+        assert_eq!(reply["warnings"], json!([]));
+        assert!(reply["peak_angle"].as_f64().is_some_and(|a| a < 100.0), "{reply}");
+        let after = field(&s, 1);
+        for (x, y, z) in [(50.0, 4.0, 0.2), (15.0, 20.0, -11.8), (45.0, 20.0, -5.8), (-1.0, 20.0, -14.8)] {
+            let h = after.height(Vec2::new(x, y));
+            assert!((h - z).abs() < 1e-3, "at {x} {y}: {h}, not {z}");
+        }
+        // The corners wait for a smaller tool, which goes nowhere else.
+        assert!(after.height(Vec2::new(8.5, 8.5)) > 0.0);
+        let mut rest = common;
+        (rest["name"], rest["tool"]) = (json!("Rest"), json!(2));
+        let reply = run(&mut s, "machining.op.rough", rest);
+        println!("rest {reply}");
+        let after = field(&s, 2);
+        assert!((after.height(Vec2::new(9.2, 9.2)) + 11.8).abs() < 1e-3, "{}", after.height(Vec2::new(9.2, 9.2)));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Oben"}));
+        let length = |i: usize| shown["operations"][i]["cut_length"].as_f64().unwrap();
+        assert!(length(1) < 0.7 * length(0), "{} {}", length(0), length(1));
+        // No point of the path enters the part: the field never goes below its surface.
+        for (x, y, z) in [(4.0, 4.0, 0.0), (30.0, 4.0, 0.0), (56.0, 36.0, 0.0), (50.0, 30.0, -6.0), (20.0, 30.0, -12.0)] {
+            assert!(after.height(Vec2::new(x, y)) >= z + 0.199, "cut into the part at {x} {y}");
+        }
+        let code = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "rs274"}));
+        assert!(code["readback"]["within"] == true);
+    }
+
+    /// Before a tool change and at the end of the program the tool is up at the clearance height, the
+    /// higher one of the two operations, whatever the operations are.
+    #[test]
+    fn the_tool_is_up_before_every_tool_change_and_at_the_end() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Teil"}));
+        for (number, diameter) in [(1, 10), (2, 6)] {
+            run(&mut s, "machining.tool.define", json!({"number": number, "diameter": diameter, "flute_length": 20, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+        }
+        run(&mut s, "machining.setup", json!({"name": "Oben", "stock": {"min": [-3, -3, 0], "max": [43, 33, 11]}, "material": "C45"}));
+        let rough = |clearance: f64, tool: u32, name: &str| json!({"setup": "Oben", "name": name, "tool": tool, "top_from": "stock_top", "retract_from": "stock_top", "retract": 2, "clearance_from": "stock_top", "clearance": clearance, "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20});
+        run(&mut s, "machining.op.rough", rough(5.0, 1, "Grob"));
+        run(&mut s, "machining.op.contour", json!({"setup": "Oben", "name": "Kontur", "tool": 2, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 31, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}));
+        run(&mut s, "machining.op.contour", json!({"setup": "Oben", "name": "Schlichten", "tool": 1, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 16, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}));
+        let code = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}))["code"].as_str().unwrap().to_string();
+        let (mut z, mut stops) = (f64::NAN, Vec::new());
+        for line in code.lines().filter(|l| !l.starts_with('(')) {
+            if line.contains("M5") || line.contains("M30") {
+                stops.push(z);
+            }
+            if let Some(word) = line.split_whitespace().find_map(|w| w.strip_prefix('Z')) {
+                z = word.parse().unwrap();
+            }
+        }
+        let stops: Vec<f64> = stops.into_iter().filter(|z| z.is_finite()).collect();
+        assert!(stops.len() >= 3 && stops[0] == 31.0 && stops[1] == 31.0 && stops[2..].iter().all(|z| *z == 16.0), "{stops:?}");
+    }
+
+    /// A half round lying on a plate: never cut into, and followed in steps.
+    #[test]
+    fn round_walls_are_followed_in_steps_and_never_cut_into() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 60, "width": 50, "height": 10, "body_name": "Teil"}));
+        run(&mut s, "solid.cylinder", json!({"base": [10, 25, 10], "axis": [1, 0, 0], "radius": 12, "height": 40, "operation": "join"}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 10, "flute_length": 30, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+        run(&mut s, "machining.setup", json!({"name": "Oben", "stock": {"min": [-1, -1, -3], "max": [61, 51, 23]}, "material": "C45"}));
+        let started = std::time::Instant::now();
+        let reply = run(&mut s, "machining.op.rough", json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20, "pace": 0.5, "step_up": "1 mm"}));
+        println!("rund {:?} {reply}", started.elapsed());
+        assert_eq!(reply["warnings"].as_array().unwrap().len(), 1, "only the missing cutting data: {reply}");
+        let after = field(&s, 1);
+        let mut above = 0.0_f64;
+        for i in 0..40 {
+            let y = 25.0 - 11.9 + 23.8 * f64::from(i) / 39.0;
+            let surface = 10.0 + (144.0 - (y - 25.0) * (y - 25.0)).sqrt();
+            let h = after.height(Vec2::new(30.0, y));
+            // The raster reads the next cell's height on a steep wall.
+            let near = after.height(Vec2::new(30.0, y + (25.0 - y).signum() * 0.1));
+            assert!(h.max(near) > surface - 0.05, "cut into the part at y {y}: {h} under {surface}");
+            above = above.max(if (y - 25.0).abs() < 8.0 { h - surface } else { 0.0 });
+        }
+        assert!(above < 2.1, "{above}");
+        assert!((after.height(Vec2::new(5.0, 5.0)) - 10.0).abs() < 0.01, "{}", after.height(Vec2::new(5.0, 5.0)));
+    }
+
+    /// A round underside: the part ends at the cylinder, not at the corners of a box round its axis,
+    /// along the axes and in a turned setup.
+    #[test]
+    fn heights_from_a_round_part_end_at_the_part() {
+        let mut s = Session::default();
+        run(&mut s, "solid.cylinder", json!({"base": [0, 0, 0], "axis": [1, 0, 0], "radius": 12, "height": 40}));
+        for axis in [[0.0, 0.0, 1.0], [0.0, 0.6, 0.8]] {
+            run(&mut s, "machining.setup", json!({"name": "Rund", "tool_axis": axis}));
+            let setup = super::super::machining::live_setup(&s, "Rund").unwrap();
+            let frame = super::super::machining::work_frame(&setup).unwrap();
+            let [low, high] = super::super::machining::model_span(&s, &setup, &frame).unwrap();
+            assert!((low + 12.0).abs() < 1e-3 && (high - 12.0).abs() < 1e-3, "{axis:?}: {low} to {high}");
+        }
+    }
+
+    #[test]
+    fn a_picked_pocket_is_roughed_by_itself_and_goes_down_in_a_bore() {
+        let mut s = part();
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        let op = |entry: &str| json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "entry": entry});
+        let pace = |s: &mut Session, pace: f64| {
+            let mut p = op("auto");
+            p["pace"] = json!(pace);
+            run(s, "machining.op.rough", p)
+        };
+        let (slow, fast) = (pace(&mut s, 0.0), pace(&mut s, 1.0));
+        assert!(slow["minutes"].as_f64() > fast["minutes"].as_f64() && slow["peak_angle"].as_f64() < fast["peak_angle"].as_f64(), "{slow} {fast}");
+        // Without a bore there is none to go down in.
+        assert!(s.execute("machining.op.rough", &op("open")).is_err());
+        run(&mut s, "machining.op.remove", json!({"setup": "Oben", "name": "Tasche"}));
+        s.execute("machining.op.rough", &op("sideways")).unwrap_err();
+        let data = planned_rough(&s, &json!({"setup": "Oben", "pace": 0.5, "stepdown": "20 mm", "tool": serde_json::to_value(s.doc.machining.tool(1)).unwrap()})).unwrap();
+        assert!(data.catalogue_speed == Some(120.0) && data.speed > 120.0 && data.entry_speed < data.speed && data.notes.is_empty(), "{data:?}");
+        // The design keeps the operation.
+        run(&mut s, "machining.op.rough", op("ramp"));
+        let text = s.doc.to_json();
+        assert!(text.contains("\"rough\"") && text.contains("\"ramp\""));
+    }
+
+    #[test]
+    fn a_full_slot_is_only_warned_about() {
+        let mut s = part();
+        let reply = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Oben", "name": "Nut", "tool": 1, "outer": [[10, 10], [50, 10], [50, 30], [10, 30]], "side": "on", "bottom": -5, "stepdown": 3, "feed": 600}),
+        );
+        assert!(reply["warnings"].to_string().contains("300 instead of 600"), "{reply}");
+        let around = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Oben", "name": "Rand", "tool": 1, "outer": [[0, 0], [60, 0], [60, 40], [0, 40]], "side": "outside", "bottom": -5, "stepdown": 3, "feed": 600}),
+        );
+        assert_eq!(around["warnings"], json!([]), "{around}");
+    }
+}

@@ -1,0 +1,860 @@
+//! Roughing level by level in the material that is really there. Every level says where the cutter
+//! may go; the [`Field`] says what still stands there. A pocket nobody has touched is cleared the
+//! fastest way that keeps the load ([`crate::clear`]). Anywhere else a clearing path is planned and
+//! only the stretches that meet material are kept, so a smaller cutter goes straight to the corners
+//! a larger one left.
+
+use cad_values::{Loop2, Region2, Vec2, Vec3};
+use solidcraft_geom::prelude::*;
+
+use crate::clear::{ClearParams, Strategy, check_params};
+use crate::entry::{Descent, Entry, EntryKind, helix_radius};
+use crate::field::Field;
+use crate::load::{Limits, LoadReport, Stock, measure_in, minutes, set_feeds};
+use crate::offset::Shape;
+use crate::ops::{fit_arcs, outside_ring, prepare_stock};
+use crate::params::{AdaptiveParams, Cut, Heights, mills};
+use crate::path::{MAX_MOVES, Move, Toolpath, arc_sweep};
+use crate::tool::Tool;
+use crate::{CamError, Result, invalid};
+
+/// Less engagement than this is not worth a visit: the rest of a wall already cut (radians, about
+/// 0.5 % of the cutter's diameter).
+const RUN: f64 = 0.15;
+/// A cut this small altogether (radians of engagement times cutter radii of way) is none.
+const GRAIN: f64 = 0.5;
+/// The same for a second visit to a level where more than that was left.
+const FINE: f64 = 0.1;
+/// How far an open level reaches beyond the stock, in cutter radii: the whole cutter fits beside it.
+const MARGIN: f64 = 2.3;
+
+/// One depth to clear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoughLevel {
+    /// The depth, and the one above it (work Z).
+    pub z: f64,
+    pub above: f64,
+    /// Closed areas to clear, up to their walls (the stock to leave comes off them here).
+    pub pockets: Vec<Region2>,
+    /// What stays, for clearing from the outside of the stock; only with `open`.
+    pub parts: Vec<Region2>,
+    pub open: bool,
+}
+
+/// A roughing path and what it asks of the cutter.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Roughed {
+    pub path: Toolpath,
+    /// Largest engagement angle (radians).
+    pub peak: f64,
+    pub minutes: f64,
+    /// Levels or areas where nothing was left to cut.
+    pub skipped: usize,
+    /// Some way down had no room to wind or ramp and goes straight down.
+    pub plunged: bool,
+    /// Places where the cutter would go straight down into material faster than the way down allows: a check
+    /// of the finished path against the material, apart from the planning.
+    pub dives: usize,
+    /// Area (mm², all levels together) where material still stands although the cutter would fit there.
+    pub missed: f64,
+}
+
+/// Clears `levels` (top first) in the material of `field` and takes the result away from it. `outline` is
+/// the stock seen from above, for the open levels.
+#[allow(clippy::too_many_arguments)]
+pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut) -> Result<Roughed> {
+    tool.validate()?;
+    mills(tool)?;
+    entry.validate()?;
+    check_params(params)?;
+    cut.feeds.validate()?;
+    if levels.is_empty() {
+        return invalid("there is no depth to clear");
+    }
+    let lowest = levels.iter().map(|l| l.z).fold(f64::INFINITY, f64::min);
+    let mut heights = Heights { bottom: lowest, ..cut.heights };
+    heights.top = heights.top.max(lowest);
+    heights.validate()?;
+    let mut out = Roughed::default();
+    let slowest = entry.feed.unwrap_or(cut.feeds.plunge);
+    for level in levels {
+        if !(level.above > level.z + 1e-9) {
+            return invalid("the depths must go down");
+        }
+        let one = Cut {
+            heights: Heights { top: level.above.min(heights.retract), bottom: level.z, ..heights },
+            stepdown: (level.above - level.z) * 1.001,
+            ..*cut
+        };
+        if level.open {
+            let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
+            let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.plunged)?;
+            out.skipped += usize::from(planned.is_empty());
+            for one in planned {
+                add(&mut out, Some(one), field, tool, &heights, slowest)?;
+            }
+            let still = |field: &Field| -> Result<f64> {
+                open_ground(level, outline, tool, params)?.iter().map(|region| missed(region, field, level.z, tool, params)).sum()
+            };
+            if still(field)? > 0.0 {
+                for one in around(level, outline, field, tool, params, entry, &one, FINE, &mut out.plunged)? {
+                    add(&mut out, Some(one), field, tool, &heights, slowest)?;
+                }
+                out.missed += still(field)?;
+            }
+        }
+        let pockets = prepare_stock(&fit_arcs(&level.pockets, params.tolerance), params.stock_to_leave, params.tolerance)?;
+        for region in &pockets {
+            let planned = inside(region, field, tool, params, entry, &one, GRAIN, &mut out.plunged)?;
+            let some = planned.is_some();
+            add(&mut out, planned, field, tool, &heights, slowest)?;
+            if some && missed(region, field, level.z, tool, params)? > 0.0 {
+                let planned = inside(region, field, tool, params, entry, &one, FINE, &mut out.plunged)?;
+                if planned.is_some() {
+                    add(&mut out, planned, field, tool, &heights, slowest)?;
+                }
+            }
+            out.missed += missed(region, field, level.z, tool, params)?;
+        }
+    }
+    if !out.path.moves.is_empty() {
+        crate::check::verify(&out.path, &heights)?;
+    }
+    Ok(out)
+}
+
+/// Runs the path through the material and counts the straight ways down into it above `slowest` and the rapids.
+fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64) -> Result<usize> {
+    let mut found = 0;
+    let mut begin = 0;
+    let mut pos: Option<Vec3> = None;
+    for (i, m) in path.moves.iter().enumerate() {
+        let Some(to) = m.target() else { continue };
+        if let Some(from) = pos
+            && to.z < from.z - 1e-9
+            && from.dist(to) < 1.01 * (from.z - to.z)
+            && match *m {
+                Move::Feed { feed, .. } => feed > slowest * 1.001,
+                _ => true,
+            }
+        {
+            // Up to date only as far as the last way down: what was cut since comes first.
+            field.run(&Toolpath { moves: path.moves[begin..i].to_vec() }, tool)?;
+            begin = i - 1;
+            found += usize::from(field.highest(Vec2::new(to.x, to.y), 0.95 * tool.radius()) > to.z + 0.01);
+        }
+        pos = Some(to);
+    }
+    field.run(&Toolpath { moves: path.moves[begin..].to_vec() }, tool)?;
+    Ok(found)
+}
+
+fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut Field, tool: &Tool, heights: &Heights, slowest: f64) -> Result<()> {
+    let Some((path, report)) = planned else {
+        out.skipped += 1;
+        return Ok(());
+    };
+    out.dives += dives(&path, field, tool, slowest)?;
+    if let Some(at) = out.path.moves.iter().rev().find_map(Move::target) {
+        out.path.moves.push(Move::Rapid { to: Vec3::new(at.x, at.y, heights.clearance) });
+    }
+    out.path.moves.extend(path.moves);
+    out.peak = out.peak.max(report.peak);
+    out.minutes += report.minutes;
+    if out.path.moves.len() > MAX_MOVES {
+        return Err(CamError::TooLarge(format!("the toolpath has more than {MAX_MOVES} moves")));
+    }
+    Ok(())
+}
+
+/// The material above `z` in `region` that the cutter's centre could stand over (mm²).
+fn missed(region: &Region2, field: &Field, z: f64, tool: &Tool, params: &ClearParams) -> Result<f64> {
+    let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
+    let mut stock = Stock::new(&shape, tool.radius())?;
+    stock.keep(|p| field.height(p) > z + 1e-3 && shape.dist(p) >= 1.1 * tool.radius());
+    let area = stock.area();
+    // A sliver between two loops is no ground left out.
+    Ok(if area > 0.1 * tool.radius() * tool.radius() { area } else { 0.0 })
+}
+
+fn limits(params: &ClearParams) -> Limits {
+    Limits { max_feed: params.max_feed, acceleration: params.acceleration }
+}
+
+/// One closed area: its stock to leave is already off the walls.
+#[allow(clippy::too_many_arguments)]
+fn inside(region: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, plunged: &mut bool) -> Result<Option<(Toolpath, LoadReport)>> {
+    let r = tool.radius();
+    let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
+    let mut stock = Stock::new(&shape, r)?;
+    let whole = stock.count().max(1);
+    let z = cut.heights.bottom;
+    stock.keep(|p| field.height(p) > z + 1e-3);
+    if stock.area() < 1e-3 * r * r {
+        return Ok(None);
+    }
+    // All of it there: the pocket needs no picture of the material.
+    let fresh = stock.count() == whole;
+    planned(region, &shape, &stock, fresh, tool, params, entry, cut, grain, plunged)
+}
+
+/// Loops along the centre line of `region` through the material of `stock`; the adaptive planner only where
+/// it is asked for or loops do not fit.
+#[allow(clippy::too_many_arguments)]
+fn planned(
+    region: &Region2,
+    shape: &Shape,
+    stock: &Stock,
+    fresh: bool,
+    tool: &Tool,
+    params: &ClearParams,
+    entry: &Entry,
+    cut: &Cut,
+    grain: f64, plunged: &mut bool,
+) -> Result<Option<(Toolpath, LoadReport)>> {
+    let r = tool.radius();
+    let angle = params.angle();
+    let adaptive = || {
+        let p = AdaptiveParams { stepover: r * (1.0 - angle.cos()), climb: params.climb, stock_to_leave: 0.0, stock_to_leave_axial: 0.0, tolerance: params.tolerance };
+        crate::ops::adaptive(std::slice::from_ref(region), tool, &p, cut).map(|path| (path, false))
+    };
+    let loops = || crate::clear::trochoidal(region, r, angle, params, entry, cut, (!fresh).then_some(stock)).map(|path| (path, true));
+    let made = match params.strategy {
+        Strategy::Adaptive => adaptive(),
+        Strategy::Trochoidal => loops(),
+        Strategy::Auto if entry.kind == EntryKind::Hole => loops(),
+        Strategy::Auto => loops().or_else(|e| adaptive().map(|(path, _)| (path, false)).map_err(|_| e)),
+    };
+    #[cfg(test)]
+    if let Err(e) = &made {
+        println!("not planned: {e}");
+    }
+    let (path, own) = match made {
+        Ok(made) => made,
+        // No room for the cutter: a wider one leaves such areas all the time.
+        Err(CamError::Invalid(_)) if !fresh || shape.offset(r).is_ok_and(|walls| walls.is_empty()) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    finish(path, own, &|q| shape.clear(q, r), stock, tool, params, entry, cut, grain, plunged)
+}
+
+/// Where the cutter may go on an open level.
+fn open_ground(level: &RoughLevel, outline: &Region2, tool: &Tool, params: &ClearParams) -> Result<Vec<Region2>> {
+    // Beside the stock there is only air: a box around it has corners the centre line runs out into,
+    // where the cutter goes down.
+    let (lo, hi) = Shape::from_regions(std::slice::from_ref(outline), params.tolerance)?.bounds();
+    let around = Region2 { outer: Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]), holes: Vec::new() };
+    outside_ring(&level.parts, &around, tool, MARGIN, params.stock_to_leave, params.tolerance)
+}
+
+/// The ground around the parts, from the outside in; without parts the whole top of the stock. The
+/// cutter may leave the stock on every side.
+#[allow(clippy::too_many_arguments)]
+fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, plunged: &mut bool) -> Result<Vec<(Toolpath, LoadReport)>> {
+    let (r, z) = (tool.radius(), level.z);
+    let mut out = Vec::new();
+    for region in open_ground(level, outline, tool, params)? {
+        let shape = Shape::from_regions(std::slice::from_ref(&region), params.tolerance)?;
+        let mut stock = Stock::new(&shape, r)?;
+        stock.keep(|p| field.height(p) > z + 1e-3);
+        if stock.area() >= 1e-3 * r * r {
+            out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, plunged)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps what cuts, with gentle ways down (`own`: the path has them already) and feeds that follow the load.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    path: Toolpath,
+    own: bool,
+    free: &dyn Fn(Vec2) -> bool,
+    stock: &Stock,
+    tool: &Tool,
+    params: &ClearParams,
+    entry: &Entry,
+    cut: &Cut,
+    grain: f64, plunged: &mut bool,
+) -> Result<Option<(Toolpath, LoadReport)>> {
+    let r = tool.radius();
+    let z = cut.heights.bottom;
+    let (path, must) = if own {
+        let must = descents(&path, stock, r);
+        (path, must)
+    } else {
+        soften(&path, free, stock, r, entry, cut, plunged)?
+    };
+    let (pieces, must) = split(&path, &must, r);
+    let (angles, _) = measure_in(&pieces, stock, r, &[z])?;
+    let link = params.max_feed.unwrap_or(3.0 * cut.feeds.cut).max(cut.feeds.cut.min(params.max_feed.unwrap_or(f64::INFINITY)));
+    let Some(mut path) = trim(&pieces, &angles, &must, stock, grain, r, cut, link, params.rapid.unwrap_or(5000.0)) else { return Ok(None) };
+    let (angles, mut report) = measure_in(&path, stock, r, &[z])?;
+    #[cfg(test)]
+    if std::env::var_os("CAM_LOAD").is_some() {
+        for (i, a) in angles.iter().enumerate().filter(|(_, a)| a.is_some_and(|a| a > params.angle() * 1.25)) {
+            println!("  schwer {i}: {:.0}° {:?} -> {:?}", a.unwrap_or(0.0).to_degrees(), path.moves[i - 1].target(), path.moves[i]);
+        }
+        println!("  kurz {:?}", if path.moves.len() < 30 { path.moves.clone() } else { Vec::new() });
+    }
+    set_feeds(&mut path, &angles, cut.feeds.cut, (params.chip(), params.thickest()), params.angle() * 1.2, link, &limits(params));
+    join(&mut path);
+    report.minutes = minutes(&path, params.rapid.unwrap_or(5000.0));
+    Ok(Some((path, report)))
+}
+
+/// Which moves of a path with ways down of its own are part of one that meets material.
+fn descents(path: &Toolpath, stock: &Stock, r: f64) -> Vec<bool> {
+    let mut must = vec![false; path.moves.len()];
+    let mut pos: Option<Vec3> = None;
+    let mut slow: Option<usize> = None;
+    for (i, m) in path.moves.iter().enumerate() {
+        if matches!(m, Move::Spindle { .. }) {
+            // The change before a way down and the one after it stay together with it.
+            match slow.take() {
+                None => slow = Some(i),
+                Some(first) if must[first..i].contains(&true) => (must[first], must[i]) = (true, true),
+                Some(_) => {}
+            }
+        }
+        let Some(to) = m.target() else { continue };
+        let down = pos.is_some_and(|from| to.z < from.z - 1e-9) && !matches!(m, Move::Rapid { .. });
+        must[i] = down && stock.touches(Vec2::new(to.x, to.y), 0.95 * r);
+        pos = Some(to);
+    }
+    must
+}
+
+/// Replaces every way down that meets material by the one `entry` asks for. Also says which moves are
+/// part of such a way down.
+fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, entry: &Entry, cut: &Cut, plunged: &mut bool) -> Result<(Toolpath, Vec<bool>)> {
+    let h = &cut.heights;
+    let z = h.bottom;
+    let (mut out, mut must): (Vec<Move>, Vec<bool>) = (Vec::with_capacity(path.moves.len()), Vec::new());
+    let mut pos: Option<Vec3> = None;
+    let mut i = 0;
+    // What has been opened so far, so a second way down in the same place stays as it is.
+    let mut opened: Vec<(Vec2, f64)> = Vec::new();
+    while i < path.moves.len() {
+        let m = path.moves[i];
+        let Some(to) = m.target() else {
+            out.push(m);
+            must.push(false);
+            i += 1;
+            continue;
+        };
+        let down = !matches!(m, Move::Rapid { .. }) && pos.is_some_and(|from| to.z < from.z - 1e-9);
+        if !down {
+            out.push(m);
+            must.push(false);
+            pos = Some(to);
+            i += 1;
+            continue;
+        }
+        // The whole way down: until it goes level or up again.
+        let mut last = i;
+        let mut low = to;
+        while let Some(next) = path.moves.get(last + 1) {
+            match next.target() {
+                Some(t) if !matches!(next, Move::Rapid { .. }) && low.z > z + 1e-6 && t.z <= low.z + 1e-9 => (last, low) = (last + 1, t),
+                _ => break,
+            }
+        }
+        let end = Vec2::new(low.x, low.y);
+        let meets = low.z <= z + 1e-6 && stock.touches(end, 0.95 * r) && !opened.iter().any(|(c, room)| c.dist(end) + 0.95 * r <= *room);
+        if !meets {
+            for m in &path.moves[i..=last] {
+                out.push(*m);
+                must.push(false);
+            }
+            pos = Some(low);
+            i = last + 1;
+            continue;
+        }
+        let from = (h.top + 0.2).min(h.retract);
+        let feed = entry.feed.unwrap_or(cut.feeds.plunge);
+        // How far the cutter's centre may go round here.
+        let room = room_at(end, free, 1.5 * r);
+        let ahead = path.moves[last + 1..].iter().take(200).filter_map(Move::target).map(|t| Vec2::new(t.x, t.y)).find(|q| q.dist(end) > 0.4 * r);
+        let leg = ahead.map(|q| end + (q - end) * ((2.0 * r / q.dist(end)).min(1.0))).filter(|q| (0..=8).all(|k| free(end.lerp(*q, f64::from(k) / 8.0))));
+        let kind = match entry.kind {
+            EntryKind::Plunge => EntryKind::Plunge,
+            EntryKind::Ramp if leg.is_some() => EntryKind::Ramp,
+            _ if room >= 0.1 * r => EntryKind::Helix,
+            _ if leg.is_some() => EntryKind::Ramp,
+            _ => {
+                *plunged = true;
+                EntryKind::Plunge
+            }
+        };
+        let way = Descent { c: end, r, from, z: low.z, room, feed };
+        let ramp = leg.map(|q| (end.lerp(q, 0.5), (q - end) * (1.0 / q.dist(end)), 0.5 * q.dist(end)));
+        let start = match (kind, ramp) {
+            (EntryKind::Helix, _) => way.start(entry),
+            (EntryKind::Ramp, Some((c, u, half))) => c + u * half,
+            _ => end,
+        };
+        let first = out.len();
+        if let Some(p) = out.iter().rev().find_map(Move::target) {
+            if p.z < h.retract {
+                out.push(Move::Rapid { to: Vec3::new(p.x, p.y, h.retract) });
+            }
+            out.push(Move::Rapid { to: start.extend(h.retract) });
+        }
+        entry.speed(true, &mut out);
+        out.push(Move::Feed { to: start.extend(from), feed: cut.feeds.cut });
+        match (kind, ramp) {
+            (EntryKind::Helix, _) => {
+                let on = way.wind(entry, &mut out)?;
+                entry.speed(false, &mut out);
+                // Once round at depth: the floor is flat, then to where the path goes on.
+                for k in 1..=4 {
+                    let q = end + Vec2::from_angle((on - end).angle() + f64::from(k) * std::f64::consts::FRAC_PI_2) * on.dist(end);
+                    out.push(Move::Arc { to: q.extend(low.z), center: end, ccw: true, feed: 1.0 });
+                }
+                opened.push((end, helix_radius(r, room) + r));
+            }
+            (EntryKind::Ramp, Some((c, u, half))) => {
+                let way = Descent { c, ..way };
+                way.ramp(entry, u, half, &mut out)?;
+                entry.speed(false, &mut out);
+                opened.push((end, r));
+            }
+            _ => {
+                way.plunge(&mut out);
+                entry.speed(false, &mut out);
+                opened.push((end, r));
+            }
+        }
+        out.push(Move::Feed { to: low, feed: 1.0 });
+        must.resize(first, false);
+        // The links are made again once it is known what stays.
+        must.extend(out[first..].iter().map(|m| !matches!(m, Move::Rapid { .. })).collect::<Vec<_>>());
+        pos = Some(low);
+        i = last + 1;
+    }
+    Ok((Toolpath { moves: out }, must))
+}
+
+/// How far from `c` the cutter's centre may go in every direction, at most `most`.
+fn room_at(c: Vec2, free: &dyn Fn(Vec2) -> bool, most: f64) -> f64 {
+    let ok = |d: f64| (0..24).all(|k| free(c + Vec2::from_angle(f64::from(k) * std::f64::consts::TAU / 24.0) * d));
+    if !ok(0.0) {
+        return 0.0;
+    }
+    let (mut on, mut hop) = (0.0, 0.5 * most);
+    while hop > 0.01 * most {
+        if on + hop <= most && ok(on + hop) {
+            on += hop;
+        }
+        hop *= 0.5;
+    }
+    on
+}
+
+/// Long moves in short pieces, so each can be kept or left out.
+fn split(path: &Toolpath, must: &[bool], r: f64) -> (Toolpath, Vec<bool>) {
+    let (mut out, mut keep) = (Vec::new(), Vec::new());
+    let mut pos: Option<Vec3> = None;
+    for (m, must) in path.moves.iter().zip(must) {
+        let pieces = match (*m, pos) {
+            (Move::Feed { to, .. }, Some(from)) => (from.dist(to) / (0.4 * r)).ceil(),
+            (Move::Arc { to, center, ccw, .. }, Some(from)) => {
+                let sweep = arc_sweep(from, to, center, ccw).abs();
+                (sweep * Vec2::new(from.x, from.y).dist(center) / (0.4 * r)).ceil().max((sweep / 1.5).ceil())
+            }
+            _ => 1.0,
+        };
+        let n = (pieces.clamp(1.0, 20_000.0)) as usize;
+        for k in 1..=n {
+            let t = k as f64 / n as f64;
+            let piece = match (*m, pos) {
+                (Move::Feed { to, feed }, Some(from)) if k < n => Move::Feed { to: from.lerp(to, t), feed },
+                (Move::Arc { to, center, ccw, feed }, Some(from)) if k < n => {
+                    let start = Vec2::new(from.x, from.y) - center;
+                    let q = center + Vec2::from_angle(start.angle() + arc_sweep(from, to, center, ccw) * t) * start.len();
+                    Move::Arc { to: q.extend(from.z + (to.z - from.z) * t), center, ccw, feed }
+                }
+                _ => *m,
+            };
+            out.push(piece);
+            keep.push(*must);
+        }
+        pos = m.target().or(pos);
+    }
+    (Toolpath { moves: out }, keep)
+}
+
+/// The moves that cut, with a little air before and after, linked over the retract height. `None`
+/// when nothing cuts.
+#[allow(clippy::too_many_arguments)]
+fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, grain: f64, r: f64, cut: &Cut, link: f64, rapid: f64) -> Option<Toolpath> {
+    let h = &cut.heights;
+    let z = h.bottom;
+    let n = path.moves.len();
+    // Where each move starts, and its length; a move that may be kept is a feed at depth.
+    let mut starts: Vec<Option<Vec3>> = Vec::with_capacity(n);
+    let mut lengths = Vec::with_capacity(n);
+    let mut pos: Option<Vec3> = None;
+    for m in &path.moves {
+        starts.push(pos);
+        let length = match (*m, pos) {
+            (Move::Feed { to, .. }, Some(from)) => from.dist(to),
+            (Move::Arc { to, center, ccw, .. }, Some(from)) => arc_sweep(from, to, center, ccw).abs() * Vec2::new(from.x, from.y).dist(center),
+            _ => 0.0,
+        };
+        lengths.push(length);
+        pos = m.target().or(pos);
+    }
+    let level = |i: usize| {
+        !matches!(path.moves[i], Move::Rapid { .. }) && path.moves[i].target().is_some_and(|t| (t.z - z).abs() < 1e-6) && starts[i].is_some_and(|s| (s.z - z).abs() < 1e-6)
+    };
+    let cuts: Vec<bool> = (0..n).map(|i| must[i] || (level(i) && angles[i].is_some_and(|a| a > RUN))).collect();
+    // A light touch over a short way is the grain of the material's picture, not material.
+    let mut cuts = cuts;
+    let mut i = 0;
+    while i < n {
+        let end = (i..n).find(|k| !cuts[*k]).unwrap_or(n);
+        if end > i && !must[i..end].contains(&true) && (i..end).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() < grain * r {
+            cuts[i..end].fill(false);
+        }
+        i = end + 1;
+    }
+    if !cuts.contains(&true) {
+        return None;
+    }
+    let mut keep = cuts.clone();
+    // A way through the air between two cuts stays at depth while that is no slower than a lift.
+    let rise = h.retract - z;
+    let lift = 2.0 * rise / rapid + (rise - 1.0).max(0.0) / cut.feeds.cut + rise.min(1.0) / cut.feeds.plunge;
+    let mut last: Option<usize> = None;
+    for i in 0..n {
+        if !cuts[i] {
+            continue;
+        }
+        if let Some(l) = last
+            && i > l + 1
+            && (l + 1..i).all(level)
+            && lengths[l + 1..i].iter().sum::<f64>() / link < lift + 2.0 * r / rapid
+        {
+            keep[l + 1..i].fill(true);
+        }
+        last = Some(i);
+    }
+    for i in 0..n {
+        if !cuts[i] {
+            continue;
+        }
+        let mut way = 0.0;
+        for k in (0..i).rev() {
+            if keep[k] || !level(k) || way > 0.6 * r {
+                break;
+            }
+            way += lengths[k];
+            keep[k] = true;
+        }
+        let mut way = 0.0;
+        for k in i + 1..n {
+            if cuts[k] || !level(k) || way > 0.2 * r {
+                break;
+            }
+            way += lengths[k];
+            keep[k] = true;
+        }
+    }
+    // Down only where the cutter stands free: what was left out before may have touched material, so the
+    // way goes further back until nothing is under the cutter.
+    let mut left = stock.clone();
+    for i in 0..n {
+        if !keep[i] {
+            continue;
+        }
+        let mut first = i;
+        if level(i) && (i == 0 || !keep[i - 1]) {
+            while first > 0
+                && level(first)
+                && !keep[first - 1]
+                && starts[first].is_some_and(|s| left.touches(Vec2::new(s.x, s.y), 0.98 * r))
+                && path.moves[first - 1].target().is_some_and(|t| (t.z - z).abs() < 1e-6)
+                && !matches!(path.moves[first - 1], Move::Rapid { .. })
+            {
+                first -= 1;
+                keep[first] = true;
+            }
+        }
+        for k in first..=i {
+            clear_along(&mut left, starts[k], &path.moves[k], z, r);
+        }
+    }
+    let mut out: Vec<Move> = Vec::new();
+    let mut at: Option<Vec3> = None;
+    for i in 0..n {
+        if !keep[i] {
+            continue;
+        }
+        let m = path.moves[i];
+        if m.target().is_none() && !out.is_empty() {
+            out.push(m);
+            continue;
+        }
+        if let Some(start) = starts[i]
+            && at.is_none_or(|p| p.dist(start) > 1e-6)
+            && !matches!(m, Move::Rapid { .. })
+        {
+            match at {
+                None => out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.clearance) }),
+                Some(p) if p.z < h.retract => out.push(Move::Rapid { to: Vec3::new(p.x, p.y, h.retract) }),
+                Some(_) => {}
+            }
+            out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
+            // Down in the air: the path was there before without meeting anything.
+            if start.z + 1.0 < h.retract {
+                out.push(Move::Feed { to: Vec3::new(start.x, start.y, start.z + 1.0), feed: cut.feeds.cut });
+            }
+            if start.z < h.retract {
+                out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
+            }
+            at = Some(start);
+        } else if out.is_empty()
+            && let Some(to) = m.target()
+        {
+            out.push(Move::Rapid { to: Vec3::new(to.x, to.y, h.clearance) });
+        }
+        out.push(m);
+        at = m.target().or(at).or(starts[i]);
+    }
+    Some(Toolpath { moves: out })
+}
+
+/// Takes away what a move at depth `z` cuts.
+fn clear_along(left: &mut Stock, from: Option<Vec3>, m: &Move, z: f64, r: f64) {
+    let (Some(from), Some(to)) = (from, m.target()) else { return };
+    if (to.z - z).abs() > 1e-6 || matches!(m, Move::Rapid { .. }) {
+        return;
+    }
+    let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+    if (from.z - z).abs() > 1e-6 {
+        left.cut(b, r);
+        return;
+    }
+    let length = match *m {
+        Move::Arc { center, ccw, .. } => arc_sweep(from, to, center, ccw).abs() * a.dist(center),
+        _ => a.dist(b),
+    };
+    let n = (length / (0.1 * r)).ceil().clamp(1.0, 1.0e5) as usize;
+    for k in 0..=n {
+        let t = k as f64 / n as f64;
+        let p = match *m {
+            Move::Arc { center, ccw, .. } => {
+                let start = a - center;
+                center + Vec2::from_angle(start.angle() + arc_sweep(from, to, center, ccw) * t) * start.len()
+            }
+            _ => a.lerp(b, t),
+        };
+        left.cut(p, r);
+    }
+}
+
+/// Pieces of the same line or circle at the same feed become one move again.
+pub(crate) fn join(path: &mut Toolpath) {
+    let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
+    let mut starts: Vec<Option<Vec3>> = Vec::new();
+    let mut pos: Option<Vec3> = None;
+    for m in &path.moves {
+        let start = starts.last().copied().flatten();
+        let joined = match (out.last().copied(), *m, start, pos) {
+            (Some(Move::Feed { feed: f0, .. }), Move::Feed { to, feed }, Some(a), Some(b)) if (f0 - feed).abs() < 1e-9 && a.dist(to) > 1e-9 => {
+                (b.dist_to_segment(a, to) < 1e-6 && (b - a).dot(to - b) >= 0.0).then_some(Move::Feed { to, feed })
+            }
+            (Some(Move::Arc { feed: f0, center: c0, ccw: w0, .. }), Move::Arc { to, center, ccw, feed }, Some(a), Some(b))
+                if (f0 - feed).abs() < 1e-9 && w0 == ccw && c0.dist(center) < 1e-9 && (a.z - b.z).abs() < 1e-9 && (b.z - to.z).abs() < 1e-9 =>
+            {
+                let sweep = arc_sweep(a, b, center, ccw).abs() + arc_sweep(b, to, center, ccw).abs();
+                (sweep < 3.1).then_some(Move::Arc { to, center, ccw, feed })
+            }
+            _ => None,
+        };
+        match joined {
+            Some(m) => {
+                if let Some(last) = out.last_mut() {
+                    *last = m;
+                }
+            }
+            None => {
+                out.push(*m);
+                starts.push(pos);
+            }
+        }
+        pos = m.target().or(pos);
+    }
+    path.moves = out;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::Feeds;
+    use crate::tool::ToolKind;
+
+    fn poly(pts: &[(f64, f64)]) -> Loop2 {
+        Loop2::polygon(&pts.iter().map(|p| Vec2::new(p.0, p.1)).collect::<Vec<_>>())
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region2 {
+        Region2 { outer: poly(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]), holes: vec![] }
+    }
+
+    fn mill(d: f64) -> Tool {
+        Tool::new(1, ToolKind::FlatEndmill, d, 40.0)
+    }
+
+    fn cut(bottom: f64) -> Cut {
+        Cut { heights: Heights { clearance: 20.0, retract: 5.0, top: 0.0, bottom }, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: -bottom, link: Default::default() }
+    }
+
+    fn stock(r: f64) -> Field {
+        Field::new(Vec3::new(0.0, 0.0, -20.0), Vec3::new(80.0, 50.0, 0.0), r).unwrap()
+    }
+
+    fn pocket_level(region: Region2) -> RoughLevel {
+        RoughLevel { z: -10.0, above: 0.0, pockets: vec![region], parts: Vec::new(), open: false }
+    }
+
+    fn feed_length(path: &Toolpath) -> f64 {
+        path.stats().cut_length
+    }
+
+    #[test]
+    fn a_small_cutter_only_visits_what_the_large_one_left() {
+        let region = rect(5.0, 5.0, 75.0, 45.0);
+        let (entry, params) = (Entry::default(), ClearParams::default());
+        let mut field = stock(3.0);
+        let levels = [pocket_level(region.clone())];
+        let first = rough(&levels, None, &mut field, &mill(16.0), &params, &entry, &cut(-10.0)).unwrap();
+        assert!(first.skipped == 0 && !first.plunged);
+        // The corners of a 16 mm cutter are left: 4 * (1 - pi/4) * 8^2 = 55 mm2.
+        let left = field.left_in(&region, -10.0, 0.01).unwrap();
+        assert!((40.0..85.0).contains(&left), "{left}");
+        // The same again finds nothing.
+        let again = rough(&levels, None, &mut field, &mill(16.0), &params, &entry, &cut(-10.0)).unwrap();
+        assert!(again.path.moves.is_empty() && again.skipped == 1, "{} moves", again.path.moves.len());
+        // A small one goes to the corners only, far less than the whole pocket asks for.
+        let mut fresh = stock(3.0);
+        let whole = rough(&levels, None, &mut fresh, &mill(6.0), &params, &entry, &cut(-10.0)).unwrap();
+        let rest = rough(&levels, None, &mut field, &mill(6.0), &params, &entry, &cut(-10.0)).unwrap();
+        println!("whole {:.0} mm, rest {:.0} mm, peak {:.0}°", feed_length(&whole.path), feed_length(&rest.path), rest.peak.to_degrees());
+        assert!(!rest.path.moves.is_empty() && feed_length(&rest.path) < 0.35 * feed_length(&whole.path));
+        assert!(field.left_in(&region, -10.0, 0.01).unwrap() < 20.0, "{}", field.left_in(&region, -10.0, 0.01).unwrap());
+    }
+
+    #[test]
+    fn a_part_is_cleared_from_outside_without_diving_into_the_stock() {
+        let part = rect(20.0, 15.0, 60.0, 35.0);
+        let outline = rect(0.0, 0.0, 80.0, 50.0);
+        let mut field = stock(5.0);
+        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true };
+        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts: vec![part.clone()], open: true };
+        let made = rough(&[top, side], Some(&outline), &mut field, &mill(10.0), &ClearParams::default(), &Entry::default(), &cut(-12.0)).unwrap();
+        println!("peak {:.0}°, {:.1} min, {} moves", made.peak.to_degrees(), made.minutes, made.path.moves.len());
+        assert!(!made.plunged && made.skipped == 0);
+        // The part stands, the rest is gone.
+        assert!((field.height(Vec2::new(40.0, 25.0)) + 2.0).abs() < 1e-6 && (field.height(Vec2::new(20.1, 25.0)) + 2.0).abs() < 1e-6);
+        for p in [(2.0, 2.0), (40.0, 5.0), (78.0, 48.0), (19.8, 25.0)] {
+            assert!((field.height(Vec2::new(p.0, p.1)) + 12.0).abs() < 1e-6, "{p:?} {}", field.height(Vec2::new(p.0, p.1)));
+        }
+    }
+
+    /// Down beside the stock, at a speed for the air, only where there is nothing but air.
+    #[test]
+    fn the_cutter_never_goes_down_fast_into_a_corner_of_the_stock() {
+        let outline = rect(-1.0, -1.0, 61.0, 51.0);
+        for (part, deep) in [(rect(10.0, 13.01, 50.0, 36.99), 10.5), (rect(0.0, 0.0, 60.0, 50.0), -2.0), (rect(20.0, 15.0, 30.0, 35.0), 5.0)] {
+            let solid = || Field::new(Vec3::new(-1.0, -1.0, -3.0), Vec3::new(61.0, 51.0, 23.0), 5.0).unwrap();
+            let heights = Heights { clearance: 33.0, retract: 25.0, top: 23.0, bottom: deep };
+            let one = Cut { heights, ..cut(deep) };
+            let level = RoughLevel { z: deep, above: 23.0, pockets: vec![], parts: vec![part], open: true };
+            let mut field = solid();
+            let made = rough(&[level], Some(&outline), &mut field, &mill(10.0), &ClearParams::default(), &Entry::default(), &one).unwrap();
+            println!("{deep}: {:?}", &made.path.moves[..8.min(made.path.moves.len())]);
+            assert_eq!(made.dives, 0);
+            never_into_solid(&made.path, &mut solid(), &format!("{deep}"));
+        }
+    }
+
+    /// Follows the path through its material: no rapid and no straight way down in it.
+    fn never_into_solid(path: &Toolpath, field: &mut Field, what: &str) {
+        let mut pos: Option<Vec3> = None;
+        for m in &path.moves {
+            let Some(to) = m.target() else { continue };
+            if let Some(from) = pos {
+                let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+                if to.z < from.z - 1e-9 && a.dist(b) < 0.1 {
+                    assert!(field.highest(b, 4.95) <= to.z + 1e-3, "{what}: straight down into {} at {from:?} {m:?}", field.highest(b, 4.95));
+                }
+                field.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
+            }
+            pos = Some(to);
+        }
+    }
+
+    #[test]
+    fn the_way_down_is_slow_and_uses_a_bore_when_there_is_one() {
+        let region = rect(5.0, 5.0, 75.0, 45.0);
+        let entry = Entry { feed: Some(123.0), speeds: Some((3000.0, 6000.0)), ..Entry::default() };
+        let levels = [pocket_level(region)];
+        for strategy in [Strategy::Trochoidal, Strategy::Adaptive] {
+            let params = ClearParams { strategy, ..Default::default() };
+            let made = rough(&levels, None, &mut stock(5.0), &mill(10.0), &params, &entry, &cut(-10.0)).unwrap();
+            let mut pos: Option<Vec3> = None;
+            let mut rpm = 6000.0;
+            let mut field = stock(5.0);
+            for m in &made.path.moves {
+                if let Move::Spindle { rpm: n } = m {
+                    rpm = *n;
+                }
+                let Some(to) = m.target() else { continue };
+                // Every way down into material is the entry's, at its feed and speed, never straight down.
+                if let Some(from) = pos
+                    && to.z < from.z - 1e-9
+                    && field.highest(Vec2::new(to.x, to.y), 4.5) > to.z + 0.01
+                {
+                    let (Move::Feed { feed, .. } | Move::Arc { feed, .. }) = *m else { panic!("a rapid into the material") };
+                    assert_eq!((feed, rpm), (123.0, 3000.0), "{strategy:?} {m:?}");
+                    assert!(Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y)) > 10.0 * (from.z - to.z), "{strategy:?} {from:?} {m:?}");
+                }
+                if let Some(from) = pos {
+                    field.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
+                }
+                pos = Some(to);
+            }
+            assert_eq!(rpm, 6000.0);
+        }
+        // A bore a drill has made: the material shows it.
+        let mut field = stock(5.0);
+        let drilled = Toolpath { moves: vec![Move::Rapid { to: Vec3::new(30.0, 24.0, 5.0) }, Move::Feed { to: Vec3::new(30.0, 24.0, -15.0), feed: 100.0 }] };
+        field.run(&drilled, &Tool::new(2, ToolKind::FlatEndmill, 12.0, 30.0)).unwrap();
+        let made = rough(&levels, None, &mut field, &mill(10.0), &ClearParams::default(), &entry, &cut(-10.0)).unwrap();
+        assert!(!made.path.moves.iter().any(|m| matches!(m, Move::Spindle { .. })), "the bore needs no way down of its own");
+        let only = Entry { kind: EntryKind::Hole, ..entry };
+        assert!(rough(&levels, None, &mut stock(5.0), &mill(10.0), &ClearParams { strategy: Strategy::Trochoidal, ..Default::default() }, &only, &cut(-10.0)).is_err());
+    }
+
+    /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
+    #[test]
+    fn a_thin_rim_around_the_part_is_cut_away() {
+        for rim in [1.0, 2.0, 6.0] {
+            let part = Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(60.0, 0.0), Vec2::new(60.0, 40.0), Vec2::new(0.0, 40.0)]), holes: vec![] };
+            let outline = Region2 { outer: Loop2::polygon(&[Vec2::new(-rim, -rim), Vec2::new(60.0 + rim, -rim), Vec2::new(60.0 + rim, 40.0 + rim), Vec2::new(-rim, 40.0 + rim)]), holes: vec![] };
+            let mut field = Field::new(Vec3::new(-rim, -rim, -20.0), Vec3::new(60.0 + rim, 40.0 + rim, 1.0), 5.0).unwrap();
+            let level = RoughLevel { z: -14.8, above: 1.0, pockets: vec![], parts: vec![part], open: true };
+            let heights = Heights { clearance: 10.0, retract: 3.0, top: 1.0, bottom: -14.8 };
+            let params = ClearParams { stock_to_leave: 0.2, ..Default::default() };
+            let made = rough(&[level], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &Cut { heights, ..cut(-14.8) }).unwrap();
+            assert!(made.missed == 0.0, "{}", made.missed);
+            println!("rim {rim}: peak {:.0}°, {:.1} min, skipped {}", made.peak.to_degrees(), made.minutes, made.skipped);
+            for p in [Vec2::new(-0.6, 20.0), Vec2::new(60.6, 20.0), Vec2::new(30.0, -0.6), Vec2::new(30.0, 40.6), Vec2::new(-0.6, -0.6)] {
+                assert!((field.height(p) + 14.8).abs() < 1e-3, "rim {rim}: {} stands at {p:?}", field.height(p));
+            }
+        }
+    }
+}

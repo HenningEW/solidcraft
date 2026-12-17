@@ -39,6 +39,7 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
         CamOperation::Contour { .. } => "cam_contour",
         CamOperation::Pocket { .. } => "cam_pocket",
         CamOperation::Adaptive { .. } => "cam_adaptive",
+        CamOperation::Rough { .. } => "cam_rough",
         CamOperation::Face { .. } => "cam_face",
         CamOperation::Drill { params, .. } if params.cycle == CamDrillCycle::Tap => "cam_tap",
         CamOperation::Drill { .. } => "cam_drill",
@@ -134,10 +135,18 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             Target::Op { setup, name } => crate::manufacture::shown_op(app, setup, name),
             Target::Setup(_) => None,
         };
-        let trouble = path.and_then(|op| op.error.clone()).map(|error| crate::ui_kit::StatusTip { head: row.label.clone(), error: Some(error), ..Default::default() });
-        let length = path.map(|op| format!("{}  ·  {:.0} mm", row.label, op.cut_length));
+        let trouble = path.filter(|op| op.error.is_some() || !op.warnings.is_empty()).map(|op| crate::ui_kit::StatusTip {
+            head: row.label.clone(),
+            error: op.error.clone(),
+            warning: Some(op.warnings.join("\n")).filter(|w| !w.is_empty()),
+            ..Default::default()
+        });
+        let length = path.map(|op| {
+            let time = op.minutes.map(|m| format!("  ·  {m:.1} min")).unwrap_or_default();
+            format!("{}  ·  {:.0} mm{time}", row.label, op.cut_length)
+        });
         let ui_row = crate::ui_kit::Row {
-            status: trouble.as_ref().map(|_| crate::ui_kit::Status::Error),
+            status: trouble.as_ref().map(|t| if t.error.is_some() { crate::ui_kit::Status::Error } else { crate::ui_kit::Status::Warning }),
             status_tip: trouble.as_ref(),
             tip: length.as_deref(),
             depth: row.depth,

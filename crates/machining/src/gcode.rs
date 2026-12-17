@@ -266,6 +266,17 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                     let dwell = fill(&post.dwell, &values)?;
                     w.block(&dwell);
                 }
+                Move::Spindle { rpm: rpm_wanted } => {
+                    if !(rpm_wanted > 0.0) || !(rpm_wanted <= 1.0e6) {
+                        return Err(CamError::Unsafe(format!("operation `{}`: the spindle speed must be above 0", plain(&op.name))));
+                    }
+                    let changed = number(rpm_wanted, 0);
+                    if rpm.as_ref() != Some(&changed) {
+                        values.rpm = changed.clone();
+                        w.template(&post.spindle_on, &values)?;
+                        rpm = Some(changed);
+                    }
+                }
                 Move::Compensate { mode, d } => {
                     if !post.cutter_compensation {
                         return Err(CamError::Unsupported(format!(

@@ -87,6 +87,58 @@ impl Shape {
         (total / TAU).round() != 0.0
     }
 
+    /// Points along the boundary at most `spacing` apart, every corner included.
+    pub fn samples(&self, spacing: f64) -> Vec<Vec2> {
+        let mut out = Vec::new();
+        for piece in self.pieces() {
+            let n = ((piece.length() / spacing.max(1e-6)).ceil() as usize).clamp(1, 1_000_000);
+            out.extend((0..n).map(|i| piece.point_at(i as f64 / n as f64)));
+        }
+        out
+    }
+
+    /// Every loop as points, arcs within `tol`.
+    pub fn polylines(&self, tol: f64) -> Vec<Vec<Vec2>> {
+        self.loops
+            .iter()
+            .map(|lp| {
+                let mut out = Vec::new();
+                for piece in lp {
+                    let n = match *piece {
+                        Piece::Line { .. } => 1,
+                        Piece::Arc { r, sweep, .. } => arc_steps(r, sweep, tol),
+                    };
+                    out.extend((0..n).map(|i| piece.point_at(i as f64 / n as f64)));
+                }
+                out
+            })
+            .collect()
+    }
+
+    /// The regions mirrored at the X axis, the material still on the left of every loop.
+    pub fn mirrored(&self) -> Shape {
+        let flip = |p: Vec2| Vec2::new(p.x, -p.y);
+        let loops = self.loops.iter().map(|lp| {
+            let pieces: Vec<Piece> = lp
+                .iter()
+                .map(|piece| match *piece {
+                    Piece::Line { a, b } => Piece::Line { a: flip(a), b: flip(b) },
+                    Piece::Arc { c, r, a0, sweep } => Piece::Arc { c: flip(c), r, a0: -a0, sweep: -sweep },
+                })
+                .collect();
+            reversed(&pieces)
+        });
+        Shape { loops: loops.collect() }
+    }
+
+    /// The corners of the box around the boundary.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        self.pieces().map(Piece::bounds).fold(
+            (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)),
+            |(lo, hi), (a, b)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y))),
+        )
+    }
+
     /// Whether a tool of radius `r` centred on `p` stays inside the regions without cutting the boundary.
     pub fn clear(&self, p: Vec2, r: f64) -> bool {
         self.dist(p) >= r - 1e-7 && self.inside(p, r.max(1e-6))

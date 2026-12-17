@@ -50,12 +50,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Open the tool library in the app. Headless callers use machining.library.list, machining.library.save_tool and machining.library.remove_tool"
     ),
     ui_button!(
+        "ui.manufacture.materials",
+        "Workpiece Materials",
+        "CAM SETUP",
+        "TOOLS",
+        "material",
+        "Open the workpiece material library in the app. Headless callers use machining.materials.list, machining.materials.save and machining.materials.remove"
+    ),
+    ui_button!(
         "ui.manufacture.op.face",
         "Face",
         "CAM MILLING",
         "2D",
         "cam_face",
         "Open the face milling window in the app: tool and cutting data, the stock top or picked faces, heights and options. Headless callers use machining.op.face"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.op.rough",
+        "Roughing",
+        "CAM MILLING",
+        "2D",
+        "cam_rough",
+        "Open the roughing window in the app: one function that picks the path itself, a slider from gentle to fast, picked pockets or the whole part, how the tool goes down, rest material. Headless callers use machining.op.rough"
     )
     .enabled(needs_setup),
     ui_button!(

@@ -23,6 +23,8 @@ pub(crate) struct Draft {
     spindle: String,
     feed: String,
     rapid: String,
+    power: String,
+    acceleration: String,
     tool_positions: String,
     /// Flood, mist, air, through the tool.
     coolant: [bool; 4],
@@ -51,6 +53,8 @@ impl Draft {
             spindle: text(machine, "max_spindle_rpm"),
             feed: text(machine, "max_feed"),
             rapid: text(machine, "max_rapid"),
+            power: text(machine, "spindle_power"),
+            acceleration: text(machine, "acceleration"),
             tool_positions: machine["tool_positions"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
             coolant: ["flood", "mist", "air", "through_tool"].map(|k| c[k].as_bool().unwrap_or(false)),
         }
@@ -73,6 +77,8 @@ impl Draft {
             ("max_spindle_rpm", &self.spindle, "manufacture.max_spindle"),
             ("max_feed", &self.feed, "manufacture.max_feed"),
             ("max_rapid", &self.rapid, "manufacture.max_rapid"),
+            ("spindle_power", &self.power, "manufacture.spindle_power"),
+            ("acceleration", &self.acceleration, "manufacture.acceleration"),
             ("tool_positions", &self.tool_positions, "manufacture.tool_positions"),
         ] {
             if value.trim().is_empty() {
@@ -358,8 +364,10 @@ fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
 
 fn spindle_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
     ui_kit::text_row(ui, tr!(app, "manufacture.max_spindle"), &mut d.spindle, "rpm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.spindle_power"), &mut d.power, "kW");
     ui_kit::text_row(ui, tr!(app, "manufacture.max_feed"), &mut d.feed, "mm/min");
     ui_kit::text_row(ui, tr!(app, "manufacture.max_rapid"), &mut d.rapid, "mm/min");
+    ui_kit::text_row(ui, tr!(app, "manufacture.acceleration"), &mut d.acceleration, "m/s²");
 }
 
 fn changer_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
