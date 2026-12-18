@@ -280,14 +280,24 @@ fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: 
         // Reached at depth over ground the loops have cleared: straight on, or round whatever stands in the way.
         Some(p) => {
             let tail = 2.0 * ae;
-            if clear_link(p, start, left, free, r, tail) {
-                moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
-            } else if let Some(way) = route(p, start, left, free, r, tail, bounds) {
+            // Into the material along a curve that ends tangent to the loop, not straight across it.
+            let lead = if whole { Vec::new() } else { lead_in(&pts, climb, left, free, r) };
+            let target = lead.first().copied().unwrap_or(start);
+            if clear_link(p, target, left, free, r, tail) {
+                moves.push(Move::Feed { to: target.extend(z), feed: cut.feeds.cut });
+            } else if let Some(way) = route(p, target, left, free, r, tail, bounds) {
                 moves.extend(way.into_iter().map(|q| Move::Feed { to: q.extend(z), feed: cut.feeds.cut }));
-                moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
+                moves.push(Move::Feed { to: target.extend(z), feed: cut.feeds.cut });
             } else {
                 // No way at depth: what is left is for the planner for rests (it knows how to come down).
                 return 0;
+            }
+            for q in lead.iter().skip(1) {
+                left.cut(*q, r);
+                moves.push(Move::Feed { to: q.extend(z), feed: cut.feeds.cut });
+            }
+            if !lead.is_empty() {
+                moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
             }
         }
     }
@@ -532,4 +542,40 @@ fn route(a: Vec2, b: Vec2, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ta
     points.clear();
     out.pop();
     Some(out)
+}
+
+/// The way into a loop that starts in material: a quarter-ish arc on the side of the air that ends at the start,
+/// tangent to the loop, so the cutter takes hold gradually. Empty where the start is in the air anyway or no arc
+/// fits.
+fn lead_in(pts: &[Vec2], climb: bool, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f64) -> Vec<Vec2> {
+    let start = pts[0];
+    let Some(next) = pts.iter().find(|q| q.dist(start) > 0.05 * r) else { return Vec::new() };
+    if !left.touches(start, 0.98 * r) {
+        return Vec::new();
+    }
+    let Some(d) = (*next - start).normalized() else { return Vec::new() };
+    let normal = Vec2::new(-d.y, d.x);
+    let mut best: Vec<Vec2> = Vec::new();
+    let mut best_hit = usize::MAX;
+    for side in [if climb { 1.0 } else { -1.0 }, if climb { -1.0 } else { 1.0 }] {
+        for rho in [r, 0.6 * r, 0.35 * r] {
+            let arc: Vec<Vec2> = (0..=12)
+                .rev()
+                .map(|k| {
+                    let phi = 1.2 * f64::from(k) / 12.0;
+                    start - d * (rho * phi.sin()) + normal * (side * rho * (1.0 - phi.cos()))
+                })
+                .collect();
+            if arc.iter().any(|q| !free(*q)) {
+                continue;
+            }
+            // How much of it stands in material before the last third (that is the part meant to bite).
+            let hit = arc.iter().take(8).filter(|q| left.touches(**q, 0.98 * r)).count();
+            if hit < best_hit {
+                best_hit = hit;
+                best = arc;
+            }
+        }
+    }
+    best
 }
