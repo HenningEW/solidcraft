@@ -1689,3 +1689,21 @@ fn a_thin_allowance_is_cleared_in_rings_round_the_boss() {
         assert!(dist_to_rect(v(q.x, q.y), (10.0, 10.0, 50.0, 40.0)) >= 3.5 - 0.01, "cut into the stock to leave at {q:?}");
     }
 }
+
+#[test]
+fn hmax_comes_from_the_preset_then_the_tool_then_the_feed_per_tooth() {
+    use crate::tool::{CuttingPreset, Tool, ToolKind};
+    let mut tool = Tool::new(1, ToolKind::FlatEndmill, 10.0, 22.0);
+    assert_eq!(tool.hmax_for(Some("c45"), false), None);
+    tool.feed_per_tooth = Some(0.05);
+    assert_eq!(tool.hmax_for(None, false), Some(0.05));
+    tool.hmax = Some(0.06);
+    assert_eq!(tool.hmax_for(Some("c45"), false), Some(0.06));
+    tool.presets.push(CuttingPreset { name: "C45".into(), material: Some("c45".into()), feed_per_tooth: Some(0.04), ..Default::default() });
+    assert_eq!(tool.hmax_for(Some("c45"), false), Some(0.04), "a preset's feed counts before the tool's hmax");
+    tool.presets[0].hmax = Some(0.03);
+    assert_eq!(tool.hmax_for(Some("c45"), false), Some(0.03));
+    assert_eq!(tool.hmax_for(Some("alu"), false), Some(0.06), "another material takes the tool's");
+    tool.hmax = Some(-1.0);
+    assert!(tool.validate().is_err());
+}

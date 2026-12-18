@@ -36,9 +36,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.tool.define", "Define Tool", tool_cmd).icon("hole").params(
         "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap (default flat_endmill); \
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
-         cutting_speed? (m/min); feed_per_tooth? (mm); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
+         cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
          tip_diameter?; pitch? (mm); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
-         feed?, plunge_feed?, stepdown?, stepover?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}]: cutting data for single materials",
+         feed?, plunge_feed?, stepdown?, stepover?, hmax?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}]: cutting data for single materials",
     ),
     CommandSpec::new("machining.tool.remove", "Remove Tool", tool_remove).icon("delete").params("number"),
     CommandSpec::new("machining.setup", "CAM Setup", setup_cmd).icon("settings").params(
@@ -179,6 +179,7 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     tool.stepover = num(p, "stepover");
     tool.cutting_speed = num(p, "cutting_speed");
     tool.feed_per_tooth = num(p, "feed_per_tooth");
+    tool.hmax = num(p, "hmax");
     tool.entry_speed = num(p, "entry_speed");
     tool.entry_feed_per_tooth = num(p, "entry_feed_per_tooth");
     tool.entry_angle = num(p, "entry_angle");

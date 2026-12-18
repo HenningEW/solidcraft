@@ -61,6 +61,7 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "stepover",
     "cutting_speed",
     "feed_per_tooth",
+    "hmax",
     "entry_speed",
     "entry_feed_per_tooth",
     "entry_angle",
@@ -96,6 +97,8 @@ struct CutDraft {
     trochoidal: bool,
     cut: CuttingFields,
     plunge_feed: String,
+    /// The thickest chip (mm); empty: the feed per tooth counts.
+    hmax: String,
     /// For going down into full material; empty: roughing works them out.
     entry_speed: String,
     entry_feed_per_tooth: String,
@@ -119,6 +122,7 @@ impl CutDraft {
                 vf: data["feed"].as_f64(),
             }),
             plunge_feed: text(data, "plunge_feed"),
+            hmax: text(data, "hmax"),
             entry_speed: text(data, "entry_speed"),
             entry_feed_per_tooth: text(data, "entry_feed_per_tooth"),
             entry_angle: text(data, "entry_angle"),
@@ -131,7 +135,7 @@ impl CutDraft {
     /// Write the typed and worked out values into `params`, or say which one is no number.
     fn write(&self, app: &SolveApp, size: (Option<f64>, Option<u32>), params: &mut Value) -> Result<(), String> {
         for (key, value, what) in
-            [("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed"), ("stepdown", &self.stepdown, "manufacture.stepdown"), ("stepover", &self.stepover, "manufacture.stepover"),
+            [("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed"), ("hmax", &self.hmax, "manufacture.hmax"), ("stepdown", &self.stepdown, "manufacture.stepdown"), ("stepover", &self.stepover, "manufacture.stepover"),
              ("entry_speed", &self.entry_speed, "manufacture.entry_speed"), ("entry_feed_per_tooth", &self.entry_feed_per_tooth, "manufacture.entry_feed_per_tooth"), ("entry_angle", &self.entry_angle, "manufacture.entry_angle")]
         {
             if !value.trim().is_empty() {
@@ -772,6 +776,8 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
     ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_hint"));
     ui_kit::text_row(ui, &label("manufacture.cutting_speed", &d.cut.vc), &mut d.cut.vc.text, "m/min");
     ui_kit::text_row(ui, &label("manufacture.feed_per_tooth", &d.cut.fz), &mut d.cut.fz.text, "mm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.hmax"), &mut d.hmax, tr!(app, "manufacture.hmax_as_fz"));
+    ui_kit::caption(ui, "", tr!(app, "manufacture.hmax_help"));
     ui_kit::text_row(ui, &label("manufacture.spindle", &d.cut.n), &mut d.cut.n.text, "rpm");
     ui_kit::text_row(ui, &label("manufacture.feed", &d.cut.vf), &mut d.cut.vf.text, "mm/min");
     ui_kit::text_row(ui, tr!(app, "manufacture.plunge_feed"), &mut d.plunge_feed, "mm/min");

@@ -54,7 +54,7 @@ pub use clear::{ClearParams, Cleared, Strategy, clear};
 pub use entry::{Entry, EntryKind};
 pub use field::Field;
 pub use rough::{RoughLevel, Roughed, rough};
-pub use cutting::{Cutting, solve};
+pub use cutting::{Cutting, chip_thickness, feed_for_chip, feed_for_roughness, roughness_of_feed, solve};
 pub use gcode::{emit, parse, work_offset_code};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
 pub use machine::{Coolants, MACHINES_FORMAT, MAX_MACHINES, Machine, MachineLibrary, ROTARY_AXES, valid_key};

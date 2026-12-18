@@ -43,6 +43,33 @@ pub fn feed_per_tooth(vf: f64, flutes: u32, n: f64) -> Option<f64> {
     positive(Some(vf / (f64::from(flutes) * n)))
 }
 
+/// The thickest chip (mm) of a flat end mill that cuts `ae` (mm) wide with the feed per tooth `fz`, on a tool of
+/// `diameter`. From half the diameter on the chip is `fz` thick; a narrower cut makes it thinner,
+/// `hmax = 2·fz·sqrt(a·(1-a))` with `a = ae/diameter`.
+pub fn chip_thickness(fz: f64, ae: f64, diameter: f64) -> Option<f64> {
+    let a = (ae / diameter).clamp(0.0, 1.0);
+    positive(Some(fz)).filter(|_| diameter > 0.0 && a > 0.0).map(|fz| if a >= 0.5 { fz } else { 2.0 * fz * (a * (1.0 - a)).sqrt() })
+}
+
+/// The feed per tooth (mm) that makes the thickest chip `hmax` in a cut `ae` wide: the inverse of
+/// [`chip_thickness`]. A cut narrower than half the diameter takes a larger feed than `hmax`.
+pub fn feed_for_chip(hmax: f64, ae: f64, diameter: f64) -> Option<f64> {
+    let a = (ae / diameter).clamp(0.0, 1.0);
+    positive(Some(hmax)).filter(|_| diameter > 0.0 && a > 0.0).map(|h| if a >= 0.5 { h } else { h / (2.0 * (a * (1.0 - a)).sqrt()) })
+}
+
+/// The feed per tooth (mm) at which the feed marks of a side cut stay `rz` (mm) deep on a wall: the
+/// scallop of a tooth path, `rz = fz² / (4·diameter)`. A theory value, runout and deflection not in it.
+pub fn feed_for_roughness(rz: f64, diameter: f64) -> Option<f64> {
+    positive(Some(rz)).filter(|_| diameter > 0.0).map(|rz| (4.0 * diameter * rz).sqrt())
+}
+
+/// The depth of the feed marks (mm) a side cut with the feed per tooth `fz` leaves: the inverse of
+/// [`feed_for_roughness`].
+pub fn roughness_of_feed(fz: f64, diameter: f64) -> Option<f64> {
+    positive(Some(fz)).filter(|_| diameter > 0.0).map(|fz| fz * fz / (4.0 * diameter))
+}
+
 /// Fill what is unknown in `known` from what is known, for a tool of `diameter` (mm) with
 /// `flutes` edges. A value that is given is never changed, even when the others would
 /// give another one. Nothing is made up: a value that cannot be worked out stays `None`.
@@ -111,5 +138,35 @@ mod tests {
         assert_eq!(solve(6.0, 0, Cutting { n: Some(100.0), fz: Some(0.1), ..Cutting::default() }).vf, None);
         let c = solve(6.0, 2, Cutting { vc: Some(f64::NAN), fz: Some(-1.0), ..Cutting::default() });
         assert_eq!(c, Cutting::default());
+    }
+}
+
+#[cfg(test)]
+mod chip_tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_cut_makes_a_thin_chip_and_wide_ones_are_fz() {
+        assert_eq!(chip_thickness(0.05, 6.0, 12.0), Some(0.05));
+        assert_eq!(chip_thickness(0.05, 12.0, 12.0), Some(0.05));
+        let thin = chip_thickness(0.05, 0.6, 12.0).unwrap();
+        assert!((thin - 2.0 * 0.05 * (0.05f64 * 0.95).sqrt()).abs() < 1e-12 && thin < 0.025, "{thin}");
+        assert_eq!(chip_thickness(0.05, 0.0, 12.0), None);
+    }
+
+    #[test]
+    fn the_feed_for_a_chip_inverts_the_chip() {
+        for ae in [0.2, 0.6, 2.0, 5.9, 6.0, 9.0] {
+            let fz = feed_for_chip(0.04, ae, 12.0).unwrap();
+            assert!((chip_thickness(fz, ae, 12.0).unwrap() - 0.04).abs() < 1e-12, "{ae}");
+        }
+    }
+
+    #[test]
+    fn roughness_and_feed_go_both_ways() {
+        let fz = feed_for_roughness(0.0063, 12.0).unwrap();
+        assert!((fz - 0.5498).abs() < 1e-3, "{fz}");
+        assert!((roughness_of_feed(fz, 12.0).unwrap() - 0.0063).abs() < 1e-12);
+        assert_eq!(feed_for_roughness(0.0, 12.0), None);
     }
 }

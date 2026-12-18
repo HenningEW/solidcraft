@@ -33,7 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "path?; number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap; diameter (mm); \
              flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; cutting_speed?; \
-             feed_per_tooth?; entry_speed?; entry_feed_per_tooth?; entry_angle?; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle?; tip_diameter?; pitch?; presets?: [{name, material?, trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, feed?, plunge_feed?, stepdown?, stepover?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}] → adds the tool or replaces the one with its number",
+             feed_per_tooth?; hmax?; entry_speed?; entry_feed_per_tooth?; entry_angle?; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle?; tip_diameter?; pitch?; presets?: [{name, material?, trochoidal?, cutting_speed?, feed_per_tooth?, hmax?, spindle_rpm?, feed?, plunge_feed?, stepdown?, stepover?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}] → adds the tool or replaces the one with its number",
         ),
     CommandSpec::new("machining.library.remove_tool", "Remove Tool from Library", crate::checked!("machining.library.remove_tool", remove_cmd))
         .icon("delete")

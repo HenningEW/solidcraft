@@ -67,6 +67,10 @@ pub struct CuttingPreset {
     pub cutting_speed: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feed_per_tooth: Option<f64>,
+    /// The thickest chip the edge may cut (mm): the maker's feed per tooth for a full slot, or from
+    /// a width of half the diameter on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hmax: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spindle_rpm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,7 +101,7 @@ impl CuttingPreset {
         if self.material.as_deref().is_some_and(|m| !crate::valid_material_id(m)) {
             return invalid("a cutting data preset names its material by the key in the material library");
         }
-        let values = [self.cutting_speed, self.feed_per_tooth, self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover, self.entry_speed, self.entry_feed_per_tooth];
+        let values = [self.cutting_speed, self.feed_per_tooth, self.hmax, self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover, self.entry_speed, self.entry_feed_per_tooth];
         if self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
             return invalid("the steepest way down is 0.1 to 60 degrees");
         }
@@ -140,6 +144,9 @@ pub struct Tool {
     pub cutting_speed: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_per_tooth: Option<f64>,
+    /// The thickest chip the edge may cut (mm), see [`CuttingPreset::hmax`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hmax: Option<f64>,
     /// Whether operations start with coolant on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coolant: Option<bool>,
@@ -200,6 +207,7 @@ impl Tool {
             tip_angle: None,
             tip_diameter: None,
             pitch: None,
+            hmax: None,
             entry_speed: None,
             entry_feed_per_tooth: None,
             entry_angle: None,
@@ -212,6 +220,15 @@ impl Tool {
     pub fn preset_for(&self, material: &str, trochoidal: bool) -> Option<usize> {
         let find = |special: bool| self.presets.iter().position(|p| p.trochoidal == special && p.material.as_deref() == Some(material));
         if trochoidal { find(true).or_else(|| find(false)) } else { find(false) }
+    }
+    /// The thickest chip (mm) the tool may cut in `material`: the preset's `hmax`, else the tool's,
+    /// else the feed per tooth, which the makers give for a full slot. `None` where none is known.
+    pub fn hmax_for(&self, material: Option<&str>, trochoidal: bool) -> Option<f64> {
+        let preset = material.and_then(|m| self.preset_for(m, trochoidal)).and_then(|i| self.presets.get(i));
+        preset
+            .and_then(|p| p.hmax.or(p.feed_per_tooth))
+            .or(self.hmax)
+            .or(self.feed_per_tooth)
     }
     pub fn radius(&self) -> f64 {
         self.diameter * 0.5
@@ -232,7 +249,7 @@ impl Tool {
         if [self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return invalid("a tool's spindle speed, feeds, stepdown and stepover must be above 0");
         }
-        if [self.cutting_speed, self.feed_per_tooth, self.overall_length, self.shank_diameter, self.pitch].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
+        if [self.cutting_speed, self.feed_per_tooth, self.hmax, self.overall_length, self.shank_diameter, self.pitch].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return invalid("a tool's cutting speed, feed per tooth, lengths, shank diameter and pitch must be above 0");
         }
         if [self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) || self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
