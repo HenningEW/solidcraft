@@ -261,7 +261,7 @@ fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: 
             let on_straight = pts.iter().enumerate().filter(|(i, _)| straight[*i]).min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
             // Not far from the nearest point: a long link across the loops is worse than a slant.
             let first = match (on_straight, nearest) {
-                (Some(s), Some(n)) if s.1.dist(p) <= n.1.dist(p) + (2.0 * ae).max(0.4 * r) => s.0,
+                (Some(s), Some(n)) if s.1.dist(p) <= n.1.dist(p) + 1.5 * r => s.0,
                 (_, Some(n)) => n.0,
                 _ => 0,
             };
