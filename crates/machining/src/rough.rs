@@ -155,10 +155,17 @@ fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut F
         return Ok(());
     };
     out.dives += dives(&path, field, tool, slowest)?;
+    // Between two pieces up to the retract height only, not to the clearance plane.
+    let mut moves = path.moves;
     if let Some(at) = out.path.moves.iter().rev().find_map(Move::target) {
-        out.path.moves.push(Move::Rapid { to: Vec3::new(at.x, at.y, heights.clearance) });
+        out.path.moves.push(Move::Rapid { to: Vec3::new(at.x, at.y, heights.retract.max(at.z)) });
+        if let Some(Move::Rapid { to }) = moves.first().copied()
+            && to.z >= heights.clearance - 1e-9
+        {
+            moves[0] = Move::Rapid { to: Vec3::new(to.x, to.y, heights.retract) };
+        }
     }
-    out.path.moves.extend(path.moves);
+    out.path.moves.extend(moves);
     out.peak = out.peak.max(report.peak);
     out.minutes += report.minutes;
     if out.path.moves.len() > MAX_MOVES {
@@ -258,7 +265,18 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
         let mut stock = Stock::new(&shape, r)?;
         stock.keep(|p| field.height(p) > z + 1e-3);
         if stock.area() >= 1e-3 * r * r {
-            out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, plunged)?);
+            // Loops parallel to the stock's outline, from the outside in; the planner takes what they leave in narrow places.
+            let ae = r * (1.0 - params.angle().cos());
+            // Only the first visit: what is left afterwards is for the planner for rests.
+            let looped = if grain > FINE { crate::parallel::from_outside(outline, &shape, &stock, r, ae, params.climb, params.tolerance, cut)? } else { None };
+            let made = match looped {
+                Some(path) => finish(path, false, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, grain, plunged)?,
+                None => None,
+            };
+            match made {
+                Some(one) => out.push(one),
+                None => out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, plunged)?),
+            }
         }
     }
     Ok(out)
@@ -756,6 +774,21 @@ mod tests {
         let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts: vec![part.clone()], open: true };
         let made = rough(&[top, side], Some(&outline), &mut field, &mill(10.0), &ClearParams::default(), &Entry::default(), &cut(-12.0)).unwrap();
         println!("peak {:.0}°, {:.1} min, {} moves", made.peak.to_degrees(), made.minutes, made.path.moves.len());
+        if let Some(dir) = std::env::var_os("CAM_DUMP") {
+            let mut feed: Vec<Vec<[f64; 3]>> = Vec::new();
+            let mut at = None::<Vec3>;
+            for m in &made.path.moves {
+                let Some(to) = m.target() else { continue };
+                if let (Move::Feed { .. } | Move::Arc { .. }, Some(p)) = (m, at) {
+                    match feed.last_mut() {
+                        Some(l) if l.last() == Some(&[p.x, p.y, p.z]) => l.push([to.x, to.y, to.z]),
+                        _ => feed.push(vec![[p.x, p.y, p.z], [to.x, to.y, to.z]]),
+                    }
+                }
+                at = Some(to);
+            }
+            std::fs::write(std::path::Path::new(&dir).join("teil.json"), format!("[{{\"operations\":[{{\"feed\":{feed:?},\"rapid\":[]}}]}}]")).unwrap();
+        }
         assert!(!made.plunged && made.skipped == 0);
         // The part stands, the rest is gone.
         assert!((field.height(Vec2::new(40.0, 25.0)) + 2.0).abs() < 1e-6 && (field.height(Vec2::new(20.1, 25.0)) + 2.0).abs() < 1e-6);
@@ -837,6 +870,98 @@ mod tests {
         assert!(!made.path.moves.iter().any(|m| matches!(m, Move::Spindle { .. })), "the bore needs no way down of its own");
         let only = Entry { kind: EntryKind::Hole, ..entry };
         assert!(rough(&levels, None, &mut stock(5.0), &mill(10.0), &ClearParams { strategy: Strategy::Trochoidal, ..Default::default() }, &only, &cut(-10.0)).is_err());
+    }
+
+    fn round_rect(x0: f64, y0: f64, x1: f64, y1: f64, k: f64) -> Region2 {
+        let mut pts = Vec::new();
+        for (cx, cy, a0) in [(x1 - k, y1 - k, 0.0), (x0 + k, y1 - k, 90.0), (x0 + k, y0 + k, 180.0), (x1 - k, y0 + k, 270.0)] {
+            for i in 0..=12 {
+                let a = (a0 + 7.5 * f64::from(i)).to_radians();
+                pts.push((cx + k * a.cos(), cy + k * a.sin()));
+            }
+        }
+        Region2 { outer: poly(&pts), holes: vec![] }
+    }
+
+    fn disc(cx: f64, cy: f64, r: f64) -> Region2 {
+        let pts: Vec<(f64, f64)> = (0..120).map(|i| (cx + r * (f64::from(i) * 3.0_f64).to_radians().cos(), cy + r * (f64::from(i) * 3.0_f64).to_radians().sin())).collect();
+        Region2 { outer: poly(&pts), holes: vec![] }
+    }
+
+    /// The test part "Frästest" (base 75 x 50 x 10 with a disc and a block on top, 42CrMo4, D12), measured
+    /// with `cargo test -p solidcraft-machining fraestest -- --ignored --nocapture`; `CAM_DUMP=dir` writes the path.
+    #[test]
+    #[ignore]
+    fn fraestest() {
+        let tool = mill(12.0);
+        let base = round_rect(0.0, 0.0, 75.0, 50.0, 5.0);
+        let (boss_disc, boss_block) = (disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 2.0));
+        let outline = round_rect(-5.0, -5.0, 80.0, 55.0, 5.0);
+        let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: -0.5 };
+        let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 24.0, link: Default::default() };
+        let levels = [
+            RoughLevel { z: 20.0, above: 21.0, pockets: vec![], parts: vec![], open: true },
+            RoughLevel { z: 10.0, above: 20.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true },
+            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base], open: true },
+        ];
+        let mut field = Field::new(Vec3::new(-5.0, -5.0, -1.5), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
+        let params = ClearParams { max_angle: Some(42.5_f64.to_radians()), max_feed: Some(10000.0), acceleration: Some(1000.0), rapid: Some(5000.0), ..Default::default() };
+        let made = rough(&levels, Some(&outline), &mut field, &tool, &params, &Entry::default(), &one).unwrap();
+        let s = made.path.stats();
+        let (mut full, mut pos) = (0, None::<Vec3>);
+        for m in &made.path.moves {
+            if let Move::Rapid { to } = m {
+                full += usize::from(to.z >= 22.9 && pos.is_some_and(|p| p.z < 22.9));
+            }
+            pos = m.target().or(pos);
+        }
+        println!("FRAESTEST: {:.2} min, cut {:.0} mm, rapid {:.0} mm, full retracts {full}, peak {:.0} deg, {} moves, missed {:.0}, dives {}, plunged {}, skipped {}", made.minutes, s.cut_length, s.rapid_length, made.peak.to_degrees(), made.path.moves.len(), made.missed, made.dives, made.plunged, made.skipped);
+        if let Some(dir) = std::env::var_os("CAM_DUMP") {
+            let mut feed: Vec<Vec<[f64; 3]>> = Vec::new();
+            let (mut rapid, mut at) = (Vec::<Vec<[f64; 3]>>::new(), None::<Vec3>);
+            for m in &made.path.moves {
+                let Some(to) = m.target() else { continue };
+                match (m, at) {
+                    (Move::Rapid { .. }, Some(p)) => rapid.push(vec![[p.x, p.y, p.z], [to.x, to.y, to.z]]),
+                    (Move::Feed { .. } | Move::Arc { .. }, Some(p)) => match feed.last_mut() {
+                        Some(l) if l.last() == Some(&[p.x, p.y, p.z]) => l.push([to.x, to.y, to.z]),
+                        _ => feed.push(vec![[p.x, p.y, p.z], [to.x, to.y, to.z]]),
+                    },
+                    _ => {}
+                }
+                at = Some(to);
+            }
+            let json = format!("[{{\"operations\":[{{\"feed\":{feed:?},\"rapid\":{rapid:?}}}]}}]");
+            std::fs::write(std::path::Path::new(&dir).join("test.json"), json).unwrap();
+        }
+    }
+
+    /// An open level is cleared in loops from the outside in: few lifts, no way straight down into material, nothing left.
+    #[test]
+    fn an_open_level_is_cleared_in_loops_from_the_outside_in() {
+        let outline = round_rect(-5.0, -5.0, 80.0, 55.0, 5.0);
+        let parts = vec![disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 2.0)];
+        let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: 10.0 };
+        let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 11.0, link: Default::default() };
+        let level = RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts, open: true };
+        let mut field = Field::new(Vec3::new(-5.0, -5.0, 0.0), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
+        let params = ClearParams { max_angle: Some(42.5_f64.to_radians()), ..Default::default() };
+        let made = rough(&[level], Some(&outline), &mut field, &mill(12.0), &params, &Entry::default(), &one).unwrap();
+        let (mut lifts, mut at) = (0, None::<Vec3>);
+        for m in &made.path.moves {
+            if let Move::Rapid { to } = m {
+                lifts += usize::from(to.z >= 22.9 && at.is_some_and(|p| p.z < 22.9));
+            }
+            at = m.target().or(at);
+        }
+        println!("{lifts} lifts, {:.0} mm of cut, peak {:.0}°", made.path.stats().cut_length, made.peak.to_degrees());
+        assert_eq!((made.dives, made.missed, made.plunged), (0, 0.0, false));
+        assert!(lifts <= 6, "{lifts} lifts");
+        // The loops start in the air and take the slab off from the side: the stock is gone, the parts stay.
+        assert!((field.height(Vec2::new(55.0, 15.0)) - 21.0).abs() < 1e-6 && (field.height(Vec2::new(10.0, 33.0)) - 21.0).abs() < 1e-6);
+        for p in [(-2.0, -2.0), (40.0, 5.0), (40.0, 48.0), (78.0, 52.0), (38.0, 25.0)] {
+            assert!((field.height(Vec2::new(p.0, p.1)) - 10.0).abs() < 1e-6, "{p:?} {}", field.height(Vec2::new(p.0, p.1)));
+        }
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.

@@ -176,7 +176,8 @@ pub(crate) fn tool_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
     let mut moved = false;
     let mut pace = c.rough.pace;
     host.show([
-        Field::control("manufacture_pace", Control::Slider { label: "manufacture.pace", value: &mut pace, range: 0.0..=100.0, logarithmic: false, format: pace_label, changed: &mut moved }),
+        Field::hint("manufacture_pace_label", tr!(app, "manufacture.pace")),
+        Field::control("manufacture_pace", Control::Slider { label: "", value: &mut pace, range: 0.0..=100.0, logarithmic: false, format: pace_label, changed: &mut moved }),
         Field::hint("manufacture_pace_hint", tr!(app, "manufacture.pace_hint")),
     ]);
     c.rough.pace = pace.round().clamp(0.0, 100.0);

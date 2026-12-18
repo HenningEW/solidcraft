@@ -35,6 +35,7 @@ mod machine;
 mod material;
 mod offset;
 mod ops;
+mod parallel;
 mod params;
 mod path;
 mod piece;

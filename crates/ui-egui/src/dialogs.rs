@@ -7005,6 +7005,10 @@ pub(crate) fn sync_feature_edit(app: &mut SolveApp) {
 const CONFIGURATIONS_SIZE: crate::card_resize::CardSize =
     crate::card_resize::CardSize { width: "sc_configurations_width", height: "sc_configurations_height", handle: "config" };
 
+/// The same for the window of a milling operation (the Manufacture workspace).
+const OPERATION_SIZE: crate::card_resize::CardSize =
+    crate::card_resize::CardSize { width: "sc_operation_width", height: "sc_operation_height", handle: "operation" };
+
 /// The width a dialog's card asks for: the managers' wider form, a study's table, Frame Member's
 /// corner rows, or a card.
 pub(crate) fn card_width(d: &Dialog) -> f32 {
@@ -7235,13 +7239,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             | Kind::Plastic(crate::dialogs_plastic::Pl::Rules { .. })
             | Kind::Sheet(crate::dialogs_sheet::Sm::Rules { .. })
     );
-    let fixed_width = manager && !chart_rule;
+    let operation = matches!(d.kind, Kind::Manufacture(_));
+    let fixed_width = (manager && !chart_rule) || operation;
     let grow_key = egui::Id::unique(("sc_dialog_label_grow", raw_title));
     let label_grow = ctx.data(|data| data.get_temp::<f32>(grow_key)).unwrap_or(0.0).min((vp.width() - t.space_24 - card_width(&d)).max(0.0));
     let panel = crate::ui_kit::Panel::new(&heading, egui::Id::unique(("sc_dialog", title_of(&d))), anchor, drag_bounds, side, frame);
     let max_width = (docked.x - drag_bounds.left()).max(crate::frame::DIALOG_MIN_W);
     // The configuration table's card is resized by its edges, like the Parameters card (T-693).
-    let sized = matches!(d.kind, Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. })).then_some(CONFIGURATIONS_SIZE);
+    let sized = if operation { Some(OPERATION_SIZE) } else { matches!(d.kind, Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. })).then_some(CONFIGURATIONS_SIZE) };
     let body_height = if weld { Some(vp.height()) } else { sized.as_ref().and_then(|size| size.height(ctx)) };
     let panel = panel.body_height(body_height);
     let panel = if fixed_width {

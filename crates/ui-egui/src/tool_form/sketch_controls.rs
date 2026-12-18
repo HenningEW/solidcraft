@@ -154,6 +154,12 @@ pub(super) fn show(ui: &mut egui::Ui, control: Control<'_>, scoped: Option<&str>
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
             });
         }
+        // Without a label the slider has the whole width of the card (its label is a line of its own above).
+        Control::Slider { label, value, range, logarithmic, format, changed } if label.is_empty() => {
+            let response = ui_kit::slider(ui, value, range, ui_kit::Slider { format, logarithmic, ..Default::default() });
+            crate::panel_runtime::register_content_focus(ui.ctx(), &response);
+            *changed = response.changed();
+        }
         Control::Slider { label, value, range, logarithmic, format, changed } => {
             ui_kit::row(ui, label, |ui| {
                 let response = ui_kit::slider(ui, value, range, ui_kit::Slider { format, logarithmic, ..Default::default() });
