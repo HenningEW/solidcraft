@@ -145,7 +145,17 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             let time = op.minutes.map(|m| format!("  ·  {m:.1} min")).unwrap_or_default();
             format!("{}  ·  {:.0} mm{time}", row.label, op.cut_length)
         });
+        // The time of an operation stands in its row, the setup's row has the sum of its operations.
+        let minutes = match &row.target {
+            Target::Op { .. } => path.and_then(|op| op.total_minutes),
+            Target::Setup(setup) => {
+                let times: Vec<f64> = app.manufacture.shown.iter().filter(|op| &op.setup == setup).filter_map(|op| op.total_minutes).collect();
+                (!times.is_empty()).then(|| times.iter().sum())
+            }
+        };
+        let time = minutes.map(duration_text).unwrap_or_default();
         let ui_row = crate::ui_kit::Row {
+            count: &time,
             status: trouble.as_ref().map(|t| if t.error.is_some() { crate::ui_kit::Status::Error } else { crate::ui_kit::Status::Warning }),
             status_tip: trouble.as_ref(),
             tip: length.as_deref(),
@@ -199,6 +209,21 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
     if let Some(target) = edit {
         crate::manufacture::edit_target(app, &target);
     }
+}
+
+/// A time as the machinist reads it: `45 s`, `12.5 min`, `1 h 05 min`.
+pub(crate) fn duration_text(minutes: f64) -> String {
+    if !minutes.is_finite() || minutes < 0.0 {
+        return String::new();
+    }
+    if minutes < 1.0 {
+        return format!("{:.0} s", (minutes * 60.0).round());
+    }
+    if minutes < 60.0 {
+        return format!("{minutes:.1} min");
+    }
+    let total = minutes.round() as u64;
+    format!("{} h {:02} min", total / 60, total % 60)
 }
 
 fn visibility_params(target: &Target, visible: Option<bool>) -> serde_json::Value {
@@ -255,6 +280,14 @@ mod tests {
         run(&mut s, "machining.op.contour", json!({"setup": "Setup 1", "name": "1 Contour", "tool": 1, "outer": [[5, 5], [20, 5], [20, 15], [5, 15]], "bottom": -2}));
         run(&mut s, "machining.op.face", json!({"setup": "Setup 1", "name": "2 Face", "tool": 1, "bottom": -1}));
         s
+    }
+
+    #[test]
+    fn times_read_in_seconds_minutes_and_hours() {
+        assert_eq!(duration_text(0.5), "30 s");
+        assert_eq!(duration_text(12.54), "12.5 min");
+        assert_eq!(duration_text(65.2), "1 h 05 min");
+        assert_eq!(duration_text(f64::NAN), "");
     }
 
     #[test]

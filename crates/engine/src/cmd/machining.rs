@@ -135,7 +135,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              and checked against the toolpaths.",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
-        "setup → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length}]} \
+        "setup → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes}]} \
          in model coordinates, arcs as short lines, for drawing in the view",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
@@ -1977,6 +1977,9 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let Built { path, cycles, warnings, rough, .. } = built;
                 let stats = path.stats();
+                // The whole time of the operation: feeds and dwells, and the rapids at the machine's rate.
+                let rapid_rate = super::machining_rough::machine(&setup).2.unwrap_or(5000.0);
+                let total_minutes = stats.cut_minutes + stats.rapid_length / rapid_rate.max(1.0);
                 let [rapid, feed, plunge] = shown_path(&frame, &path, &mut budget);
                 // The openings of drilled holes, in model coordinates, for the view's markers.
                 let holes: Vec<[f64; 3]> = cycles
@@ -1988,7 +1991,7 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                     .collect();
                 operations.push(json!({
                     "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
-                    "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "holes": holes, "warnings": warnings, "rough": rough,
+                    "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "total_minutes": total_minutes, "holes": holes, "warnings": warnings, "rough": rough,
                 }));
             }
             Err(error) => operations.push(json!({"name": op.name(), "tool": op.tool(), "error": error, "rapid": [], "feed": [], "plunge": []})),

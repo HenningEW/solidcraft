@@ -120,7 +120,8 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     let preset: Option<&CuttingPreset> = material.and_then(|m| tool.preset_for(&m.id, true)).and_then(|i| tool.presets.get(i));
     match (material, preset) {
         (None, _) => notes.push(AutoNote::NoMaterial),
-        (Some(_), None) if !tool.presets.is_empty() || tool.cutting_speed.is_some() => notes.push(AutoNote::NoPreset),
+        // A tool with only general cutting data has nothing to miss for a material.
+        (Some(_), None) if !tool.presets.is_empty() => notes.push(AutoNote::NoPreset),
         _ => {}
     }
     let start = material.and_then(|m| m.start(d, depth, pace));

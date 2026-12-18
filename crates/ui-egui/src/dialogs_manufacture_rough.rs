@@ -242,17 +242,24 @@ pub(crate) fn geometry_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Op
     entered | host.show(fields)
 }
 
-pub(crate) fn option_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+/// The Steps page: depth of a cut, the stock left.
+pub(crate) fn step_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     refresh(app, c);
-    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
-    let entries = ENTRIES.map(|(_, label, _)| app.tr_by_id(label));
-    let angle = c.rough.data.as_ref().and_then(|d| d.as_ref().ok()).map_or_else(|| "3°".to_owned(), |d| format!("{}°", (d.entry_angle * 10.0).round() / 10.0));
     let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.rough_stepdown_help"))];
     if c.rough.model {
         fields.push(Field::expr("manufacture_step_up", tr!(app, "manufacture.step_up"), &mut c.rough.step_up, "").with_help(tr!(app, "manufacture.step_up_help")));
     }
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
     fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    host.show(fields)
+}
+
+pub(crate) fn option_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+    refresh(app, c);
+    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
+    let entries = ENTRIES.map(|(_, label, _)| app.tr_by_id(label));
+    let angle = c.rough.data.as_ref().and_then(|d| d.as_ref().ok()).map_or_else(|| "3°".to_owned(), |d| format!("{}°", (d.entry_angle * 10.0).round() / 10.0));
+    let mut fields = Vec::new();
     let (entry, plunge, winds) = (c.rough.entry, c.rough.entry == 4, matches!(c.rough.entry, 0 | 1));
     fields.push(Field::choice("manufacture_entry", tr!(app, "manufacture.entry"), &mut c.rough.entry, &entries).with_help(tr!(app, "manufacture.entry_help")));
     if plunge {

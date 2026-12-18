@@ -1,8 +1,8 @@
 //! The window of a milling, drilling or chamfering operation (Roughing, Face, Contour, Pocket, Adaptive,
 //! Drill, Tap, Chamfer) in the Manufacture workspace.
 //! Every operation's window reads the same way, left to right over its tabs and top to bottom on
-//! each tab: 1. Tool and cutting data, 2. Geometry (the faces to machine), 3. Heights,
-//! 4. Options of the operation (its cycle). OK runs the matching `machining.op.*` command; a
+//! each tab: 1. Tool and cutting data, 2. Geometry (the faces to machine), 3. Heights, 4. Steps (depths, widths, stock), 5. Options,
+//! (the operation's own cycle or strategy). OK runs the matching `machining.op.*` command; a
 //! tool taken from the tool library is copied into the design first (`machining.tool.define`), so
 //! the design keeps its own tool. Opened on an operation already in the setup, OK replaces it.
 
@@ -22,11 +22,12 @@ use solidcraft_machining::Cutting;
 
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
-const TAB_ICONS: [&str; 4] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_options"];
-const TAB_TARGETS: [&str; 4] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:options"];
+const TAB_ICONS: [&str; 5] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options"];
+const TAB_TARGETS: [&str; 5] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options"];
 const TOOL: usize = 0;
 const GEOMETRY: usize = 1;
 const HEIGHTS: usize = 2;
+const STEPS: usize = 3;
 
 const FACES_LABEL: &str = "manufacture.faces";
 
@@ -802,7 +803,7 @@ pub fn command(c: &Operation) -> &'static str {
 /// its tab, those of heights measured from a picked point on the Heights tab.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std::ops::Range<usize>> {
     let Kind::Manufacture(c) = &mut d.kind else { return Vec::new() };
-    let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.options")];
+    let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
     host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab })]);
     let points = d.inputs.len().saturating_sub(levels::COUNT);
     match c.tab {
@@ -878,6 +879,8 @@ fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs
                     Field::toggle("manufacture_lift_at_feed", tr!(app, "manufacture.lift_at_feed"), &mut c.lift_at_feed).with_help(tr!(app, "manufacture.lift_at_feed_help")),
                 ])
         }
+        STEPS if c.kind == OpKind::Rough => roughing::step_rows(app, host, c),
+        STEPS => steps_page(app, host, c),
         _ if c.kind == OpKind::Rough => roughing::option_rows(app, host, c),
         _ => options_page(app, host, c),
     }
@@ -1170,27 +1173,30 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
     host.show(fields)
 }
 
-fn face_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
-    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
-    let strategies = [tr!(app, "manufacture.strategy_zigzag"), tr!(app, "manufacture.strategy_one_way"), tr!(app, "manufacture.strategy_spiral")];
+fn face_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     let (diameter, _) = c.tool_size();
     let shown = number(&c.stepover_pct).zip(diameter).map(|(pct, d)| tr!(app, "manufacture.stepover_is", mm = &format!("{:.2}", pct / 100.0 * d)));
-    let mut fields = vec![
-        Field::choice("manufacture_strategy", tr!(app, "manufacture.strategy"), &mut c.strategy, &strategies),
-        Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover_pct, "%").with_help(tr!(app, "manufacture.stepover_help")),
-    ];
+    let mut fields = vec![Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover_pct, "%").with_help(tr!(app, "manufacture.stepover_help"))];
     if let Some(shown) = &shown {
         fields.push(Field::hint("manufacture_stepover_mm", shown));
     }
-    fields.push(Field::expr("manufacture_angle", tr!(app, "manufacture.pass_angle"), &mut c.angle, "").with_help(tr!(app, "manufacture.pass_angle_help")));
     fields.push(Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help")));
     fields.push(Field::expr("manufacture_finish_stepdown", tr!(app, "manufacture.finish_stepdown"), &mut c.finish_stepdown, "").with_help(tr!(app, "manufacture.finish_stepdown_help")));
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_to_leave"), &mut c.stock_to_leave, ""));
+    host.show(fields)
+}
+
+fn face_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
+    let strategies = [tr!(app, "manufacture.strategy_zigzag"), tr!(app, "manufacture.strategy_one_way"), tr!(app, "manufacture.strategy_spiral")];
+    let mut fields = vec![Field::choice("manufacture_strategy", tr!(app, "manufacture.strategy"), &mut c.strategy, &strategies)];
+    fields.push(Field::expr("manufacture_angle", tr!(app, "manufacture.pass_angle"), &mut c.angle, "").with_help(tr!(app, "manufacture.pass_angle_help")));
     fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions).with_help(tr!(app, "manufacture.face_direction_help")));
     host.show(fields)
 }
 
-fn drill_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+/// The drilling cycle and its steps: peck depth, chip break, dwell.
+fn drill_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     let cycles = [
         tr!(app, "manufacture.cycle_drill"),
         tr!(app, "manufacture.cycle_dwell"),
@@ -1198,11 +1204,9 @@ fn drill_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operatio
         tr!(app, "manufacture.cycle_chip_break"),
         tr!(app, "manufacture.cycle_bore"),
     ];
-    let modes = [tr!(app, "manufacture.depth_bottom"), tr!(app, "manufacture.depth_full"), tr!(app, "manufacture.depth_through"), tr!(app, "manufacture.depth_fixed")];
     let tapping = c.kind == OpKind::Tap;
     let d = &mut c.drill;
     let cycle = if tapping { "tap" } else { CYCLES.get(d.cycle).copied().unwrap_or("drill") };
-    let mode = d.depth_mode;
     let mut fields = Vec::new();
     if tapping {
         fields.push(Field::hint("manufacture_cycle_tap", tr!(app, "manufacture.cycle_tap")));
@@ -1218,6 +1222,15 @@ fn drill_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operatio
     if matches!(cycle, "dwell" | "tap" | "bore") {
         fields.push(Field::expr("manufacture_dwell", tr!(app, "manufacture.dwell"), &mut d.dwell, "s").with_help(tr!(app, "manufacture.dwell_help")));
     }
+    host.show(fields)
+}
+
+/// How deep the holes go and in which order they are drilled.
+fn drill_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+    let modes = [tr!(app, "manufacture.depth_bottom"), tr!(app, "manufacture.depth_full"), tr!(app, "manufacture.depth_through"), tr!(app, "manufacture.depth_fixed")];
+    let d = &mut c.drill;
+    let mode = d.depth_mode;
+    let mut fields = Vec::new();
     fields.push(Field::choice("manufacture_depth_mode", tr!(app, "manufacture.depth_mode"), &mut d.depth_mode, &modes));
     match mode {
         2 => fields.push(Field::expr("manufacture_breakthrough", tr!(app, "manufacture.breakthrough"), &mut d.breakthrough, "").with_help(tr!(app, "manufacture.breakthrough_help"))),
@@ -1259,8 +1272,7 @@ fn chamfer_notes(app: &SolveApp, c: &Operation) -> (Option<String>, Option<Strin
     }
 }
 
-fn chamfer_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
-    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
+fn chamfer_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     let before = c.chamfer.deburr;
     let mut entered = host.show([Field::toggle("manufacture_deburr", tr!(app, "manufacture.deburr"), &mut c.chamfer.deburr).with_help(tr!(app, "manufacture.deburr_help"))]);
     if c.chamfer.deburr && !before {
@@ -1279,10 +1291,16 @@ fn chamfer_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
     if let Some(warning) = &warning {
         fields.push(Field::warning("manufacture_chamfer_warning", warning));
     }
-    fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions));
-    fields.push(Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, ""));
     entered |= host.show(fields);
     entered
+}
+
+fn chamfer_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+    let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
+    host.show([
+        Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions),
+        Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, ""),
+    ])
 }
 
 /// The approach, departure and compensation rows of a contour window.
@@ -1318,6 +1336,23 @@ fn lead_fields(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> b
     entered
 }
 
+/// The steps of the plain operations: depth and width of a cut, the stock left.
+fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
+    match c.kind {
+        k if k.drills() => return drill_steps_page(app, host, c),
+        OpKind::Chamfer => return chamfer_steps_page(app, host, c),
+        OpKind::Face => return face_steps_page(app, host, c),
+        _ => {}
+    }
+    let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help"))];
+    if c.kind.takes_stepover() {
+        fields.push(Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover, "").with_help(tr!(app, "manufacture.stepover_help")));
+    }
+    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
+    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    host.show(fields)
+}
+
 fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     if c.kind.drills() {
         return drill_options_page(app, host, c);
@@ -1329,13 +1364,7 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> 
         return face_options_page(app, host, c);
     }
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
-    let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help"))];
-    if c.kind.takes_stepover() {
-        fields.push(Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover, "").with_help(tr!(app, "manufacture.stepover_help")));
-    }
-    fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions));
-    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
-    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    let mut fields = vec![Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions)];
     if c.kind.takes_ramp() {
         fields.push(Field::expr("manufacture_ramp", tr!(app, "manufacture.ramp_angle"), &mut c.ramp_angle, "").with_help(tr!(app, "manufacture.ramp_angle_help")));
     }

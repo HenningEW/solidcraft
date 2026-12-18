@@ -28,7 +28,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     ui_button!(
         "ui.manufacture.setup",
         "Setup",
-        "CAM SETUP",
+        "CAM MILLING",
         "SETUP",
         "cam_setup",
         "Open the setup window in the app: machine, work zero, stock and program. With a setup already made it opens on that setup and OK replaces it. Headless callers use machining.setup"
@@ -36,15 +36,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     ui_button!(
         "ui.manufacture.machines",
         "Machines",
-        "CAM SETUP",
-        "MACHINE",
+        "CAM MILLING",
+        "TOOLS",
         "cam_machine",
         "Open the machine list in the app. Headless callers use machining.machines.list, machining.machines.save and machining.machines.remove"
     ),
     ui_button!(
         "ui.manufacture.tool_library",
         "Tool Library",
-        "CAM SETUP",
+        "CAM MILLING",
         "TOOLS",
         "cam_tool_library",
         "Open the tool library in the app. Headless callers use machining.library.list, machining.library.save_tool and machining.library.remove_tool"
@@ -52,7 +52,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     ui_button!(
         "ui.manufacture.materials",
         "Workpiece Materials",
-        "CAM SETUP",
+        "CAM MILLING",
         "TOOLS",
         "material",
         "Open the workpiece material library in the app. Headless callers use machining.materials.list, machining.materials.save and machining.materials.remove"

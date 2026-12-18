@@ -6072,7 +6072,7 @@ mod workspace_menu_tests {
         // Each workspace is a large row with its description and tabs, not a compact list row.
         let large = crate::ui_kit::ItemDetail::row_height(2);
         assert!(rows.iter().all(|row| (row.height() - large).abs() <= 0.5), "workspace rows are large rows: {rows:?}");
-        assert_eq!(items(&h.app, &Target::Workspace).len(), 3, "only the workspaces there are");
+        assert_eq!(items(&h.app, &Target::Workspace).len(), 4, "only the workspaces there are");
         assert!(rect_of("workspace:menu:animation").is_none(), "a planned workspace has no row");
         h.step(&json!({"click":{"handle":"workspace:menu:render"}})).unwrap();
         assert!(crate::render_workspace::active(&h.app));

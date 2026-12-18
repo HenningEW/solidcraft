@@ -101,7 +101,7 @@ pub(super) fn default_stepdown(s: &Session, setup: &CamSetup, tool: &Tool) -> Ex
 }
 
 /// What the setup's machine can do.
-fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f64>) {
+pub(super) fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f64>) {
     let Some(m) = setup.machine.as_deref().and_then(super::machining_machines::find) else { return Default::default() };
     (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
 }

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::SolveApp;
 
 /// The ribbon tab the workspace opens on; its others are [`crate::workspace::MANUFACTURE_TABS`].
-pub const TAB: &str = "CAM SETUP";
+pub const TAB: &str = "CAM MILLING";
 
 /// One operation's toolpath as the view draws it, in model coordinates.
 #[derive(Clone, Debug, Default)]
@@ -26,6 +26,8 @@ pub(crate) struct ShownOp {
     pub cut_length: f64,
     /// Roughing: how long it cuts.
     pub minutes: Option<f64>,
+    /// The whole time of the operation: cuts, dwells and rapids (minutes).
+    pub total_minutes: Option<f64>,
     /// The openings of the holes a drilling operation works on.
     pub holes: Vec<[f64; 3]>,
 }
@@ -100,6 +102,7 @@ fn refresh(app: &mut SolveApp) {
             error: op["error"].as_str().map(str::to_owned),
             warnings: op["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
             minutes: op["rough"]["minutes"].as_f64(),
+            total_minutes: op["total_minutes"].as_f64(),
             rapid: polylines(&op["rapid"]),
             feed: polylines(&op["feed"]),
             plunge: polylines(&op["plunge"]),

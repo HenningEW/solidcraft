@@ -51,7 +51,7 @@ pub const DRAWING_TABS: &[&str] = &["DRAWING LAYOUT", "DRAWING ANNOTATE", "DRAWI
 
 /// The Manufacture workspace's tabs, in the order of the work (fork). They show only while the
 /// workspace does; Design's tabs are hidden meanwhile.
-pub const MANUFACTURE_TABS: &[&str] = &["CAM SETUP", "CAM MILLING", "CAM OUTPUT"];
+pub const MANUFACTURE_TABS: &[&str] = &["CAM MILLING", "CAM OUTPUT"];
 
 pub fn manufacture_tab(tab: &str) -> bool {
     MANUFACTURE_TABS.contains(&tab)
@@ -68,7 +68,6 @@ pub fn tab_label(tab: &str) -> &str {
         "DRAWING ANNOTATE" => "Annotate",
         "DRAWING PARTS" => "Parts & Tables",
         "DRAWING REVIEW" => "Review",
-        "CAM SETUP" => "Setup",
         "CAM MILLING" => "Milling",
         "CAM OUTPUT" => "Output",
         _ => tab.strip_prefix("RENDER ").unwrap_or(tab),
@@ -423,7 +422,6 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("ANNOTATE", AccentRamp::Main, None),
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
-    tab_style("CAM SETUP", AccentRamp::Main, None),
     tab_style("CAM MILLING", AccentRamp::Main, None),
     tab_style("CAM OUTPUT", AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
@@ -752,9 +750,7 @@ pub const SECTIONS: &[Section] = &[
             "drawing.view.flat_pattern",
         ],
     },
-    Section { tab: "CAM SETUP", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
-    Section { tab: "CAM SETUP", panel: "MACHINE", promoted: 1, ids: &["ui.manufacture.machines"] },
-    Section { tab: "CAM SETUP", panel: "TOOLS", promoted: 2, ids: &["ui.manufacture.tool_library", "ui.manufacture.materials"] },
+    Section { tab: "CAM MILLING", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
     Section {
         tab: "CAM MILLING",
         panel: "2D",
@@ -762,6 +758,12 @@ pub const SECTIONS: &[Section] = &[
         ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.adaptive", "ui.manufacture.op.chamfer"],
     },
     Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.tap"] },
+    Section {
+        tab: "CAM MILLING",
+        panel: "TOOLS",
+        promoted: 3,
+        ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
+    },
     Section {
         tab: "CAM OUTPUT",
         panel: "POST",
@@ -1228,6 +1230,7 @@ const LEGACY_RENDER_SECTIONS: &[Section] = &[
 /// retain the engine label. Route these through `tr_label`, like other UI labels.
 pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("ui.manufacture.setup", "Setup"),
+    ("ui.manufacture.materials", "Materials"),
     ("render.batch", "All Shots"),
     ("render.cancel", "Cancel"),
     ("render.export", "Export Image"),
@@ -2345,7 +2348,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 21] = [
+        let tabs: [(&str, Slots, Option<&str>); 20] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -2360,7 +2363,6 @@ mod tests {
             ("ANNOTATE", main, None),
             ("MANAGE", main, None),
             ("VIEW", main, None),
-            ("CAM SETUP", main, None),
             ("CAM MILLING", main, None),
             ("CAM OUTPUT", main, None),
             ("RENDER", render, None),
@@ -2700,7 +2702,7 @@ mod tests {
         }
         for (s, (cmds, n)) in lists {
             assert!(
-                n <= 4 || (s.tab == "SKETCH" && ((s.panel == "CONSTRAIN" && n == 7) || (s.panel == "CREATE" && n == 5))),
+                n <= 4 || s.tab == "CAM MILLING" || (s.tab == "SKETCH" && ((s.panel == "CONSTRAIN" && n == 7) || (s.panel == "CREATE" && n == 5))),
                 "{}/{} promotes {n} commands",
                 s.tab,
                 s.panel
