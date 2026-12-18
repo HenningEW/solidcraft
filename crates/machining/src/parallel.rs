@@ -26,10 +26,11 @@ const MAX_POINTS: usize = 400_000;
 /// The loops for one level: `outline` is the stock seen from above, `ground` the room the cutter's centre
 /// lives in (its walls are the parts, the centre keeps `r` away from them), `ae` the stepover. `None` when
 /// there is no loop at all.
-pub(crate) fn from_outside(outline: &Region2, ground: &Shape, stock: &Stock, r: f64, ae: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<Toolpath>> {
+pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<Toolpath>> {
     let edge = Shape::from_regions(&[Region2 { outer: outline.outer.clone(), holes: Vec::new() }], tolerance)?;
     let step = (0.15 * r).clamp(0.05, 1.0);
     let free = |p: Vec2| signed(ground, p) >= r - 1e-3;
+    let bounds = ground.bounds();
     let mut moves: Vec<Move> = Vec::new();
     let mut at: Option<Vec2> = None;
     let mut points = 0usize;
@@ -42,6 +43,7 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, stock: &Stock, r: 
         if loops.is_empty() {
             break;
         }
+        let loops: Vec<Vec<Piece>> = loops.into_iter().map(|lp| rounded(lp, 0.3 * r)).collect();
         let mut runs: Vec<Vec<Vec2>> = Vec::new();
         let mut closed: Vec<Vec<Vec2>> = Vec::new();
         for lp in &loops {
@@ -53,14 +55,53 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, stock: &Stock, r: 
         while !all.is_empty() {
             let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
             let (pts, whole) = all.swap_remove(pick);
-            points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae);
+            points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+        }
+        if points > MAX_POINTS {
+            return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+        }
+    }
+    // What stands in the middle where the loops could not go on (between two parts, say): loops of equal distance
+    // from every wall, from the walls inwards, only where they meet material.
+    for j in 0..MAX_LOOPS {
+        let loops = ground.offset(r + j as f64 * ae)?;
+        if loops.is_empty() {
+            break;
+        }
+        let mut runs: Vec<Vec<Vec2>> = Vec::new();
+        let mut closed: Vec<Vec<Vec2>> = Vec::new();
+        for lp in &loops {
+            let pts = sample(&rounded(lp.clone(), 0.3 * r), step);
+            // Where there is material, and only as long as the cutter is not buried in it: what the loops before
+            // took off makes room for the next, from the edge of the rest inwards.
+            let touching: Vec<bool> = pts.iter().map(|p| left.touches(*p, 0.98 * r)).collect();
+            #[cfg(test)]
+            if touching.contains(&true) {
+                let bites: Vec<f64> = pts.iter().zip(&touching).filter(|(_, t)| **t).map(|(p, _)| bite(&left, *p, r).to_degrees()).collect();
+                println!("  j {j}: {} Punkte, {} im Material, kleinster/größter Eingriff {:.0}/{:.0}°", pts.len(), bites.len(), bites.iter().copied().fold(999.0, f64::min), bites.iter().copied().fold(0.0, f64::max));
+            }
+            if touching.contains(&true) {
+                let flags: Vec<bool> = pts.iter().zip(&touching).map(|(p, t)| !*t || bite(&left, *p, r) <= 1.25 * angle).collect();
+                let marked: Vec<Option<Vec2>> = pts.iter().zip(&flags).map(|(p, f)| f.then_some(*p)).collect();
+                let (mut here, mut whole) = (Vec::new(), Vec::new());
+                split(&marked, &|p| p.is_some(), &mut here, &mut whole);
+                let has_material = |run: &Vec<Vec2>| run.iter().any(|p| left.touches(*p, 0.98 * r));
+                runs.extend(here.into_iter().filter(has_material));
+                closed.extend(whole.into_iter().filter(has_material));
+            }
+        }
+        let mut all: Vec<(Vec<Vec2>, bool)> = closed.into_iter().map(|c| (c, true)).chain(runs.into_iter().map(|c| (c, false))).collect();
+        while !all.is_empty() {
+            let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
+            let (pts, whole) = all.swap_remove(pick);
+            points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
         }
         if points > MAX_POINTS {
             return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
         }
     }
     // Last, along the walls where the loops left only a thin rim standing.
-    let walls: Vec<Vec<Vec2>> = ground.offset(r)?.iter().map(|lp| sample(lp, step)).filter(|w| w.first().is_some_and(|p| signed(&edge, *p) >= 0.0)).collect();
+    let walls: Vec<Vec<Vec2>> = walls.offset(r)?.iter().map(|lp| sample(lp, step)).filter(|w| w.first().is_some_and(|p| signed(&edge, *p) >= -1.5 * r)).collect();
     let mut closed: Vec<Vec<Vec2>> = Vec::new();
     let mut runs: Vec<Vec<Vec2>> = Vec::new();
     for wall in &walls {
@@ -71,7 +112,18 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, stock: &Stock, r: 
     while !all.is_empty() {
         let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
         let (pts, whole) = all.swap_remove(pick);
-        points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae);
+        let _ = emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+    }
+    #[cfg(test)]
+    if std::env::var_os("CAM_LEFT").is_some() {
+        println!("  übrig nach den Bahnen (z {:.1}):", cut.heights.bottom);
+        for yy in (0..60).rev() {
+            let row: String = (0..90).map(|xx| {
+                let p = Vec2::new(f64::from(xx) - 8.0, f64::from(yy) - 6.0);
+                if left.touches(p, 0.4) { '#' } else if free(p) { '.' } else { ' ' }
+            }).collect();
+            println!("  {row}");
+        }
     }
     Ok(if moves.is_empty() { None } else { Some(Toolpath { moves }) })
 }
@@ -186,10 +238,11 @@ fn split(pts: &[Option<Vec2>], keep: &dyn Fn(&Option<Vec2>) -> bool, runs: &mut 
     }
 }
 
-/// Writes one loop (`whole`) or stretch of a loop as moves at the depth: the cutter comes down in the air
-/// at the first, steps in from where it is at the others (the planning afterwards lifts it where a link is long).
+/// Writes one loop (`whole`) or stretch of a loop as moves at the depth: the cutter comes down in the air at
+/// the first and steps in from where it is at the others, over ground that is clear; what it cannot reach
+/// that way is left out.
 #[allow(clippy::too_many_arguments)]
-fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64) -> usize {
+fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
     let z = cut.heights.bottom;
     let mut pts = pts;
     pts.dedup_by(|a, b| a.dist(*b) < 1e-4);
@@ -202,26 +255,40 @@ fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: 
     }
     if let Some(p) = *at {
         if whole {
-            let first = pts.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p))).map_or(0, |(i, _)| i);
+            // Start on a straight stretch: the step to the next loop is then square to it, not a slant across a corner.
+            let straight = straight_points(&pts, 1.2 * r);
+            let nearest = pts.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
+            let on_straight = pts.iter().enumerate().filter(|(i, _)| straight[*i]).min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
+            // Not far from the nearest point: a long link across the loops is worse than a slant.
+            let first = match (on_straight, nearest) {
+                (Some(s), Some(n)) if s.1.dist(p) <= n.1.dist(p) + 1.5 * r => s.0,
+                (_, Some(n)) => n.0,
+                _ => 0,
+            };
             pts.rotate_left(first);
         } else if pts[0].dist(p) > pts[pts.len() - 1].dist(p) {
             pts.reverse();
         }
     }
+    smooth(&mut pts, whole, free, 0.3 * r);
     let start = pts[0];
     match *at {
         None => {
             moves.push(Move::Rapid { to: start.extend(cut.heights.clearance) });
             moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.plunge });
         }
-        Some(_) if whole => moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut }),
-        // A stretch somewhere else, reached at depth over ground the loops have cleared.
-        Some(p) if clear_link(p, start, left, free, r, 3.0 * ae) => moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut }),
+        // Reached at depth over ground the loops have cleared: straight on, or round whatever stands in the way.
         Some(p) => {
-            // Up, over and down.
-            moves.push(Move::Rapid { to: p.extend(cut.heights.retract) });
-            moves.push(Move::Rapid { to: start.extend(cut.heights.retract) });
-            moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.plunge });
+            let tail = 2.0 * ae;
+            if clear_link(p, start, left, free, r, tail) {
+                moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
+            } else if let Some(way) = route(p, start, left, free, r, tail, bounds) {
+                moves.extend(way.into_iter().map(|q| Move::Feed { to: q.extend(z), feed: cut.feeds.cut }));
+                moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
+            } else {
+                // No way at depth: what is left is for the planner for rests (it knows how to come down).
+                return 0;
+            }
         }
     }
     let n = pts.len();
@@ -313,4 +380,156 @@ fn clear_link(a: Vec2, b: Vec2, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f6
         let q = a.lerp(b, i as f64 / n as f64);
         free(q) && (len - len * i as f64 / n as f64 <= tail || !left.touches(q, 0.98 * r))
     })
+}
+
+/// The loop with its convex corners rounded to at least `rho` (the loop is left as it is where it is too
+/// narrow for that): a sharp corner would be a hard turn and a heavy cut for the cutter.
+fn rounded(lp: Vec<Piece>, rho: f64) -> Vec<Piece> {
+    let shape = Shape::from_loops(vec![lp.clone()]);
+    let Ok(inner) = shape.offset(rho) else { return lp };
+    if inner.is_empty() {
+        return lp;
+    }
+    let Ok(back) = Shape::from_loops(inner).offset(-rho) else { return lp };
+    match <[Vec<Piece>; 1]>::try_from(back) {
+        Ok([one]) => one,
+        Err(_) => lp,
+    }
+}
+
+/// Which points of the closed loop lie on a straight stretch `span` either side of them.
+fn straight_points(pts: &[Vec2], span: f64) -> Vec<bool> {
+    let n = pts.len();
+    let mut along = vec![0.0; n + 1];
+    for i in 0..n {
+        along[i + 1] = along[i] + pts[i].dist(pts[(i + 1) % n]);
+    }
+    let total = along[n];
+    let at = |s: f64| -> Vec2 {
+        let s = s.rem_euclid(total.max(1e-9));
+        let i = along.partition_point(|a| *a <= s).clamp(1, n) - 1;
+        let len = (along[i + 1] - along[i]).max(1e-12);
+        pts[i].lerp(pts[(i + 1) % n], (s - along[i]) / len)
+    };
+    (0..n)
+        .map(|i| {
+            if total < 4.0 * span {
+                return false;
+            }
+            let (back, ahead) = (at(along[i] - span), at(along[i] + span));
+            let (a, b) = ((pts[i] - back).normalized().unwrap_or_default(), (ahead - pts[i]).normalized().unwrap_or_default());
+            a.dot(b) > 0.999
+        })
+        .collect()
+}
+
+/// Rounds the corners of the points (a bend where a loop meets a wall) as far as the cutter's centre
+/// stays on free ground: the points are averaged over a short stretch, twice; a point that would leave the
+/// free ground stays where it was. The ends of an open run stay.
+fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f64) {
+    let n = pts.len();
+    if n < 8 || rho <= 0.0 {
+        return;
+    }
+    let spacing = pts.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>() / (n - 1) as f64;
+    let half = ((rho / spacing.max(1e-6)).round() as usize).clamp(1, n / 4);
+    for _ in 0..2 {
+        let old = pts.clone();
+        for i in 0..n {
+            if !closed && (i < half || i + half >= n) {
+                continue;
+            }
+            let mut sum = Vec2::default();
+            for k in 0..=2 * half {
+                let j = if closed { (i + n + k - half) % n } else { i + k - half };
+                sum = sum + old[j];
+            }
+            let q = sum * (1.0 / (2 * half + 1) as f64);
+            if free(q) {
+                pts[i] = q;
+            }
+        }
+    }
+}
+
+/// How much of the cutter's edge stands in material when its centre is at `p` (radians).
+fn bite(left: &Stock, p: Vec2, r: f64) -> f64 {
+    const AROUND: usize = 48;
+    let inside = (0..AROUND).filter(|k| left.at(p + Vec2::from_angle(*k as f64 * std::f64::consts::TAU / AROUND as f64) * (0.97 * r))).count();
+    inside as f64 / AROUND as f64 * std::f64::consts::TAU
+}
+
+/// A way at depth from `a` to `b` over ground that is free and cleared (the last `tail` may meet material, it
+/// is the cut the way ends in): the shortest over a grid, straightened where the line is clear.
+fn route(a: Vec2, b: Vec2, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f64, tail: f64, bounds: (Vec2, Vec2)) -> Option<Vec<Vec2>> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let h = 0.5 * r;
+    let (lo, hi) = bounds;
+    let (nx, ny) = (((hi.x - lo.x) / h).ceil() as usize + 1, ((hi.y - lo.y) / h).ceil() as usize + 1);
+    if nx * ny > 250_000 || nx < 2 || ny < 2 {
+        return None;
+    }
+    let centre = |i: usize, j: usize| Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
+    let cell_of = |p: Vec2| (((p.x - lo.x) / h).round().clamp(0.0, (nx - 1) as f64) as usize, ((p.y - lo.y) / h).round().clamp(0.0, (ny - 1) as f64) as usize);
+    let (ca, cb) = (cell_of(a), cell_of(b));
+    let passable = |i: usize, j: usize| {
+        let c = centre(i, j);
+        (i, j) == ca || c.dist(b) <= tail || (free(c) && !left.touches(c, 0.98 * r))
+    };
+    let mut best = vec![u64::MAX; nx * ny];
+    let mut from = vec![usize::MAX; nx * ny];
+    let mut heap = BinaryHeap::new();
+    best[ca.1 * nx + ca.0] = 0;
+    heap.push(Reverse((0u64, ca.0, ca.1)));
+    while let Some(Reverse((cost, i, j))) = heap.pop() {
+        if (i, j) == cb {
+            break;
+        }
+        if cost > best[j * nx + i] {
+            continue;
+        }
+        for (di, dj) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            let (ni, nj) = (i as i64 + di, j as i64 + dj);
+            if ni < 0 || nj < 0 || ni >= nx as i64 || nj >= ny as i64 {
+                continue;
+            }
+            let (ni, nj) = (ni as usize, nj as usize);
+            if !passable(ni, nj) {
+                continue;
+            }
+            let step = if di != 0 && dj != 0 { 1414 } else { 1000 };
+            let next = cost + step;
+            if next < best[nj * nx + ni] {
+                best[nj * nx + ni] = next;
+                from[nj * nx + ni] = j * nx + i;
+                heap.push(Reverse((next, ni, nj)));
+            }
+        }
+    }
+    if best[cb.1 * nx + cb.0] == u64::MAX {
+        return None;
+    }
+    let mut cells = vec![cb];
+    let mut at = cb.1 * nx + cb.0;
+    while from[at] != usize::MAX {
+        at = from[at];
+        cells.push((at % nx, at / nx));
+    }
+    cells.reverse();
+    let mut points: Vec<Vec2> = std::iter::once(a).chain(cells.iter().skip(1).map(|c| centre(c.0, c.1))).collect();
+    // Straighten: from each point to the farthest one that can be reached in a line.
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < points.len() {
+        let mut k = points.len() - 1;
+        while k > i + 1 && !clear_link(points[i], points[k], left, free, r, 0.0) {
+            k -= 1;
+        }
+        out.push(points[k]);
+        i = k;
+    }
+    points.clear();
+    out.pop();
+    Some(out)
 }

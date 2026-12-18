@@ -57,6 +57,11 @@ impl Shape {
         Ok(Shape { loops })
     }
 
+    /// The boundary of loops this module made itself (outer loops counter-clockwise, holes clockwise).
+    pub(crate) fn from_loops(loops: Vec<Vec<Piece>>) -> Shape {
+        Shape { loops }
+    }
+
     fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.loops.iter().flatten()
     }

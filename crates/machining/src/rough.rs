@@ -89,6 +89,8 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
         if level.open {
             let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
             let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.plunged)?;
+            #[cfg(test)]
+            let planned_len = planned.len();
             out.skipped += usize::from(planned.is_empty());
             for one in planned {
                 add(&mut out, Some(one), field, tool, &heights, slowest)?;
@@ -96,6 +98,8 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
             let still = |field: &Field| -> Result<f64> {
                 open_ground(level, outline, tool, params)?.iter().map(|region| missed(region, field, level.z, tool, params)).sum()
             };
+            #[cfg(test)]
+            println!("  übrig nach dem ersten Besuch (z {}): {:.2} mm², Bahnstücke {}", level.z, still(field)?, planned_len);
             if still(field)? > 0.0 {
                 for one in around(level, outline, field, tool, params, entry, &one, FINE, &mut out.plunged)? {
                     add(&mut out, Some(one), field, tool, &heights, slowest)?;
@@ -268,9 +272,12 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
             // Loops parallel to the stock's outline, from the outside in; the planner takes what they leave in narrow places.
             let ae = r * (1.0 - params.angle().cos());
             // Only the first visit: what is left afterwards is for the planner for rests.
-            let looped = if grain > FINE { crate::parallel::from_outside(outline, &shape, &stock, r, ae, params.climb, params.tolerance, cut)? } else { None };
+            // The walls of the parts are offset in a ground that is wide enough to leave room for the cutter.
+            let wide = outside_ring(&level.parts, &Region2 { outer: region.outer.clone(), holes: Vec::new() }, tool, 3.0, params.stock_to_leave, params.tolerance)?;
+            let walls = Shape::from_regions(&wide, params.tolerance)?;
+            let looped = if grain > FINE { crate::parallel::from_outside(outline, &shape, &walls, &stock, r, ae, params.angle(), params.climb, params.tolerance, cut)? } else { None };
             let made = match looped {
-                Some(path) => finish(path, false, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, grain, plunged)?,
+                Some(path) => finish(path, true, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, grain, plunged)?,
                 None => None,
             };
             match made {
@@ -916,6 +923,30 @@ mod tests {
             pos = m.target().or(pos);
         }
         println!("FRAESTEST: {:.2} min, cut {:.0} mm, rapid {:.0} mm, full retracts {full}, peak {:.0} deg, {} moves, missed {:.0}, dives {}, plunged {}, skipped {}", made.minutes, s.cut_length, s.rapid_length, made.peak.to_degrees(), made.path.moves.len(), made.missed, made.dives, made.plunged, made.skipped);
+        if std::env::var_os("CAM_TIME").is_some() {
+            let mut pos = None::<Vec3>;
+            let mut parts: Vec<(f64, f64, String)> = Vec::new();
+            for m in &made.path.moves {
+                if let (Move::Feed { to, feed } | Move::Arc { to, feed, .. }, Some(p)) = (m, pos) {
+                    parts.push((p.dist(*to) / feed, p.dist(*to), format!("({:.0},{:.0},{:.1})->({:.0},{:.0},{:.1}) @{feed:.0}", p.x, p.y, p.z, to.x, to.y, to.z)));
+                }
+                pos = m.target().or(pos);
+            }
+            // Minutes of runs of moves at the same place and depth, longest first.
+            let total: f64 = parts.iter().map(|p| p.0).sum();
+            let mut by_depth = std::collections::BTreeMap::<i64, (f64, f64)>::new();
+            for (t, l, text) in &parts {
+                let z = text.split(',').nth(2).and_then(|v| v.split(')').next()).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let e = by_depth.entry(z.round() as i64).or_default();
+                e.0 += t;
+                e.1 += l;
+            }
+            println!("  Zeit im Schnitt {total:.2} min; je Tiefe: {by_depth:?}");
+            parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (t, l, text) in parts.iter().take(8) {
+                println!("    {t:.3} min {l:.1} mm {text}");
+            }
+        }
         if let Some(dir) = std::env::var_os("CAM_DUMP") {
             let mut feed: Vec<Vec<[f64; 3]>> = Vec::new();
             let (mut rapid, mut at) = (Vec::<Vec<[f64; 3]>>::new(), None::<Vec3>);
