@@ -58,6 +58,8 @@ pub struct State {
     pub(crate) materials_window: Option<crate::manufacture_materials::Window>,
     /// The post files of the posts folder, as `machining.posts.list` gave them.
     pub(crate) posts: Vec<Value>,
+    /// The simulation of a setup's toolpaths, while it is on.
+    pub(crate) sim: Option<crate::manufacture_sim::Sim>,
 }
 
 pub fn active(app: &SolveApp) -> bool {
@@ -230,6 +232,7 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_library::show(app, ui.ctx());
     crate::manufacture_machines::show(app, ui.ctx());
     crate::manufacture_materials::show(app, ui.ctx());
+    crate::manufacture_sim::bar(app, ui.ctx());
 }
 
 /// What the view knows of the operation `name` of `setup`: its toolpath, or why there is none.
@@ -407,6 +410,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     if !active(app) {
         return;
     }
+    crate::manufacture_sim::paint(app, painter, proj);
     let t = solidcraft_theme::Tokens::get();
     if let Some((at, offset)) = zero_preview(app)
         && let Some(p) = proj.on_screen_at(at)

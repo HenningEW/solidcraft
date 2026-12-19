@@ -277,7 +277,9 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
             let walls = Shape::from_regions(&wide, params.tolerance)?;
             let looped = if grain > FINE { crate::parallel::from_outside(outline, &shape, &walls, &stock, r, ae, params.angle(), params.climb, params.tolerance, cut)? } else { None };
             let made = match looped {
-                Some(path) => finish(path, true, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, grain, plunged)?,
+                // These loops are clean cuts along edges: even a light one over a short way is material (with the planner's
+                // coarser grain a thin strip was left standing in the middle of a face).
+                Some(path) => finish(path, true, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, FINE, plunged)?,
                 None => None,
             };
             match made {

@@ -529,6 +529,10 @@ mod tests {
         }
         let code = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "rs274"}));
         assert!(code["readback"]["within"] == true);
+        // For the simulation: the moves in order as x, y, z, feed, with rapids at feed 0.
+        let sim = run(&mut s, "machining.toolpaths", json!({"setup": "Oben", "sim": true}));
+        let points: Vec<[f64; 4]> = serde_json::from_value(sim["operations"][0]["sim"].clone()).expect("points");
+        assert!(points.len() > 1 && points.iter().any(|p| p[3] == 0.0) && points.iter().any(|p| p[3] > 0.0));
     }
 
     /// Before a tool change and at the end of the program the tool is up at the clearance height, the

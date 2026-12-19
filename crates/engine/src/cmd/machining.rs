@@ -136,8 +136,8 @@ pub static COMMANDS: &[CommandSpec] = &[
              and checked against the toolpaths.",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
-        "setup → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes}]} \
-         in model coordinates, arcs as short lines, for drawing in the view",
+        "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, sim?: [[x,y,z,feed],…]}]} \
+         in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
 ];
@@ -1962,6 +1962,48 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
     kinds
 }
 
+/// The toolpath in order as points `[x, y, z, feed]` in model coordinates for the simulation: `feed` is 0 for a
+/// rapid move. Arcs are short chords; at most `budget` points.
+fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: usize) -> Vec<[f64; 4]> {
+    let world = |p: Vec3, feed: f64| {
+        let w = frame.o + frame.x * p.x + frame.y * p.y + frame.z * p.z;
+        [w.x, w.y, w.z, feed]
+    };
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut at: Option<Vec3> = None;
+    for mv in &path.moves {
+        if out.len() >= budget {
+            break;
+        }
+        let Some(to) = mv.target() else { continue };
+        let feed = match mv {
+            solidcraft_machining::Move::Rapid { .. } => 0.0,
+            solidcraft_machining::Move::Feed { feed, .. } | solidcraft_machining::Move::Arc { feed, .. } => feed.max(1.0),
+            _ => 1.0,
+        };
+        let Some(from) = at else {
+            out.push(world(to, 0.0));
+            at = Some(to);
+            continue;
+        };
+        if let solidcraft_machining::Move::Arc { center, ccw, .. } = *mv {
+            let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
+            let radius = (from.x - center.x).hypot(from.y - center.y);
+            let start = (from.y - center.y).atan2(from.x - center.x);
+            let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                let a = start + sweep * t;
+                out.push(world(Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t), feed));
+            }
+        } else {
+            out.push(world(to, feed));
+        }
+        at = Some(to);
+    }
+    out
+}
+
 fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.toolpaths";
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
@@ -1991,10 +2033,14 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                         [w.x, w.y, w.z]
                     })
                     .collect();
-                operations.push(json!({
+                let mut shown = json!({
                     "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
                     "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "total_minutes": total_minutes, "holes": holes, "warnings": warnings, "rough": rough,
-                }));
+                });
+                if bool_(p, "sim").unwrap_or(false) {
+                    shown["sim"] = json!(sim_path(&frame, &path, MAX_SHOWN_POINTS));
+                }
+                operations.push(shown);
             }
             Err(error) => operations.push(json!({"name": op.name(), "tool": op.tool(), "error": error, "rapid": [], "feed": [], "plunge": []})),
         }

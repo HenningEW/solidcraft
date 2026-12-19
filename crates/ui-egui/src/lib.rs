@@ -209,6 +209,7 @@ mod manufacture_library;
 mod manufacture_machines;
 mod manufacture_materials;
 mod manufacture_output;
+mod manufacture_sim;
 mod material_card_review;
 mod material_editor;
 
