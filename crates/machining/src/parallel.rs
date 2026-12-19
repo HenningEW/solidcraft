@@ -51,7 +51,9 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
             split(&pushed, &|p| p.is_some(), &mut runs, &mut closed);
         }
         // Closed loops first as they come, then the stretches the walls broke them into.
-        let mut all: Vec<(Vec<Vec2>, bool)> = closed.into_iter().map(|c| (c, true)).chain(runs.into_iter().map(|c| (c, false))).collect();
+        // Only the loops that go all the way round: the stretches the walls broke them into are left to the rest below.
+        drop(runs);
+        let mut all: Vec<(Vec<Vec2>, bool)> = closed.into_iter().map(|c| (c, true)).collect();
         while !all.is_empty() {
             let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
             let (pts, whole) = all.swap_remove(pick);
@@ -61,43 +63,39 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
             return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
         }
     }
-    // What stands in the middle where the loops could not go on (between two parts, say): loops of equal distance
-    // from every wall, from the walls inwards, only where they meet material.
-    for j in 0..MAX_LOOPS {
-        let loops = ground.offset(r + j as f64 * ae)?;
-        if loops.is_empty() {
+    // What stands where the loops could not go on (between two parts, say): the loops of that rest's own edge, from
+    // the edge inwards, handled like the loops of the stock's outline.
+    for _round in 0..4 {
+        let Some(rest) = left.shape(0.5 * ae.min(r))? else { break };
+        let mut cut_any = false;
+        for j in 0..MAX_LOOPS {
+            let loops = rest.offset(j as f64 * ae - (r - ae))?;
+            if loops.is_empty() {
+                break;
+            }
+            let loops: Vec<Vec<Piece>> = loops.into_iter().map(|lp| rounded(lp, 0.3 * r)).collect();
+            let mut runs: Vec<Vec<Vec2>> = Vec::new();
+            let mut closed: Vec<Vec<Vec2>> = Vec::new();
+            for lp in &loops {
+                let pushed = pushed_loop(&sample(lp, step / 4.0), &free, step, ae, r);
+                split(&pushed, &|p| p.is_some(), &mut runs, &mut closed);
+            }
+            let has_material = |run: &Vec<Vec2>| run.iter().any(|p| left.touches(*p, 0.98 * r));
+            let mut all: Vec<(Vec<Vec2>, bool)> =
+                closed.into_iter().filter(has_material).map(|c| (c, true)).chain(runs.into_iter().filter(has_material).map(|c| (c, false))).collect();
+            while !all.is_empty() {
+                let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
+                let (pts, whole) = all.swap_remove(pick);
+                let made = emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+                cut_any |= made > 0;
+                points += made;
+            }
+            if points > MAX_POINTS {
+                return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+            }
+        }
+        if !cut_any {
             break;
-        }
-        let mut runs: Vec<Vec<Vec2>> = Vec::new();
-        let mut closed: Vec<Vec<Vec2>> = Vec::new();
-        for lp in &loops {
-            let pts = sample(&rounded(lp.clone(), 0.3 * r), step);
-            // Where there is material, and only as long as the cutter is not buried in it: what the loops before
-            // took off makes room for the next, from the edge of the rest inwards.
-            let touching: Vec<bool> = pts.iter().map(|p| left.touches(*p, 0.98 * r)).collect();
-            #[cfg(test)]
-            if touching.contains(&true) {
-                let bites: Vec<f64> = pts.iter().zip(&touching).filter(|(_, t)| **t).map(|(p, _)| bite(&left, *p, r).to_degrees()).collect();
-                println!("  j {j}: {} Punkte, {} im Material, kleinster/größter Eingriff {:.0}/{:.0}°", pts.len(), bites.len(), bites.iter().copied().fold(999.0, f64::min), bites.iter().copied().fold(0.0, f64::max));
-            }
-            if touching.contains(&true) {
-                let flags: Vec<bool> = pts.iter().zip(&touching).map(|(p, t)| !*t || bite(&left, *p, r) <= 1.25 * angle).collect();
-                let marked: Vec<Option<Vec2>> = pts.iter().zip(&flags).map(|(p, f)| f.then_some(*p)).collect();
-                let (mut here, mut whole) = (Vec::new(), Vec::new());
-                split(&marked, &|p| p.is_some(), &mut here, &mut whole);
-                let has_material = |run: &Vec<Vec2>| run.iter().any(|p| left.touches(*p, 0.98 * r));
-                runs.extend(here.into_iter().filter(has_material));
-                closed.extend(whole.into_iter().filter(has_material));
-            }
-        }
-        let mut all: Vec<(Vec<Vec2>, bool)> = closed.into_iter().map(|c| (c, true)).chain(runs.into_iter().map(|c| (c, false))).collect();
-        while !all.is_empty() {
-            let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
-            let (pts, whole) = all.swap_remove(pick);
-            points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
-        }
-        if points > MAX_POINTS {
-            return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
         }
     }
     // Last, along the walls where the loops left only a thin rim standing.
@@ -578,4 +576,29 @@ fn lead_in(pts: &[Vec2], climb: bool, left: &Stock, free: &dyn Fn(Vec2) -> bool,
         }
     }
     best
+}
+
+/// Gaps in the closed loop's `good` points of at most `most` points, whose bites are all below `limit`, are filled.
+fn bridge(good: &[bool], bites: &[f64], limit: f64, most: usize) -> Vec<bool> {
+    let n = good.len();
+    let mut out = good.to_vec();
+    let Some(first) = good.iter().position(|g| *g) else { return out };
+    let mut i = 0;
+    while i < n {
+        if good[(first + i) % n] {
+            i += 1;
+            continue;
+        }
+        let mut gap = 0;
+        while i + gap < n && !good[(first + i + gap) % n] {
+            gap += 1;
+        }
+        if gap <= most && (0..gap).all(|k| bites[(first + i + k) % n] <= limit) {
+            for k in 0..gap {
+                out[(first + i + k) % n] = true;
+            }
+        }
+        i += gap;
+    }
+    out
 }

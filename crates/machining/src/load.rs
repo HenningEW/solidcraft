@@ -13,6 +13,7 @@ use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::offset::Shape;
+use crate::piece::Piece;
 use crate::path::{Move, Toolpath, arc_sweep};
 use crate::{CamError, Result};
 
@@ -184,6 +185,84 @@ impl Stock {
             let d = r * f64::from(ring) / 4.0;
             (0..48).any(|k| self.at(c + Vec2::from_angle(f64::from(k) * TAU / 48.0) * d))
         })
+    }
+
+    /// The edge of the uncut material as a shape (outer loops counter-clockwise, holes clockwise), the staircase of
+    /// the cells straightened to within `tol`; `None` where nothing stands.
+    pub(crate) fn shape(&self, tol: f64) -> Result<Option<Shape>> {
+        use std::collections::HashMap;
+        let n = self.nx + 1;
+        let node = |i: usize, j: usize| j * n + i;
+        let full = |i: i64, j: i64| i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny && self.full[j as usize * self.nx + i as usize];
+        // Directed edges with the material on the left.
+        let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                if !self.full[j * self.nx + i] {
+                    continue;
+                }
+                let (ii, jj) = (i as i64, j as i64);
+                if !full(ii, jj - 1) {
+                    next.entry(node(i, j)).or_default().push(node(i + 1, j));
+                }
+                if !full(ii + 1, jj) {
+                    next.entry(node(i + 1, j)).or_default().push(node(i + 1, j + 1));
+                }
+                if !full(ii, jj + 1) {
+                    next.entry(node(i + 1, j + 1)).or_default().push(node(i, j + 1));
+                }
+                if !full(ii - 1, jj) {
+                    next.entry(node(i, j + 1)).or_default().push(node(i, j));
+                }
+            }
+        }
+        let point = |k: usize| self.min + Vec2::new((k % n) as f64 * self.cell, (k / n) as f64 * self.cell);
+        let mut loops: Vec<Vec<Piece>> = Vec::new();
+        let starts: Vec<usize> = next.keys().copied().collect();
+        for start in starts {
+            while next.get(&start).is_some_and(|v| !v.is_empty()) {
+                let mut ring = vec![start];
+                let mut at = start;
+                let mut came = start;
+                loop {
+                    let Some(options) = next.get_mut(&at) else { break };
+                    if options.is_empty() {
+                        break;
+                    }
+                    // At a vertex with two ways out, the one that turns right keeps the loops apart (cells touching at a corner).
+                    let heading = point(at) - point(came);
+                    let pick = (0..options.len())
+                        .min_by(|a, b| {
+                            let turn = |o: usize| {
+                                let d = point(options[o]) - point(at);
+                                heading.x * d.y - heading.y * d.x
+                            };
+                            turn(*a).total_cmp(&turn(*b))
+                        })
+                        .unwrap_or(0);
+                    let to = options.swap_remove(pick);
+                    came = at;
+                    at = to;
+                    if at == start {
+                        break;
+                    }
+                    ring.push(at);
+                    if ring.len() > 4_000_000 {
+                        return Ok(None);
+                    }
+                }
+                if at != start || ring.len() < 4 {
+                    continue;
+                }
+                let pts: Vec<Vec2> = ring.iter().map(|k| point(*k)).collect();
+                let pts = simplify_ring(&pts, tol);
+                let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>() * 0.5;
+                if pts.len() >= 3 && area.abs() > 4.0 * self.cell * self.cell * 100.0 {
+                    loops.push(pts.iter().zip(pts.iter().cycle().skip(1)).take(pts.len()).map(|(a, b)| Piece::Line { a: *a, b: *b }).collect());
+                }
+            }
+        }
+        Ok(if loops.is_empty() { None } else { Some(Shape::from_loops(loops)) })
     }
 
     /// The uncut area (mm²).
@@ -371,4 +450,35 @@ fn round_feed(feed: f64) -> f64 {
 pub(crate) fn minutes(path: &Toolpath, rapid: f64) -> f64 {
     let s = path.stats();
     s.cut_minutes + s.rapid_length / rapid.max(1.0)
+}
+
+/// A closed ring of points with the ones taken out that lie within `tol` of the line between their neighbours.
+fn simplify_ring(pts: &[Vec2], tol: f64) -> Vec<Vec2> {
+    if pts.len() < 4 {
+        return pts.to_vec();
+    }
+    // Split at the point farthest from the first, simplify the two halves (Douglas-Peucker).
+    let far = (1..pts.len()).max_by(|a, b| pts[*a].dist(pts[0]).total_cmp(&pts[*b].dist(pts[0]))).unwrap_or(1);
+    let mut keep = vec![false; pts.len()];
+    keep[0] = true;
+    keep[far] = true;
+    let mut stack = vec![(0usize, far), (far, pts.len())];
+    while let Some((a, b)) = stack.pop() {
+        let (pa, pb) = (pts[a], pts[b % pts.len()]);
+        let line = pb - pa;
+        let len = line.len();
+        let mut worst = (0.0, a);
+        for k in a + 1..b {
+            let d = if len < 1e-12 { pts[k].dist(pa) } else { ((pts[k] - pa).x * line.y - (pts[k] - pa).y * line.x).abs() / len };
+            if d > worst.0 {
+                worst = (d, k);
+            }
+        }
+        if worst.0 > tol && worst.1 > a {
+            keep[worst.1] = true;
+            stack.push((a, worst.1));
+            stack.push((worst.1, b));
+        }
+    }
+    pts.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect()
 }

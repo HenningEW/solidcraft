@@ -902,7 +902,7 @@ mod tests {
     fn fraestest() {
         let tool = mill(12.0);
         let base = round_rect(0.0, 0.0, 75.0, 50.0, 5.0);
-        let (boss_disc, boss_block) = (disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 2.0));
+        let (boss_disc, boss_block) = (disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 7.4));
         let outline = round_rect(-5.0, -5.0, 80.0, 55.0, 5.0);
         let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: -0.5 };
         let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 24.0, link: Default::default() };
