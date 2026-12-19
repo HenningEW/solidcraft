@@ -91,6 +91,9 @@ pub(super) fn params(cmd: &str, p: &Value, model: bool) -> Result<CamRoughParams
     ] {
         *slot = num(p, key);
     }
+    out.link_feed = num(p, "link_feed");
+    out.stay_down = num(p, "stay_down");
+    out.link_distance = expr(p, "link_distance").filter(|e| !e.as_str().trim().is_empty());
     Ok(out)
 }
 
@@ -193,6 +196,9 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         max_feed: machine(setup).0.max_feed,
         acceleration,
         rapid,
+        link_feed: p.link_feed,
+        stay_down: p.stay_down.unwrap_or(0.5),
+        link_distance: p.link_distance.as_ref().map(|e| eval_len(s, e, "link_distance")).transpose()?,
         ..ClearParams::default()
     };
     let entry = Entry {
@@ -564,7 +570,7 @@ mod tests {
         let started = std::time::Instant::now();
         let reply = run(&mut s, "machining.op.rough", json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20, "pace": 0.5, "step_up": "1 mm"}));
         println!("rund {:?} {reply}", started.elapsed());
-        assert_eq!(reply["warnings"].as_array().unwrap().len(), 1, "only the missing cutting data: {reply}");
+        assert_eq!(reply["warnings"].as_array().unwrap().len(), 0, "a tool with only general cutting data gives no warning: {reply}");
         let after = field(&s, 1);
         let mut above = 0.0_f64;
         for i in 0..40 {

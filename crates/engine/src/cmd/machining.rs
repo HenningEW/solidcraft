@@ -86,6 +86,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          step_up? (3D: after each full depth, levels this far apart going up along sloped and curved walls; default none); stock_to_leave?; stock_to_leave_axial?; tolerance?; climb?; \
          entry?: auto|helix|ramp|open|plunge (default auto: where there is no material, else helix, else ramp; open: beside the stock or into a bore that is there); entry_angle?: deg (default the tool's, else 3); \
          taper?: deg (default 3: the helix widens towards the top); cutting_speed? (m/min), feed_per_tooth? (mm), entry_speed? (m/min), entry_feed_per_tooth? (mm): instead of the worked out ones; \
+         link_feed? (mm/min: between two places of work; default three times the cutting feed); stay_down? 0 (lift for every way longer than link_distance) … 1 (stay down in cleared ground whatever the distance), default 0.3; link_distance? (ways up to this long stay down; default two tool radii); \
          stepdown? (default: the tool's trochoidal one, else two diameters, at most the flutes); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from? (as machining.op.pocket); top?; bottom; coolant? \
          → loops with a constant mean chip and a bounded engagement; feeds and speeds are worked out from the tool's data, the setup's material, hardness and machine; also {minutes, peak_angle (deg), spindle_rpm}",
     ),

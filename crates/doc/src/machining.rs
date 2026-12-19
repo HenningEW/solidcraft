@@ -1029,6 +1029,16 @@ pub struct CamRoughParams {
     pub entry_speed: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_feed_per_tooth: Option<f64>,
+    /// The feed between two places of work (mm/min); absent: three times the cutting feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_feed: Option<f64>,
+    /// From 0 (lift for the ways between places of work that are longer than `link_distance`) to 1 (stay down in
+    /// cleared ground whatever the distance); absent: 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_down: Option<f64>,
+    /// Ways up to this long stay down; absent: two tool radii.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_distance: Option<Expr>,
 }
 
 impl CamRoughParams {
@@ -1040,10 +1050,16 @@ impl CamRoughParams {
         check_expr(&self.stock_to_leave_axial, "stock_to_leave_axial")?;
         check_expr(&self.tolerance, "tolerance")?;
         check_expr(&self.taper, "taper")?;
-        for (e, label) in [(&self.step_up, "step_up"), (&self.entry_angle, "entry_angle")] {
+        for (e, label) in [(&self.step_up, "step_up"), (&self.entry_angle, "entry_angle"), (&self.link_distance, "link_distance")] {
             if let Some(e) = e {
                 check_expr(e, label)?;
             }
+        }
+        if self.stay_down.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+            return Err(DocError::Invalid("stay_down must be between 0 (lift) and 1 (stay down)".into()));
+        }
+        if self.link_feed.is_some_and(|v| !(v > 0.0) || !(v <= 1.0e6)) {
+            return Err(DocError::Invalid("link_feed must be above 0".into()));
         }
         if [self.cutting_speed, self.feed_per_tooth, self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return Err(DocError::Invalid("cutting speeds and feeds per tooth must be above 0".into()));
@@ -1070,6 +1086,9 @@ pub fn default_rough_params() -> CamRoughParams {
         feed_per_tooth: None,
         entry_speed: None,
         entry_feed_per_tooth: None,
+        link_feed: None,
+        stay_down: None,
+        link_distance: None,
     }
 }
 

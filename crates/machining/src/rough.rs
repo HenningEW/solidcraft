@@ -312,8 +312,8 @@ fn finish(
     };
     let (pieces, must) = split(&path, &must, r);
     let (angles, _) = measure_in(&pieces, stock, r, &[z])?;
-    let link = params.max_feed.unwrap_or(3.0 * cut.feeds.cut).max(cut.feeds.cut.min(params.max_feed.unwrap_or(f64::INFINITY)));
-    let Some(mut path) = trim(&pieces, &angles, &must, stock, grain, r, cut, link, params.rapid.unwrap_or(5000.0)) else { return Ok(None) };
+    let link = params.link_feed.unwrap_or_else(|| params.max_feed.unwrap_or(3.0 * cut.feeds.cut).max(cut.feeds.cut.min(params.max_feed.unwrap_or(f64::INFINITY)))).max(1.0);
+    let Some(mut path) = trim(&pieces, &angles, &must, stock, grain, r, cut, link, params.rapid.unwrap_or(5000.0), (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0))) else { return Ok(None) };
     let (angles, mut report) = measure_in(&path, stock, r, &[z])?;
     #[cfg(test)]
     if std::env::var_os("CAM_LOAD").is_some() {
@@ -513,7 +513,7 @@ fn split(path: &Toolpath, must: &[bool], r: f64) -> (Toolpath, Vec<bool>) {
 /// The moves that cut, with a little air before and after, linked over the retract height. `None`
 /// when nothing cuts.
 #[allow(clippy::too_many_arguments)]
-fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, grain: f64, r: f64, cut: &Cut, link: f64, rapid: f64) -> Option<Toolpath> {
+fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, grain: f64, r: f64, cut: &Cut, link: f64, rapid: f64, (near, stay): (f64, f64)) -> Option<Toolpath> {
     let h = &cut.heights;
     let z = h.bottom;
     let n = path.moves.len();
@@ -560,7 +560,12 @@ fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, g
         if let Some(l) = last
             && i > l + 1
             && (l + 1..i).all(level)
-            && lengths[l + 1..i].iter().sum::<f64>() / link < lift + 2.0 * r / rapid
+            && {
+                let way = lengths[l + 1..i].iter().sum::<f64>();
+                // Short ways stay down; longer ones as the slider says: at 1 always, at 0 never, in between the way's
+                // time is weighed against a lift's (equal at one half).
+                way <= near || (stay > 0.0 && way / link < (lift + 2.0 * r / rapid) * if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) })
+            }
         {
             keep[l + 1..i].fill(true);
         }

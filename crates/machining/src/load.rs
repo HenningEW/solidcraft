@@ -257,7 +257,7 @@ impl Stock {
                 let pts: Vec<Vec2> = ring.iter().map(|k| point(*k)).collect();
                 let pts = simplify_ring(&pts, tol);
                 let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f64>() * 0.5;
-                if pts.len() >= 3 && area.abs() > 4.0 * self.cell * self.cell * 100.0 {
+                if pts.len() >= 3 && area.abs() > 20.0 * self.cell * self.cell {
                     loops.push(pts.iter().zip(pts.iter().cycle().skip(1)).take(pts.len()).map(|(a, b)| Piece::Line { a: *a, b: *b }).collect());
                 }
             }

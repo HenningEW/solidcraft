@@ -39,6 +39,10 @@ pub(crate) struct RoughUi {
     feed_per_tooth: String,
     entry_speed: String,
     entry_feed_per_tooth: String,
+    link_feed: String,
+    link_distance: String,
+    /// Percent, from lifting to staying down.
+    pub(crate) stay_down: f64,
     /// The worked out data and what it was worked out for.
     asked: Option<(u64, Value)>,
     pub(crate) data: Option<Result<AutoData, String>>,
@@ -58,6 +62,9 @@ impl RoughUi {
             feed_per_tooth: String::new(),
             entry_speed: String::new(),
             entry_feed_per_tooth: String::new(),
+            link_feed: String::new(),
+            link_distance: String::new(),
+            stay_down: 30.0,
             asked: None,
             data: None,
         }
@@ -78,14 +85,17 @@ impl RoughUi {
             feed_per_tooth: plain(p.feed_per_tooth),
             entry_speed: plain(p.entry_speed),
             entry_feed_per_tooth: plain(p.entry_feed_per_tooth),
+            link_feed: plain(p.link_feed),
+            link_distance: p.link_distance.as_ref().map(|e| shown_expr(e, ValueKind::Length)).unwrap_or_default(),
+            stay_down: (p.stay_down.unwrap_or(0.3) * 100.0).round(),
             asked: None,
             data: None,
         }
     }
 
     /// The typed rows.
-    pub(crate) fn texts(&mut self) -> [&mut String; 7] {
-        [&mut self.step_up, &mut self.entry_angle, &mut self.taper, &mut self.speed, &mut self.feed_per_tooth, &mut self.entry_speed, &mut self.entry_feed_per_tooth]
+    pub(crate) fn texts(&mut self) -> [&mut String; 9] {
+        [&mut self.step_up, &mut self.entry_angle, &mut self.taper, &mut self.speed, &mut self.feed_per_tooth, &mut self.entry_speed, &mut self.entry_feed_per_tooth, &mut self.link_feed, &mut self.link_distance]
     }
 }
 
@@ -119,7 +129,12 @@ pub(crate) fn write(app: &SolveApp, c: &Operation, params: &mut Value) -> Result
     if r.model && number(&r.step_up).is_none_or(|v| v > 0.0) && !r.step_up.trim().is_empty() {
         params["step_up"] = json!(length(&r.step_up));
     }
+    params["stay_down"] = json!((r.stay_down / 100.0).clamp(0.0, 1.0));
+    if !r.link_distance.trim().is_empty() {
+        params["link_distance"] = json!(length(&r.link_distance));
+    }
     for (key, text, what) in [
+        ("link_feed", &r.link_feed, "manufacture.link_feed"),
         ("cutting_speed", &r.speed, "manufacture.cutting_speed"),
         ("feed_per_tooth", &r.feed_per_tooth, "manufacture.feed_per_tooth"),
         ("entry_speed", &r.entry_speed, "manufacture.entry_speed"),
@@ -273,7 +288,19 @@ pub(crate) fn option_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Oper
     }
     fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions));
     fields.push(Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, ""));
-    host.show(fields)
+    let mut moved = false;
+    let mut stay = c.rough.stay_down;
+    let mut entered = host.show(fields);
+    let r = &mut c.rough;
+    entered |= host.show([
+        Field::hint("manufacture_stay_down_label", tr!(app, "manufacture.rough_stay")),
+        Field::control("manufacture_stay_down", Control::Slider { label: "", value: &mut stay, range: 0.0..=100.0, logarithmic: false, format: pace_label, changed: &mut moved }),
+        Field::hint("manufacture_stay_down_hint", tr!(app, "manufacture.rough_stay_hint")),
+        Field::expr("manufacture_link_distance", tr!(app, "manufacture.link_distance"), &mut r.link_distance, "").with_help(tr!(app, "manufacture.link_distance_help")),
+        Field::expr("manufacture_link_feed", tr!(app, "manufacture.link_feed"), &mut r.link_feed, "").with_help(tr!(app, "manufacture.link_feed_help")),
+    ]);
+    r.stay_down = stay.round().clamp(0.0, 100.0);
+    entered
 }
 
 #[cfg(test)]

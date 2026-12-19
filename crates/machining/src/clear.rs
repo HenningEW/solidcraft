@@ -46,6 +46,13 @@ pub struct ClearParams {
     pub acceleration: Option<f64>,
     /// Rapid traverse (mm/min), to compare times.
     pub rapid: Option<f64>,
+    /// The feed of the ways between two places of work (mm/min); none: three times the cutting feed.
+    pub link_feed: Option<f64>,
+    /// From 0 (lift for every way between places of work that is longer than `link_distance`) to 1 (stay down in
+    /// cleared ground whatever the distance); 0.5 weighs the time of the way against that of a lift.
+    pub stay_down: f64,
+    /// Ways up to this long (mm) stay down; none: one tool diameter.
+    pub link_distance: Option<f64>,
 }
 
 impl Default for ClearParams {
@@ -61,6 +68,9 @@ impl Default for ClearParams {
             max_feed: None,
             acceleration: None,
             rapid: None,
+            link_feed: None,
+            stay_down: 0.5,
+            link_distance: None,
         }
     }
 }
