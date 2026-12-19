@@ -115,6 +115,18 @@ fn refresh(app: &mut SolveApp) {
     }
 }
 
+/// The names of the operations of `setup` that are hidden in the Browser.
+pub(crate) fn hidden_ops(app: &SolveApp, setup: &str) -> Vec<String> {
+    app.manufacture.shown.iter().filter(|op| op.setup == setup && !painted(app).iter().any(|p| p.setup == op.setup && p.name == op.name)).map(|op| op.name.clone()).collect()
+}
+
+/// Whether the shown setup's tool axis is the model's Z.
+pub(crate) fn upright(app: &SolveApp) -> bool {
+    let frame = frame_preview(app);
+    let (o, z) = (in_model(frame, [0.0; 3]), in_model(frame, [0.0, 0.0, 1.0]));
+    z[2] - o[2] > 0.999_999
+}
+
 /// The places of the operations (setup name, operation name) whose toolpaths the view draws.
 pub(crate) fn visible_ops<'a>(cam: &'a solidcraft_engine::doc::machining::CamSettings, ops: &'a [(&str, &str)]) -> impl Iterator<Item = usize> + 'a {
     ops.iter().enumerate().filter(|(_, (setup, name))| cam.op_shown(setup, name)).map(|(i, _)| i)
@@ -424,7 +436,8 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         }
     }
     let marker = Stroke::new(1.6, t.accent);
-    let ops = painted(app);
+    // While the simulation runs it draws the toolpaths itself.
+    let ops = if app.manufacture.sim.is_some() { Vec::new() } else { painted(app) };
     for op in &ops {
         for at in &op.holes {
             hole_marker(painter, proj, *at, marker);

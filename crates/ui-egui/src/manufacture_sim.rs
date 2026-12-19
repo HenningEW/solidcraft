@@ -10,8 +10,10 @@ use crate::SolveApp;
 
 /// The speed of a rapid move in the simulation (mm/min) when the machine's is not known.
 const RAPID: f64 = 5000.0;
-/// Most points drawn of one operation in one frame.
-const MOST_DRAWN: usize = 6000;
+/// The newest moves, drawn bright; older ones stay as a faint trace.
+const TRAIL: usize = 250;
+/// Most cells across the ground the cutter has swept.
+const MOST_CELLS: f64 = 360.0;
 
 /// One operation as the simulation plays it.
 #[derive(Clone, Debug)]
@@ -19,6 +21,8 @@ pub(crate) struct SimOp {
     pub name: String,
     /// The cutter's radius (mm).
     pub radius: f64,
+    /// How long the cutting edge is (mm), as far as the cutter is drawn.
+    pub length: f64,
     /// `[x, y, z, feed]` in model coordinates; feed 0 is a rapid move.
     pub points: Vec<[f64; 4]>,
     /// The time (s) at which each point is reached, from the start of the whole simulation.
@@ -37,6 +41,73 @@ pub(crate) struct Sim {
     pub playing: bool,
     /// How many times faster than the machine it runs.
     pub speed: f64,
+    /// What has been swept so far, seen from above; `None` where the tool's axis is not the model's Z.
+    pub ground: Option<Ground>,
+}
+
+/// The height the cutter has cleared each cell of the ground down to.
+#[derive(Clone, Debug)]
+pub(crate) struct Ground {
+    low: [f64; 2],
+    pub cell: f64,
+    nx: usize,
+    ny: usize,
+    /// Lowest height cut per cell, row by row; infinite where nothing has been.
+    pub height: Vec<f32>,
+    /// The lowest and highest height of any cutting move, the colours' scale.
+    span: [f64; 2],
+    /// Per operation, how many of its moves are in the picture.
+    done: Vec<usize>,
+}
+
+impl Ground {
+    fn new(ops: &[SimOp]) -> Option<Ground> {
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let mut radius = f64::INFINITY;
+        for op in ops {
+            radius = radius.min(op.radius);
+            for p in op.points.iter().filter(|p| p[3] > 0.0) {
+                for i in 0..3 {
+                    let r = if i < 2 { op.radius } else { 0.0 };
+                    low[i] = low[i].min(p[i] - r);
+                    high[i] = high[i].max(p[i] + r);
+                }
+            }
+        }
+        let (w, h) = (high[0] - low[0], high[1] - low[1]);
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return None;
+        }
+        let cell = (w.max(h) / MOST_CELLS).max(radius / 12.0).max(0.05);
+        let (nx, ny) = ((w / cell).ceil() as usize + 1, (h / cell).ceil() as usize + 1);
+        if nx.saturating_mul(ny) > 1_000_000 {
+            return None;
+        }
+        Some(Ground { low: [low[0], low[1]], cell, nx, ny, height: vec![f32::INFINITY; nx * ny], span: [low[2], high[2]], done: vec![0; ops.len()] })
+    }
+
+    /// The cutter of radius `r` goes from `a` to `b`: every cell under it is down to the height it had there.
+    fn sweep(&mut self, a: [f64; 4], b: [f64; 4], r: f64) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let index = |v: f64, low: f64, n: usize| (((v - low) / self.cell).floor().max(0.0) as usize).min(n - 1);
+        let (x0, x1) = (index(a[0].min(b[0]) - r, self.low[0], self.nx), index(a[0].max(b[0]) + r, self.low[0], self.nx));
+        let (y0, y1) = (index(a[1].min(b[1]) - r, self.low[1], self.ny), index(a[1].max(b[1]) + r, self.low[1], self.ny));
+        for j in y0..=y1 {
+            let y = self.low[1] + (j as f64 + 0.5) * self.cell;
+            for i in x0..=x1 {
+                let x = self.low[0] + (i as f64 + 0.5) * self.cell;
+                let f = if len2 > 1e-12 { (((x - a[0]) * dx + (y - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 1.0 };
+                if (x - a[0] - dx * f).hypot(y - a[1] - dy * f) <= r {
+                    // Straight down, the whole disc is at the lower end.
+                    let z = if len2 > 1e-12 { a[2] + (b[2] - a[2]) * f } else { a[2].min(b[2]) };
+                    if let Some(h) = self.height.get_mut(j * self.nx + i) {
+                        *h = h.min(z as f32);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Sim {
@@ -44,13 +115,18 @@ impl Sim {
         let reply = app.run("machining.toolpaths", json!({"setup": setup, "sim": true}))?;
         let mut ops = Vec::new();
         let mut clock = 0.0;
+        let hidden = crate::manufacture::hidden_ops(app, setup);
         for op in reply["operations"].as_array().into_iter().flatten() {
+            if op["name"].as_str().is_some_and(|name| hidden.iter().any(|h| h == name)) {
+                continue;
+            }
             let points: Vec<[f64; 4]> = serde_json::from_value(op["sim"].clone()).unwrap_or_default();
             if points.len() < 2 {
                 continue;
             }
             let number = op["tool"].as_u64().unwrap_or(0) as u32;
             let radius = app.session.doc.machining.tool(number).map_or(3.0, |t| t.diameter * 0.5);
+            let length = app.session.doc.machining.tool(number).map_or(3.0 * radius, |t| t.flute_length);
             let mut at = Vec::with_capacity(points.len());
             at.push(clock);
             for w in points.windows(2) {
@@ -60,12 +136,14 @@ impl Sim {
                 at.push(clock);
             }
             let usual = usual_feed(&points);
-            ops.push(SimOp { name: op["name"].as_str().unwrap_or_default().to_owned(), radius, points, at, usual });
+            ops.push(SimOp { name: op["name"].as_str().unwrap_or_default().to_owned(), radius, length, points, at, usual });
         }
         if ops.is_empty() {
             return Err("no toolpath".into());
         }
-        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 20.0 })
+        let upright = crate::manufacture::upright(app);
+        let ground = if upright { Ground::new(&ops) } else { None };
+        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground })
     }
 
     /// How many points of `op` have been reached, and where the cutter stands between the last of them and the next.
@@ -82,6 +160,29 @@ impl Sim {
         let span = (op.at[n] - op.at[n - 1]).max(1e-9);
         let f = ((self.time - op.at[n - 1]) / span).clamp(0.0, 1.0);
         (n, Some([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]))
+    }
+
+    /// Bring the swept ground to the present moment; going back starts it over.
+    pub(crate) fn update_ground(&mut self) {
+        let counts: Vec<usize> = self.ops.iter().map(|op| op.at.partition_point(|t| *t <= self.time)).collect();
+        let Some(ground) = &mut self.ground else { return };
+        if ground.done.iter().zip(&counts).any(|(done, now)| now < done) {
+            ground.height.fill(f32::INFINITY);
+            ground.done.fill(0);
+        }
+        for (k, (op, &now)) in self.ops.iter().zip(&counts).enumerate() {
+            let from = ground.done.get(k).copied().unwrap_or(0).max(1);
+            for i in from..now {
+                if let (Some(a), Some(b)) = (op.points.get(i - 1), op.points.get(i))
+                    && b[3] > 0.0
+                {
+                    ground.sweep(*a, *b, op.radius);
+                }
+            }
+            if let Some(done) = ground.done.get_mut(k) {
+                *done = now;
+            }
+        }
     }
 
     /// Where the cutter stands now, and the operation it is in.
@@ -180,74 +281,101 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
         }
         ctx.request_repaint();
     }
+    if let Some(sim) = &mut app.manufacture.sim {
+        sim.update_ground();
+    }
 }
 
 /// Draw what the cutter has done so far and the cutter itself over the model.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     let Some(sim) = &app.manufacture.sim else { return };
     let t = solidcraft_theme::Tokens::get();
-    let mut now: Option<(Pos2, f32, [f64; 3])> = None;
+    if let Some(ground) = &sim.ground {
+        paint_ground(ground, painter, proj, t.accent, t.principal_axis_1);
+    }
+    let cutter = sim.cutter();
     for op in &sim.ops {
-        let (n, here) = sim.reached(op);
-        if n == 0 {
-            continue;
-        }
-        let stride = n.div_ceil(MOST_DRAWN).max(1);
-        // The pixel size of a millimetre where the cutter is, for the width of what it has swept.
-        let per_mm = |p: [f64; 3]| -> f32 {
-            match (proj.on_screen_at(p), proj.on_screen_at([p[0] + 1.0, p[1], p[2]])) {
-                (Some(a), Some(b)) => a.distance(b).max(0.05),
-                _ => 1.0,
+        let (n, _) = sim.reached(op);
+        let current = cutter.is_some_and(|(c, _)| std::ptr::eq(c, op));
+        let newest = if current { n.saturating_sub(TRAIL) } else { n };
+        for i in 1..n {
+            let (Some(a), Some(b)) = (op.points.get(i - 1), op.points.get(i)) else { continue };
+            let (Some(p), Some(q)) = (proj.on_screen_at([a[0], a[1], a[2]]), proj.on_screen_at([b[0], b[1], b[2]])) else { continue };
+            let new = i >= newest;
+            if b[3] <= 0.0 {
+                // Rapids only while they are recent, dashed so they never read as cutting.
+                if new {
+                    painter.extend(egui::Shape::dashed_line(&[p, q], Stroke::new(1.2, t.warning), 5.0, 4.0));
+                }
+                continue;
             }
-        };
-        let scale = here.map_or(1.0, per_mm);
-        let width = (2.0 * op.radius as f32 * scale).clamp(1.0, 400.0);
-        let mut run: Vec<(Pos2, f64)> = Vec::new();
-        let flush = |run: &mut Vec<(Pos2, f64)>| {
-            if run.len() >= 2 {
-                let points: Vec<Pos2> = run.iter().map(|(p, _)| *p).collect();
-                // The swept ground, then the centre line coloured by how far the feed is from the fastest.
-                painter.add(egui::Shape::line(points.clone(), Stroke::new(width, Color32::from_rgba_unmultiplied(t.accent.r(), t.accent.g(), t.accent.b(), 60))));
-                for pair in run.windows(2) {
-                    let slow = (1.0 - pair[1].1 / op.usual).clamp(0.0, 1.0) as f32;
-                    let colour = lerp(t.accent, t.warning, slow);
-                    painter.line_segment([pair[0].0, pair[1].0], Stroke::new(1.4, colour));
+            let slow = (1.0 - b[3] / op.usual).clamp(0.0, 1.0) as f32;
+            let colour = lerp(t.form_ink, t.warning, slow);
+            let stroke = if new { Stroke::new(2.0, colour) } else { Stroke::new(0.6, colour.gamma_multiply(0.35)) };
+            painter.line_segment([p, q], stroke);
+        }
+    }
+    if let Some((op, at)) = cutter {
+        paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge);
+    }
+}
+
+/// The cells the cutter has cleared, each drawn once, at its height and coloured by its depth; runs of equal
+/// height along a row are one patch.
+fn paint_ground(ground: &Ground, painter: &egui::Painter, proj: &crate::viewport::Proj, high: Color32, low: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let [bottom, top] = ground.span;
+    for j in 0..ground.ny {
+        let Some(row) = ground.height.get(j * ground.nx..(j + 1) * ground.nx) else { continue };
+        let y = ground.low[1] + j as f64 * ground.cell;
+        let mut i = 0;
+        while i < row.len() {
+            let h = row[i];
+            // Short patches keep the perspective true.
+            let mut end = i + 1;
+            while end < row.len() && end - i < 12 && (row[end] - h).abs() < 1e-3 {
+                end += 1;
+            }
+            if h.is_finite() {
+                let z = f64::from(h);
+                let (x0, x1) = (ground.low[0] + i as f64 * ground.cell, ground.low[0] + end as f64 * ground.cell);
+                let corners = [[x0, y, z], [x1, y, z], [x1, y + ground.cell, z], [x0, y + ground.cell, z]].map(|p| proj.on_screen_at(p));
+                if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+                    let depth = ((top - z) / (top - bottom).max(1e-6)).clamp(0.0, 1.0) as f32;
+                    let colour = lerp(high, low, depth).gamma_multiply(0.45);
+                    let base = mesh.vertices.len() as u32;
+                    for p in [a, b, c, d] {
+                        mesh.colored_vertex(p, colour);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    mesh.add_triangle(base, base + 2, base + 3);
                 }
             }
-            run.clear();
-        };
-        for (i, p) in op.points.iter().enumerate().take(n) {
-            let last = i + 1 == n;
-            // Never leave out a point where rapid and feed change over: two cuts would be joined across a rapid.
-            let turn = op.points.get(i + 1).is_some_and(|q| (q[3] > 0.0) != (p[3] > 0.0)) || (i > 0 && (op.points[i - 1][3] > 0.0) != (p[3] > 0.0));
-            if i % stride != 0 && !last && !turn {
-                continue;
-            }
-            let Some(s) = proj.on_screen_at([p[0], p[1], p[2]]) else {
-                flush(&mut run);
-                continue;
-            };
-            if p[3] > 0.0 {
-                run.push((s, p[3]));
-            } else {
-                flush(&mut run);
-            }
+            i = end;
         }
-        if let Some(h) = here
-            && let Some(s) = proj.on_screen_at(h)
-        {
-            if op.at.last().is_none_or(|end| sim.time < *end) || now.is_none() {
-                now = Some((s, op.radius as f32 * scale, h));
-            }
-            if let Some(last) = run.last() {
-                run.push((s, last.1));
-            }
-        }
-        flush(&mut run);
     }
-    if let Some((s, radius, _)) = now {
-        painter.circle_stroke(s, radius.max(3.0), Stroke::new(2.0, t.sel_edge));
-        painter.circle_filled(s, 2.5, t.sel_edge);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The cutter as a cylinder of its own size: the end that cuts filled, the flank as lines.
+fn paint_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], radius: f64, length: f64, colour: Color32) {
+    let ring = |z: f64| -> Vec<Pos2> {
+        (0..32)
+            .filter_map(|i| {
+                let a = f64::from(i) / 32.0 * std::f64::consts::TAU;
+                proj.on_screen_at([at[0] + radius * a.cos(), at[1] + radius * a.sin(), z])
+            })
+            .collect()
+    };
+    let (foot, head) = (ring(at[2]), ring(at[2] + length));
+    if foot.len() < 32 || head.len() < 32 {
+        return;
+    }
+    let stroke = Stroke::new(1.6, colour);
+    painter.add(egui::Shape::convex_polygon(foot.clone(), colour.gamma_multiply(0.35), stroke));
+    painter.add(egui::Shape::closed_line(head.clone(), stroke));
+    for i in (0..32).step_by(4) {
+        painter.line_segment([foot[i], head[i]], Stroke::new(1.0, colour));
     }
 }
 
@@ -273,7 +401,17 @@ mod tests {
         assert!(sim.total > 1.0 && sim.ops.len() == 1 && (sim.ops[0].radius - 5.0).abs() < 1e-9);
         assert!(sim.ops[0].usual > 1.0);
         sim.time = 0.5 * sim.total;
+        sim.update_ground();
         assert!(sim.cutter().is_some());
+        let swept = |sim: &Sim| sim.ground.as_ref().unwrap().height.iter().filter(|h| h.is_finite()).count();
+        let half = swept(&sim);
+        sim.time = sim.total;
+        sim.update_ground();
+        assert!(half > 0 && swept(&sim) > half);
+        // Going back takes the ground back with it.
+        sim.time = 0.0;
+        sim.update_ground();
+        assert!(swept(&sim) < half);
     }
 
     /// Fast links and slow plunges do not set the colour scale.
