@@ -1525,6 +1525,38 @@ pub(super) fn resolve_geometry(s: &Session, setup: &CamSetup, source: &CamGeomet
     }
 }
 
+/// A face's inner loop is either an opening or the foot of something standing on the face: both look the same in
+/// the face. Drops the loops with material above them from `regions` (the picked `faces`, in the setup's work plane),
+/// so a path that follows a hole's wall from inside never runs into a boss. Says how many it dropped.
+fn drop_boss_loops(s: &Session, setup: &CamSetup, faces: &[CamFaceRef], regions: &mut [Region2]) -> std::result::Result<usize, String> {
+    let frame = work_frame(setup)?;
+    let state = s.model.state();
+    let mut dropped = 0;
+    for (face, region) in faces.iter().zip(regions) {
+        let body = state.body(&face.body).ok_or_else(|| format!("body `{}` is gone", face.body))?;
+        let (index, ..) = solidcraft_doc::naming::face_on_body(body, &face.name, face.at_vec()).ok_or_else(|| format!("its face on `{}` is gone", face.body))?;
+        let plane = body.body.planar_face(index).ok_or("a picked face is not planar")?;
+        let level = frame.local(plane.to_world(Vec2::new(0.0, 0.0))).z;
+        let before = region.holes.len();
+        region.holes.retain(|hole| {
+            let ring = hole.polyline(0.01);
+            let n = ring.len();
+            let step = (n / 24).max(1);
+            // Just inside the loop, just above the face, up the tool axis: anything met stands on it.
+            !(0..n).step_by(step).any(|k| {
+                let (Some(a), Some(b)) = (ring.get(k), ring.get((k + 1) % n)) else { return false };
+                let Some(along) = (*b - *a).normalized() else { return false };
+                let (mid, off) = (a.lerp(*b, 0.5), Vec2::new(-along.y, along.x) * 0.05);
+                let q = if hole.contains(mid + off) { mid + off } else { mid - off };
+                let from = frame.o + frame.x * q.x + frame.y * q.y + frame.z * (level + 0.05);
+                state.bodies.iter().any(|b| b.body.ray_meeting(from, frame.z).is_ok_and(|hit| hit.is_some()))
+            })
+        });
+        dropped += before - region.holes.len();
+    }
+    Ok(dropped)
+}
+
 /// The picked body edges in the setup's work plane, joined end to end: lines and circle arcs
 /// exactly (arcs square to the tool axis stay arcs), every other curve as short chords.
 fn resolve_chains(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Chain>, String> {
@@ -1892,8 +1924,18 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
         let Planned { path, warnings } = contour_chains(&chains, tool, &params, &cut).map_err(|e| e.to_string())?;
         return Ok((path, Vec::new(), warnings));
     }
-    let regions = resolve_geometry(s, setup, op.geometry())?;
+    let mut regions = resolve_geometry(s, setup, op.geometry())?;
     let mut warnings: Vec<String> = Vec::new();
+    // Only these two follow a hole's wall from inside; elsewhere a boss's loop rightly keeps the cutter out.
+    let follows_holes = match op {
+        CamOperation::Contour { params, .. } => params.side != CamSide::Inside,
+        CamOperation::Chamfer { .. } => true,
+        _ => false,
+    };
+    let mut bosses = 0;
+    if follows_holes && let CamGeometry::Faces { faces } = op.geometry() {
+        bosses = drop_boss_loops(s, setup, faces, &mut regions)?;
+    }
     let path: std::result::Result<solidcraft_machining::Toolpath, String> = match op {
         CamOperation::Contour { params, .. } => {
             let params = engine_contour(s, params)?;
@@ -1930,6 +1972,9 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
         }
         CamOperation::Drill { .. } | CamOperation::Rough { .. } | CamOperation::Thread { .. } => Err("planned above".into()),
     };
+    if bosses > 0 {
+        warnings.push(format!("something stands on a picked face in {bosses} places: its foot is not cut along (pick those faces or edges to machine around it)"));
+    }
     path.map(|p| (p, Vec::new(), warnings))
 }
 
@@ -2486,6 +2531,32 @@ mod tests {
                 p
             }).is_err(), "{bad}");
         }
+    }
+
+    /// A boss on a face leaves a loop in it, as a hole does; a contour around the face must not go into it.
+    #[test]
+    fn a_contour_around_a_face_stays_out_of_the_bosses_on_it() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 60, "width": 40, "height": 10, "body_name": "Block"}));
+        run(&mut s, "solid.cylinder", json!({"base": [40, 20, 10], "radius": 8, "height": 6, "operation": "join"}));
+        run(&mut s, "solid.cylinder", json!({"base": [15, 20, 0], "radius": 6, "height": 10, "operation": "cut"}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 4}));
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        let made = run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Edge", "tool": 1, "faces": [{"body": "Block", "at": [55, 35, 10]}], "side": "outside", "top_from": "geometry", "top": 0, "bottom_from": "model_bottom", "bottom": 4, "retract_from": "model_top", "retract": 2, "clearance_from": "model_top", "clearance": 10}));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        let points: Vec<[f64; 3]> = ["feed", "plunge"]
+            .iter()
+            .flat_map(|kind| shown["operations"][0][*kind].as_array().unwrap())
+            .flat_map(|run| run.as_array().unwrap().clone())
+            .map(|p| [p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()])
+            .collect();
+        assert!(points.iter().any(|p| p[2] < 9.0), "the outline is still cut");
+        for p in &points {
+            assert!(p[2] >= 16.0 || (p[0] - 40.0).hypot(p[1] - 20.0) >= 8.0 + 3.0 - 0.05, "the cutter is in the boss at {p:?}");
+        }
+        assert!(made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("stands on a picked face"))), "{made}");
+        // The hole is a real opening: it is still profiled.
+        assert!(points.iter().any(|p| (p[0] - 15.0).hypot(p[1] - 20.0) < 3.5), "the hole's wall is cut");
     }
 
     #[test]
