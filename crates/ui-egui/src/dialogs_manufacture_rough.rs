@@ -30,6 +30,8 @@ pub(crate) struct RoughUi {
     /// Percent, from gentle to fast.
     pub(crate) pace: f64,
     pub(crate) rest: bool,
+    /// One area through all its depths before the next.
+    pub(crate) area_by_area: bool,
     step_up: String,
     /// An index into [`ENTRIES`].
     pub(crate) entry: usize,
@@ -54,6 +56,7 @@ impl RoughUi {
             model: true,
             pace: 50.0,
             rest: false,
+            area_by_area: false,
             step_up: String::new(),
             entry: 0,
             entry_angle: String::new(),
@@ -77,6 +80,7 @@ impl RoughUi {
             pace: (p.pace * 100.0).round(),
             // The whole part is always cut in what is left; picked faces only when asked to.
             rest: p.rest && !model,
+            area_by_area: p.area_by_area,
             step_up: p.step_up.as_ref().map(|e| shown_expr(e, ValueKind::Length)).unwrap_or_default(),
             entry: ENTRIES.iter().position(|e| e.2 == p.entry).unwrap_or(0),
             entry_angle: p.entry_angle.as_ref().map(|e| shown_expr(e, ValueKind::Angle)).unwrap_or_default(),
@@ -129,6 +133,7 @@ pub(crate) fn write(app: &SolveApp, c: &Operation, params: &mut Value) -> Result
     if r.model && number(&r.step_up).is_none_or(|v| v > 0.0) && !r.step_up.trim().is_empty() {
         params["step_up"] = json!(length(&r.step_up));
     }
+    params["area_by_area"] = json!(r.area_by_area);
     params["stay_down"] = json!((r.stay_down / 100.0).clamp(0.0, 1.0));
     if !r.link_distance.trim().is_empty() {
         params["link_distance"] = json!(length(&r.link_distance));
@@ -265,6 +270,7 @@ pub(crate) fn step_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
     if c.rough.model {
         fields.push(Field::expr("manufacture_step_up", tr!(app, "manufacture.step_up"), &mut c.rough.step_up, "").with_help(tr!(app, "manufacture.step_up_help")));
     }
+    fields.push(Field::toggle("manufacture_area_by_area", tr!(app, "manufacture.area_by_area"), &mut c.rough.area_by_area).with_help(tr!(app, "manufacture.area_by_area_help")));
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
     fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
     host.show(fields)

@@ -15,6 +15,7 @@ use crate::offset::Shape;
 use crate::ops::{fit_arcs, outside_ring, prepare_stock};
 use crate::params::{AdaptiveParams, Cut, Heights, mills};
 use crate::path::{MAX_MOVES, Move, Toolpath, arc_sweep};
+use crate::piece::Piece;
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
 
@@ -27,6 +28,8 @@ const GRAIN: f64 = 0.5;
 const FINE: f64 = 0.1;
 /// How far an open level reaches beyond the stock, in cutter radii: the whole cutter fits beside it.
 const MARGIN: f64 = 2.3;
+/// Most areas and depths of one roughing operation: ordering them area by area compares each with each.
+const MAX_WORK: usize = 4000;
 
 /// One depth to clear.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,51 +81,52 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
     heights.validate()?;
     let mut out = Roughed::default();
     let slowest = entry.feed.unwrap_or(cut.feeds.plunge);
-    for level in levels {
-        if !(level.above > level.z + 1e-9) {
-            return invalid("the depths must go down");
-        }
+    let work = work_list(levels, outline, tool, params)?;
+    let order = if params.area_by_area { by_area(&work, tool, params)? } else { (0..work.len()).collect() };
+    for item in order.iter().filter_map(|&i| work.get(i)) {
+        let Some(level) = levels.get(item.level) else { continue };
         let one = Cut {
             heights: Heights { top: level.above.min(heights.retract), bottom: level.z, ..heights },
             stepdown: (level.above - level.z) * 1.001,
             ..*cut
         };
-        let mut blocked = false;
-        if level.open && let Some(outline) = outline {
-            for region in open_ground(level, outline, tool, params)? {
-                blocked |= under_left(&region, field, level.above, tool, params, &out.tight)?;
-            }
-        }
-        if blocked && let Some(outline) = outline {
-            out.skipped += 1;
-            // Reported with its size: whatever follows this operation meets it in full.
-            for region in open_ground(level, outline, tool, params)? {
-                out.missed += missed(&region, field, level.z, tool, params)?;
-            }
-        }
-        if level.open && !blocked {
+        if item.open {
             let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
-            let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
+            // An area left standing higher up blocks the ground it lies over, not the ground beside it.
+            let mut free = Vec::with_capacity(item.regions.len());
+            let mut blocked = false;
+            for region in &item.regions {
+                if under_left(region, field, level.above, tool, params, &out.tight)? {
+                    blocked = true;
+                    // Reported with its size: whatever follows this operation meets it in full.
+                    out.missed += missed(region, field, level.z, tool, params)?;
+                } else {
+                    free.push(region.clone());
+                }
+            }
+            out.skipped += usize::from(blocked);
+            if blocked && free.is_empty() {
+                continue;
+            }
+            let planned = around(level, &free, outline, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             #[cfg(test)]
             let planned_len = planned.len();
             out.skipped += usize::from(planned.is_empty());
             for one in planned {
                 add(&mut out, Some(one), field, tool, &heights, slowest)?;
             }
-            let still = |field: &Field| -> Result<f64> {
-                open_ground(level, outline, tool, params)?.iter().map(|region| missed(region, field, level.z, tool, params)).sum()
-            };
+            let still = |field: &Field| -> Result<f64> { free.iter().map(|region| missed(region, field, level.z, tool, params)).sum() };
             #[cfg(test)]
             println!("  übrig nach dem ersten Besuch (z {}): {:.2} mm², Bahnstücke {}", level.z, still(field)?, planned_len);
             if still(field)? > 0.0 {
-                for one in around(level, outline, field, tool, params, entry, &one, FINE, &mut out.tight)? {
+                for one in around(level, &free, outline, field, tool, params, entry, &one, FINE, &mut out.tight)? {
                     add(&mut out, Some(one), field, tool, &heights, slowest)?;
                 }
                 out.missed += still(field)?;
             }
+            continue;
         }
-        let pockets = prepare_stock(&fit_arcs(&level.pockets, params.tolerance), params.stock_to_leave, params.tolerance)?;
-        for region in &pockets {
+        for region in &item.regions {
             if under_left(region, field, level.above, tool, params, &out.tight)? {
                 out.skipped += 1;
                 out.missed += missed(region, field, level.z, tool, params)?;
@@ -147,6 +151,110 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
         crate::check::verify(&out.path, &heights)?;
     }
     Ok(out)
+}
+
+/// Ground of one level that is cleared in one go.
+struct Work {
+    /// Index into the levels.
+    level: usize,
+    /// The ground around the parts, from the outside in; else closed pockets.
+    open: bool,
+    regions: Vec<Region2>,
+}
+
+/// The work level by level, in the levels' order: the ground around the parts, then the pockets. With
+/// `area_by_area` every connected ground is work of its own.
+fn work_list(levels: &[RoughLevel], outline: Option<&Region2>, tool: &Tool, params: &ClearParams) -> Result<Vec<Work>> {
+    let mut out = Vec::new();
+    for (i, level) in levels.iter().enumerate() {
+        if !(level.above > level.z + 1e-9) {
+            return invalid("the depths must go down");
+        }
+        if level.open {
+            let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
+            let regions = open_ground(level, outline, tool, params)?;
+            if params.area_by_area {
+                out.extend(regions.into_iter().map(|region| Work { level: i, open: true, regions: vec![region] }));
+            } else {
+                out.push(Work { level: i, open: true, regions });
+            }
+        }
+        let pockets = prepare_stock(&fit_arcs(&level.pockets, params.tolerance), params.stock_to_leave, params.tolerance)?;
+        if params.area_by_area {
+            out.extend(pockets.into_iter().map(|region| Work { level: i, open: false, regions: vec![region] }));
+        } else if !pockets.is_empty() {
+            out.push(Work { level: i, open: false, regions: pockets });
+        }
+        if out.len() > MAX_WORK {
+            return Err(CamError::TooLarge(format!("there are more than {MAX_WORK} areas and depths to clear")));
+        }
+    }
+    Ok(out)
+}
+
+/// The order area by area. Work that lies over or under other work keeps the order of the levels, so
+/// nothing is cut before what stands above it; of the work that is ready, what lies in the ground just
+/// cleared comes first, so one area is finished to its floor before the next is begun.
+fn by_area(work: &[Work], tool: &Tool, params: &ClearParams) -> Result<Vec<usize>> {
+    let shapes = work.iter().map(|w| Shape::from_regions(&w.regions, params.tolerance)).collect::<Result<Vec<_>>>()?;
+    let outlines: Vec<Vec<Vec<Vec2>>> = shapes.iter().map(|s| s.polylines(params.tolerance)).collect();
+    // Ground this close counts as the same: too many ties only keep more of the order of the levels.
+    let near = 0.1 * tool.radius() + params.tolerance;
+    let n = work.len();
+    // For each piece of work: what has to wait for it, and how much it waits for itself.
+    let mut after: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut waits = vec![0usize; n];
+    for (j, (b, lb)) in shapes.iter().zip(&outlines).enumerate() {
+        for (i, (a, la)) in shapes.iter().zip(&outlines).enumerate().take(j) {
+            if overlap((a, la.as_slice()), (b, lb.as_slice()), near, params.tolerance)
+                && let (Some(later), Some(count)) = (after.get_mut(i), waits.get_mut(j))
+            {
+                later.push(j);
+                *count += 1;
+            }
+        }
+    }
+    let mut done = vec![false; n];
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while order.len() < n {
+        let ready = |k: usize| done.get(k) == Some(&false) && waits.get(k) == Some(&0);
+        let next = order.iter().rev().find_map(|&i| after.get(i).and_then(|later| later.iter().copied().find(|&k| ready(k))));
+        // What waits for nothing left: the first in the order of the levels.
+        let Some(next) = next.or_else(|| (0..n).find(|&k| ready(k))) else { break };
+        if let Some(flag) = done.get_mut(next) {
+            *flag = true;
+        }
+        for &k in after.get(next).into_iter().flatten() {
+            if let Some(count) = waits.get_mut(k) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        order.push(next);
+    }
+    Ok(order)
+}
+
+/// Whether two grounds, each with its boundary as closed lines, lie over each other in part or whole, or
+/// come within `near` of each other.
+fn overlap((a, la): (&Shape, &[Vec<Vec2>]), (b, lb): (&Shape, &[Vec<Vec2>]), near: f64, tolerance: f64) -> bool {
+    let (alo, ahi) = a.bounds();
+    let (blo, bhi) = b.bounds();
+    if alo.x > bhi.x + near || blo.x > ahi.x + near || alo.y > bhi.y + near || blo.y > ahi.y + near {
+        return false;
+    }
+    // One boundary inside the other ground (with crossing boundaries below, that is every way to overlap).
+    if la.iter().filter_map(|l| l.first()).any(|p| b.inside(*p, tolerance)) || lb.iter().filter_map(|l| l.first()).any(|p| a.inside(*p, tolerance)) {
+        return true;
+    }
+    let side = |p: Vec2, q: Vec2, x: Vec2| (q - p).cross(x - p);
+    let off = |p: Vec2, u: Vec2, v: Vec2| Piece::Line { a: u, b: v }.dist(p);
+    let segments = |l: &[Vec<Vec2>]| -> Vec<(Vec2, Vec2)> { l.iter().flat_map(|l| l.iter().copied().zip(l.iter().copied().cycle().skip(1))).collect() };
+    let other = segments(lb);
+    segments(la).iter().any(|&(p, q)| {
+        other.iter().any(|&(u, v)| {
+            (side(p, q, u) * side(p, q, v) < 0.0 && side(u, v, p) * side(u, v, q) < 0.0) || off(p, u, v) <= near || off(q, u, v) <= near || off(u, p, q) <= near || off(v, p, q) <= near
+        })
+    })
 }
 
 /// Runs the path through the material and counts the straight ways down into it above `slowest` and the rapids.
@@ -297,14 +405,14 @@ fn open_ground(level: &RoughLevel, outline: &Region2, tool: &Tool, params: &Clea
     outside_ring(&level.parts, &around, tool, MARGIN, params.stock_to_leave, params.tolerance)
 }
 
-/// The ground around the parts, from the outside in; without parts the whole top of the stock. The
-/// cutter may leave the stock on every side.
+/// The `regions` of the ground around the parts, from the outside in; without parts the whole top of
+/// the stock. The cutter may leave the stock on every side.
 #[allow(clippy::too_many_arguments)]
-fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, tight: &mut Vec<Vec3>) -> Result<Vec<(Toolpath, LoadReport)>> {
+fn around(level: &RoughLevel, regions: &[Region2], outline: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, tight: &mut Vec<Vec3>) -> Result<Vec<(Toolpath, LoadReport)>> {
     let (r, z) = (tool.radius(), level.z);
     let mut out = Vec::new();
-    for region in open_ground(level, outline, tool, params)? {
-        let shape = Shape::from_regions(std::slice::from_ref(&region), params.tolerance)?;
+    for region in regions {
+        let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
         let mut stock = Stock::new(&shape, r)?;
         stock.keep(|p| field.height(p) > z + 1e-3);
         if stock.area() >= 1e-3 * r * r {
@@ -323,7 +431,7 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
             };
             match made {
                 Some(one) => out.push(one),
-                None => out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, tight)?),
+                None => out.extend(planned(region, &shape, &stock, false, tool, params, entry, cut, grain, tight)?),
             }
         }
     }
@@ -1032,6 +1140,102 @@ mod tests {
             let p = Vec2::new(to.x, to.y);
             assert!(!shape.inside(p, 0.001) && shape.dist(p) > 5.9995, "{to:?} is {:.4} from the part", shape.dist(p));
         }
+    }
+
+    /// Runs the path through its material: no feed ends deeper below the material than one step. Returns the
+    /// places at depth as (inside `second`, depth), one entry per change.
+    fn visits(path: &Toolpath, field: &mut Field, tool: &Tool, step: f64, depths: &[f64], second: impl Fn(Vec2) -> bool) -> Vec<(bool, f64)> {
+        let mut out: Vec<(bool, f64)> = Vec::new();
+        let mut pos: Option<Vec3> = None;
+        for m in &path.moves {
+            let Some(to) = m.target() else { continue };
+            if let Some(from) = pos {
+                let p = Vec2::new(to.x, to.y);
+                if !matches!(m, Move::Rapid { .. }) {
+                    let stands = field.highest(p, 0.8 * tool.radius());
+                    assert!(stands <= to.z + step + 0.01, "{stands} stands above {from:?} {m:?}");
+                    if (from.z - to.z).abs() < 1e-9
+                        && let Some(&z) = depths.iter().find(|z| (to.z - **z).abs() < 1e-6)
+                        && out.last() != Some(&(second(p), z))
+                    {
+                        out.push((second(p), z));
+                    }
+                }
+                field.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, tool).unwrap();
+            }
+            pos = Some(to);
+        }
+        out
+    }
+
+    #[test]
+    fn pockets_are_cleared_level_by_level_or_one_after_the_other() {
+        let tool = mill(10.0);
+        let pockets = vec![rect(5.0, 5.0, 35.0, 45.0), rect(45.0, 5.0, 75.0, 45.0)];
+        let levels: Vec<RoughLevel> = [(-4.0, 0.0), (-8.0, -4.0), (-12.0, -8.0)]
+            .map(|(z, above)| RoughLevel { z, above, pockets: pockets.clone(), parts: Vec::new(), open: false })
+            .to_vec();
+        for area_by_area in [false, true] {
+            let params = ClearParams { area_by_area, ..Default::default() };
+            let made = rough(&levels, None, &mut stock(5.0), &tool, &params, &Entry::default(), &cut(-12.0)).unwrap();
+            assert!(made.tight.is_empty() && made.dives == 0, "{area_by_area}");
+            let mut field = stock(5.0);
+            let order = visits(&made.path, &mut field, &tool, 4.0, &[-4.0, -8.0, -12.0], |p| p.x > 40.0);
+            let want: Vec<(bool, f64)> = if area_by_area {
+                vec![(false, -4.0), (false, -8.0), (false, -12.0), (true, -4.0), (true, -8.0), (true, -12.0)]
+            } else {
+                vec![(false, -4.0), (true, -4.0), (false, -8.0), (true, -8.0), (false, -12.0), (true, -12.0)]
+            };
+            assert_eq!(order, want, "{area_by_area}");
+            for p in [(20.0, 25.0), (60.0, 25.0)] {
+                assert!((field.height(Vec2::new(p.0, p.1)) + 12.0).abs() < 1e-6, "{area_by_area} {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pocket_in_a_part_is_one_area_and_the_ground_around_it_another() {
+        let tool = mill(8.0);
+        let outline = rect(0.0, 0.0, 80.0, 50.0);
+        let part = rect(20.0, 10.0, 60.0, 40.0);
+        let pocket = rect(28.0, 16.0, 52.0, 34.0);
+        let level = |z: f64, above: f64, parts: Vec<Region2>, pockets: Vec<Region2>| RoughLevel { z, above, pockets, parts, open: true };
+        let levels = [
+            level(-2.0, 0.0, vec![], vec![]),
+            level(-6.0, -2.0, vec![part.clone()], vec![pocket.clone()]),
+            level(-10.0, -6.0, vec![part.clone()], vec![pocket.clone()]),
+        ];
+        for area_by_area in [false, true] {
+            let params = ClearParams { area_by_area, ..Default::default() };
+            let made = rough(&levels, Some(&outline), &mut stock(4.0), &tool, &params, &Entry::default(), &cut(-10.0)).unwrap();
+            assert!(made.tight.is_empty() && made.dives == 0, "{area_by_area}");
+            let mut field = stock(4.0);
+            let in_part = |p: Vec2| p.x > 20.0 && p.x < 60.0 && p.y > 10.0 && p.y < 40.0;
+            let order = visits(&made.path, &mut field, &tool, 4.0, &[-6.0, -10.0], in_part);
+            let want: Vec<(bool, f64)> = if area_by_area {
+                vec![(false, -6.0), (false, -10.0), (true, -6.0), (true, -10.0)]
+            } else {
+                vec![(false, -6.0), (true, -6.0), (false, -10.0), (true, -10.0)]
+            };
+            assert_eq!(order, want, "{area_by_area}");
+            assert!((field.height(Vec2::new(40.0, 25.0)) + 10.0).abs() < 1e-6 && (field.height(Vec2::new(5.0, 5.0)) + 10.0).abs() < 1e-6);
+            assert!((field.height(Vec2::new(24.0, 25.0)) + 2.0).abs() < 1e-6, "the wall of the part stands");
+        }
+    }
+
+    #[test]
+    fn grounds_over_each_other_are_known() {
+        let shape = |r: &Region2| {
+            let s = Shape::from_regions(std::slice::from_ref(r), 0.01).unwrap();
+            let l = s.polylines(0.01);
+            (s, l)
+        };
+        let mut ring = rect(0.0, 0.0, 80.0, 50.0);
+        ring.holes = vec![rect(20.0, 10.0, 60.0, 40.0).outer];
+        let (ring, inner, full, cross) = (shape(&ring), shape(&rect(28.0, 16.0, 52.0, 34.0)), shape(&rect(0.0, 0.0, 80.0, 50.0)), shape(&rect(10.0, 20.0, 30.0, 30.0)));
+        let meet = |a: &(Shape, Vec<Vec<Vec2>>), b: &(Shape, Vec<Vec<Vec2>>)| overlap((&a.0, a.1.as_slice()), (&b.0, b.1.as_slice()), 0.5, 0.01);
+        assert!(!meet(&ring, &inner) && !meet(&inner, &ring));
+        assert!(meet(&full, &inner) && meet(&inner, &full) && meet(&ring, &cross) && meet(&cross, &ring) && meet(&ring, &full));
     }
 
     #[test]

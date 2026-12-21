@@ -1,6 +1,8 @@
 {
   "de": {
     "cmd.ui_manufacture_op_rough": "Schruppen",
+    "manufacture.area_by_area": "Bereich für Bereich",
+    "manufacture.area_by_area_help": "Jede Tasche oder getrennte Fläche wird bis zum Grund fertig geräumt, bevor die nächste beginnt. Aus: Ebene für Ebene.",
     "manufacture.automatic": "automatisch",
     "manufacture.entry": "Eintauchen",
     "manufacture.entry_angle": "Rampenwinkel",
@@ -55,6 +57,8 @@
   },
   "en": {
     "cmd.ui_manufacture_op_rough": "Roughing",
+    "manufacture.area_by_area": "Area by area",
+    "manufacture.area_by_area_help": "Each pocket or separate face is cleared down to its floor before the next is begun. Off: level by level.",
     "manufacture.automatic": "automatic",
     "manufacture.entry": "Way down",
     "manufacture.entry_angle": "Ramp angle",

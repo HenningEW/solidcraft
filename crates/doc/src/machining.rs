@@ -1039,6 +1039,9 @@ pub struct CamRoughParams {
     /// Ways up to this long stay down; absent: two tool radii.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_distance: Option<Expr>,
+    /// Finish one area through all its depths before the next, instead of level by level.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub area_by_area: bool,
 }
 
 impl CamRoughParams {
@@ -1089,6 +1092,7 @@ pub fn default_rough_params() -> CamRoughParams {
         link_feed: None,
         stay_down: None,
         link_distance: None,
+        area_by_area: false,
     }
 }
 

@@ -73,6 +73,7 @@ pub(super) fn params(cmd: &str, p: &Value, model: bool) -> Result<CamRoughParams
         Some(other) => return Err(bad(cmd, format!("`region` must be pocket or outside (not `{other}`)"))),
     };
     out.rest = bool_(p, "rest").unwrap_or(model);
+    out.area_by_area = bool_(p, "area_by_area").unwrap_or(false);
     out.step_up = expr(p, "step_up").filter(|e| !e.as_str().trim().is_empty());
     out.entry = match str_(p, "entry") {
         None | Some("auto") => CamEntryKind::Auto,
@@ -199,6 +200,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         link_feed: p.link_feed,
         stay_down: p.stay_down.unwrap_or(0.3),
         link_distance: p.link_distance.as_ref().map(|e| eval_len(s, e, "link_distance")).transpose()?,
+        area_by_area: p.area_by_area,
         ..ClearParams::default()
     };
     let entry = Entry {

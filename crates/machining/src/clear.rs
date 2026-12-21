@@ -53,6 +53,9 @@ pub struct ClearParams {
     pub stay_down: f64,
     /// Ways up to this long (mm) stay down; none: one tool diameter.
     pub link_distance: Option<f64>,
+    /// Roughing: finish one area through all its depths before the next, instead of level by level.
+    #[serde(default)]
+    pub area_by_area: bool,
 }
 
 impl Default for ClearParams {
@@ -71,6 +74,7 @@ impl Default for ClearParams {
             link_feed: None,
             stay_down: 0.3,
             link_distance: None,
+            area_by_area: false,
         }
     }
 }
