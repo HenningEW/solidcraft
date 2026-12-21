@@ -619,7 +619,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     let mut inputs = match kind {
         OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
-        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true)],
+        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
     inputs.extend(levels::inputs());
@@ -848,7 +848,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     let mut inputs = match kind {
         OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
-        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true)],
+        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
     if let CamGeometry::Edges { edges } = op.geometry() {
