@@ -2137,7 +2137,7 @@ mod tests {
         assert_eq!(leads.rz_edit(Some(12.0), Some(1.0)).as_deref(), Some("0.5499"));
         assert_eq!(leads.rz_edit(Some(12.0), Some(0.05)).as_deref(), Some("0.05"), "never above the catalog value");
         assert_eq!(leads.rz_edit(Some(12.0), None), None, "nothing limits the feed without a catalog value");
-        leads.link_rz(&mut cut, Some(12.0), Some(2), None);
+        leads.link_rz(&mut cut, Some(12.0), Some(2), Some(1.0));
         assert_eq!((cut.fz.text.as_str(), leads.rz.as_str()), ("0.5499", "6,3"), "what was typed stays");
         cut.fz.text = "0.048".into();
         leads.link_rz(&mut cut, Some(12.0), Some(2), None);
