@@ -902,6 +902,45 @@ mod tests {
         Region2 { outer: poly(&pts), holes: vec![] }
     }
 
+    /// Two bosses on a plate: at no depth does a cut run through them, whatever the loops do to get across.
+    #[test]
+    fn no_cut_of_the_loops_goes_through_a_part() {
+        let tool = mill(12.0);
+        let base = round_rect(0.0, 0.0, 75.0, 50.0, 5.0);
+        let (boss_disc, boss_block) = (disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 7.4));
+        let outline = round_rect(-5.0, -5.0, 80.0, 55.0, 5.0);
+        let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: -0.5 };
+        let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 24.0, link: Default::default() };
+        let levels = [
+            RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true },
+            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base.clone()], open: true },
+        ];
+        let mut field = Field::new(Vec3::new(-5.0, -5.0, -1.5), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
+        let params = ClearParams { max_angle: Some(42.5_f64.to_radians()), ..Default::default() };
+        let made = rough(&levels, Some(&outline), &mut field, &tool, &params, &Entry::default(), &one).unwrap();
+        let shape = |region: &Region2| Shape::from_regions(std::slice::from_ref(region), 0.01).unwrap();
+        let above = [shape(&boss_disc), shape(&boss_block)];
+        let below = [shape(&base)];
+        let mut pos: Option<Vec3> = None;
+        for m in &made.path.moves {
+            let Some(to) = m.target() else { continue };
+            if let (Some(from), Move::Feed { .. }) = (pos, m) {
+                let parts: &[Shape] = if to.z > 9.0 { &above } else { &below };
+                for i in 0..=20 {
+                    let q = from.lerp(to, f64::from(i) / 20.0);
+                    if q.z > 10.5 {
+                        continue;
+                    }
+                    let p = Vec2::new(q.x, q.y);
+                    for part in parts {
+                        assert!(!part.inside(p, 0.01) && part.dist(p) > 5.9, "{from:?} -> {to:?} is too near a part at {p:?}");
+                    }
+                }
+            }
+            pos = Some(to);
+        }
+    }
+
     /// The test part "Frästest" (base 75 x 50 x 10 with a disc and a block on top, 42CrMo4, D12), measured
     /// with `cargo test -p solidcraft-machining fraestest -- --ignored --nocapture`; `CAM_DUMP=dir` writes the path.
     #[test]

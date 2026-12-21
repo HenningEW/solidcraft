@@ -26,7 +26,7 @@ const MAX_POINTS: usize = 400_000;
 /// The loops for one level: `outline` is the stock seen from above, `ground` the room the cutter's centre
 /// lives in (its walls are the parts, the centre keeps `r` away from them), `ae` the stepover. `None` when
 /// there is no loop at all.
-pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<Toolpath>> {
+pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, _angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<Toolpath>> {
     let edge = Shape::from_regions(&[Region2 { outer: outline.outer.clone(), holes: Vec::new() }], tolerance)?;
     let step = (0.15 * r).clamp(0.05, 1.0);
     let free = |p: Vec2| signed(ground, p) >= r - 1e-3;
@@ -36,62 +36,53 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     let mut points = 0usize;
     // What the loops have left standing.
     let mut left = stock.clone();
-    for k in 0..MAX_LOOPS {
-        // The first loop only touches the stock (the cutter comes down in the air), the next one bites one stepover.
-        let d = k as f64 * ae - r;
-        let loops = edge.offset(d)?;
-        if loops.is_empty() {
-            break;
-        }
-        let loops: Vec<Vec<Piece>> = loops.into_iter().map(|lp| rounded(lp, 0.3 * r)).collect();
-        let mut runs: Vec<Vec<Vec2>> = Vec::new();
-        let mut closed: Vec<Vec<Vec2>> = Vec::new();
-        for lp in &loops {
-            let pushed = pushed_loop(&sample(lp, step / 4.0), &free, step, ae, r);
-            split(&pushed, &|p| p.is_some(), &mut runs, &mut closed);
-        }
-        // Closed loops first as they come, then the stretches the walls broke them into.
-        // Only the loops that go all the way round: the stretches the walls broke them into are left to the rest below.
-        drop(runs);
-        let mut all: Vec<(Vec<Vec2>, bool)> = closed.into_iter().map(|c| (c, true)).collect();
-        while !all.is_empty() {
-            let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
-            let (pts, whole) = all.swap_remove(pick);
-            points += emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
-        }
-        if points > MAX_POINTS {
-            return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+    // The loops of every step, from the outside in: the level line of what is both `k` stepovers inside the
+    // stock's outline and free for the cutter's centre. Where the steps break through between two parts, the
+    // loop falls into one for each side by itself.
+    let rings = step_loops(&edge, ground, r, ae, step)?;
+    if rings.iter().flatten().map(Vec::len).sum::<usize>() > MAX_POINTS {
+        return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+    }
+    points = 0;
+    for chain in chains(rings, ae) {
+        for path in spiral(chain, climb, at, &free, r, ae) {
+            points += emit(path, Run::Spiral, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
         }
     }
     // What stands where the loops could not go on (between two parts, say): the loops of that rest's own edge, from
     // the edge inwards, handled like the loops of the stock's outline.
     for _round in 0..4 {
         let Some(rest) = left.shape(0.5 * ae.min(r))? else { break };
-        let mut cut_any = false;
+        let mut rings: Vec<Vec<Vec<Vec2>>> = Vec::new();
+        let mut stretches: Vec<Vec<Vec2>> = Vec::new();
         for j in 0..MAX_LOOPS {
             let loops = rest.offset(j as f64 * ae - (r - ae))?;
             if loops.is_empty() {
                 break;
             }
-            let loops: Vec<Vec<Piece>> = loops.into_iter().map(|lp| rounded(lp, 0.3 * r)).collect();
-            let mut runs: Vec<Vec<Vec2>> = Vec::new();
-            let mut closed: Vec<Vec<Vec2>> = Vec::new();
-            for lp in &loops {
-                let pushed = pushed_loop(&sample(lp, step / 4.0), &free, step, ae, r);
-                split(&pushed, &|p| p.is_some(), &mut runs, &mut closed);
-            }
+            let (closed, runs) = loops_of(loops, &free, step, ae, r);
             let has_material = |run: &Vec<Vec2>| run.iter().any(|p| left.touches(*p, 0.98 * r));
-            let mut all: Vec<(Vec<Vec2>, bool)> =
-                closed.into_iter().filter(has_material).map(|c| (c, true)).chain(runs.into_iter().filter(has_material).map(|c| (c, false))).collect();
-            while !all.is_empty() {
-                let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
-                let (pts, whole) = all.swap_remove(pick);
-                let made = emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
-                cut_any |= made > 0;
-                points += made;
-            }
+            points += closed.iter().chain(&runs).map(Vec::len).sum::<usize>();
+            rings.push(closed.into_iter().filter(has_material).collect());
+            stretches.extend(runs.into_iter().filter(has_material));
             if points > MAX_POINTS {
                 return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+            }
+        }
+        let mut cut_any = false;
+        // One area after the other: the nearest chain of loops next, all of it at once.
+        let mut all = chains(rings, ae);
+        while !all.is_empty() {
+            let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1[0], p).total_cmp(&near(&b.1[0], p))).map_or(0, |(i, _)| i));
+            for path in spiral(all.remove(pick), climb, at, &free, r, ae) {
+                cut_any |= emit(path, Run::Spiral, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds) > 0;
+            }
+        }
+        while !stretches.is_empty() {
+            let pick = at.map_or(0, |p| stretches.iter().enumerate().min_by(|a, b| near(a.1, p).total_cmp(&near(b.1, p))).map_or(0, |(i, _)| i));
+            let pts = stretches.swap_remove(pick);
+            if pts.iter().any(|p| left.touches(*p, 0.98 * r)) {
+                cut_any |= emit(pts, Run::Open, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds) > 0;
             }
         }
         if !cut_any {
@@ -110,7 +101,8 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     while !all.is_empty() {
         let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
         let (pts, whole) = all.swap_remove(pick);
-        let _ = emit(pts, whole, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+        let kind = if whole { Run::Loop } else { Run::Open };
+        let _ = emit(pts, kind, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
     }
     #[cfg(test)]
     if std::env::var_os("CAM_LEFT").is_some() {
@@ -124,6 +116,355 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
         }
     }
     Ok(if moves.is_empty() { None } else { Some(Toolpath { moves }) })
+}
+
+/// Most nodes of the grid the step loops are read from.
+const MAX_NODES: f64 = 600_000.0;
+
+/// The loops of every step from the outside in: the boundary of everything at least `k * ae - r` inside the
+/// stock's outline `edge`, together with the room the parts take. So a loop runs round a part on the side the
+/// loops before have cleared, never behind it through full material. A loop that only goes round a part, nowhere
+/// along the step itself, is left out (the last pass runs along the walls).
+fn step_loops(edge: &Shape, ground: &Shape, r: f64, ae: f64, step: f64) -> Result<Vec<Vec<Vec<Vec2>>>> {
+    let (lo, hi) = edge.bounds();
+    let pad = Vec2::new(r, r) * 2.0;
+    let (lo, hi) = (lo - pad, hi + pad);
+    let size = hi - lo;
+    let h = (0.2 * ae).max(0.02 * r).max((size.x * size.y / MAX_NODES).sqrt()).max(1e-3);
+    let (nx, ny) = ((size.x / h).ceil() as usize + 2, (size.y / h).ceil() as usize + 2);
+    if nx.saturating_mul(ny) > 4 * MAX_NODES as usize {
+        return Err(crate::CamError::TooLarge("the level is too long for the cutter".into()));
+    }
+    let node = |i: usize, j: usize| Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
+    let (mut inside, mut room) = (vec![f64::NEG_INFINITY; nx * ny], vec![f64::NEG_INFINITY; nx * ny]);
+    for j in 0..ny {
+        for i in 0..nx {
+            let e = signed(edge, node(i, j));
+            // Outside what the first loop reaches, the exact value does not matter.
+            inside[j * nx + i] = e;
+            room[j * nx + i] = if e > -r - 2.0 * h { signed(ground, node(i, j)) - r + 1e-4 } else { r };
+        }
+    }
+    let mut rings = Vec::new();
+    let mut field = vec![0.0; nx * ny];
+    for k in 0..MAX_LOOPS {
+        // The first loop only touches the stock (the cutter comes down in the air), the next one bites one stepover.
+        let d = k as f64 * ae - r;
+        let mut any = false;
+        for ((f, e), g) in field.iter_mut().zip(&inside).zip(&room) {
+            *f = (e - d).max(-*g);
+            // Done once nothing free is left inside the step.
+            any |= *e > d && *g > 0.0;
+        }
+        if !any {
+            break;
+        }
+        let ring: Vec<Vec<Vec2>> = level_lines(&field, nx, ny, &node, 0.0)
+            .into_iter()
+            .filter(|(line, closed)| *closed && line.iter().any(|p| signed(edge, *p) - d < 2.0 * h))
+            .map(|(line, _)| resample(&line, true, step))
+            .filter(|line| line.len() >= 8)
+            .collect();
+        rings.push(ring);
+    }
+    Ok(rings)
+}
+
+fn level_lines(g: &[f64], nx: usize, ny: usize, node: &dyn Fn(usize, usize) -> Vec2, level: f64) -> Vec<(Vec<Vec2>, bool)> {
+    use std::collections::HashMap;
+    struct Seg {
+        a: u64,
+        b: u64,
+        pa: Vec2,
+        pb: Vec2,
+    }
+    let mut segs: Vec<Seg> = Vec::new();
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let idx = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let v = idx.map(|(a, b)| g[b * nx + a]);
+            if v.iter().any(|x| !x.is_finite()) {
+                continue;
+            }
+            let hi_c = v.map(|x| x > level);
+            let count = hi_c.iter().filter(|c| **c).count();
+            if count == 0 || count == 4 {
+                continue;
+            }
+            // Edges: 0 bottom (c0-c1), 1 right (c1-c2), 2 top (c3-c2), 3 left (c0-c3).
+            let ends = [(0usize, 1usize), (1, 2), (3, 2), (0, 3)];
+            let keys = [2 * (j * nx + i) as u64, 2 * (j * nx + i + 1) as u64 + 1, 2 * ((j + 1) * nx + i) as u64, 2 * (j * nx + i) as u64 + 1];
+            let pos = |e: usize| -> Vec2 {
+                let (u, w) = ends[e];
+                let t = (level - v[u]) / (v[w] - v[u]);
+                let (pu, pw) = (node(idx[u].0, idx[u].1), node(idx[w].0, idx[w].1));
+                pu + (pw - pu) * t.clamp(0.0, 1.0)
+            };
+            let corner = |c: usize| node(idx[c].0, idx[c].1);
+            let mut add = |ea: usize, eb: usize, reference: usize, want_left: bool| {
+                let (mut pa, mut pb, mut ka, mut kb) = (pos(ea), pos(eb), keys[ea], keys[eb]);
+                let d = pb - pa;
+                let c = corner(reference) - pa;
+                if (d.x * c.y - d.y * c.x > 0.0) != want_left {
+                    std::mem::swap(&mut pa, &mut pb);
+                    std::mem::swap(&mut ka, &mut kb);
+                }
+                segs.push(Seg { a: ka, b: kb, pa, pb });
+            };
+            // The two edges around corner k.
+            let around = |k: usize| [(3usize, 0usize), (0, 1), (1, 2), (2, 3)][k];
+            match count {
+                1 => {
+                    let k = (0..4).find(|c| hi_c[*c]).unwrap_or(0);
+                    let (a, b) = around(k);
+                    add(a, b, k, true);
+                }
+                3 => {
+                    let k = (0..4).find(|c| !hi_c[*c]).unwrap_or(0);
+                    let (a, b) = around(k);
+                    add(a, b, k, false);
+                }
+                _ => {
+                    if hi_c[0] == hi_c[2] {
+                        // Saddle: the middle decides which corners belong together.
+                        let middle = 0.25 * (v[0] + v[1] + v[2] + v[3]) > level;
+                        for k in 0..4 {
+                            if hi_c[k] != middle {
+                                let (a, b) = around(k);
+                                add(a, b, k, hi_c[k]);
+                            }
+                        }
+                    } else {
+                        let cut: Vec<usize> = (0..4).filter(|e| hi_c[ends[*e].0] != hi_c[ends[*e].1]).collect();
+                        if cut.len() == 2 {
+                            let k = (0..4).find(|c| hi_c[*c]).unwrap_or(0);
+                            add(cut[0], cut[1], k, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let starts: HashMap<u64, usize> = segs.iter().enumerate().map(|(i, s)| (s.a, i)).collect();
+    let has_in: std::collections::HashSet<u64> = segs.iter().map(|s| s.b).collect();
+    let mut used = vec![false; segs.len()];
+    let mut out: Vec<(Vec<Vec2>, bool)> = Vec::new();
+    let trace = |first: usize, used: &mut Vec<bool>| -> (Vec<Vec2>, bool) {
+        let mut line = vec![segs[first].pa];
+        let mut k = first;
+        loop {
+            used[k] = true;
+            line.push(segs[k].pb);
+            match starts.get(&segs[k].b) {
+                Some(next) if !used[*next] => k = *next,
+                Some(next) => return (line, *next == first),
+                None => return (line, false),
+            }
+        }
+    };
+    for i in 0..segs.len() {
+        if !used[i] && !has_in.contains(&segs[i].a) {
+            out.push(trace(i, &mut used));
+        }
+    }
+    for i in 0..segs.len() {
+        if !used[i] {
+            let (mut line, closed) = trace(i, &mut used);
+            if closed {
+                line.pop();
+            }
+            out.push((line, closed));
+        }
+    }
+    for (line, closed) in out.iter_mut() {
+        if *closed && line.first() == line.last() {
+            line.pop();
+        }
+    }
+    out
+}
+fn resample(line: &[Vec2], closed: bool, step: f64) -> Vec<Vec2> {
+    let n = line.len();
+    if n < 2 {
+        return line.to_vec();
+    }
+    let mut pts: Vec<Vec2> = line.to_vec();
+    if closed {
+        pts.push(line[0]);
+    }
+    let mut out = vec![pts[0]];
+    let mut carry = 0.0;
+    for w in pts.windows(2) {
+        let len = w[0].dist(w[1]);
+        let mut s = step - carry;
+        while s <= len {
+            out.push(w[0] + (w[1] - w[0]) * (s / len));
+            s += step;
+        }
+        carry = len - (s - step);
+    }
+    if closed && out.len() > 1 && out[out.len() - 1].dist(out[0]) < 0.5 * step {
+        out.pop();
+    }
+    out
+}
+
+/// The offset loops of one step as points: those that stay whole, and the stretches the walls broke others into.
+fn loops_of(loops: Vec<Vec<Piece>>, free: &dyn Fn(Vec2) -> bool, step: f64, ae: f64, r: f64) -> (Vec<Vec<Vec2>>, Vec<Vec<Vec2>>) {
+    let (mut runs, mut closed) = (Vec::new(), Vec::new());
+    for lp in loops {
+        let pushed = pushed_loop(&sample(&rounded(lp, 0.3 * r), step / 4.0), free, step, ae, r);
+        split(&pushed, &|p| p.is_some(), &mut runs, &mut closed);
+    }
+    (closed, runs)
+}
+
+/// How far `p` is from the closed loop, and the nearest point on it with its segment.
+fn onto(lp: &[Vec2], p: Vec2) -> (f64, Vec2, usize) {
+    let n = lp.len();
+    let mut best = (f64::INFINITY, p, 0);
+    for i in 0..n {
+        let (a, b) = (lp[i], lp[(i + 1) % n]);
+        let d = b - a;
+        let len2 = d.dot(d);
+        let t = if len2 > 1e-18 { ((p - a).dot(d) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let q = a + d * t;
+        if p.dist(q) < best.0 {
+            best = (p.dist(q), q, i);
+        }
+    }
+    best
+}
+
+/// Whether the loop `a` runs beside `b` all the way round, at most `most` away.
+fn beside(a: &[Vec2], b: &[Vec2], most: f64) -> bool {
+    a.iter().step_by((a.len() / 96).max(1)).all(|p| onto(b, *p).0 <= most)
+}
+
+/// The loops of the steps (outermost first) joined into chains: each loop goes on from the one of the step before
+/// that it runs beside. A chain ends where the loops split or end; the chains come in the order of their first loops.
+fn chains(rings: Vec<Vec<Vec<Vec2>>>, ae: f64) -> Vec<Vec<Vec<Vec2>>> {
+    let mut chains: Vec<(usize, Vec<Vec<Vec2>>)> = Vec::new();
+    for (k, ring) in rings.into_iter().enumerate() {
+        for lp in ring.into_iter().filter(|lp| lp.len() >= 8) {
+            let onward = chains.iter_mut().find(|(last, chain)| *last + 1 == k && chain.last().is_some_and(|before| beside(&lp, before, 3.0 * ae)));
+            match onward {
+                Some((last, chain)) => {
+                    *last = k;
+                    chain.push(lp);
+                }
+                None => chains.push((k, vec![lp])),
+            }
+        }
+    }
+    chains.into_iter().map(|c| c.1).collect()
+}
+
+/// One path through a chain of loops without a step between them: along a loop up to a short stretch before its
+/// start, then across to the next one while still going forward, so the material is taken at the planned width
+/// all the time and the cutter never goes back. The last loop is closed. In the direction of cutting.
+fn spiral(chain: Vec<Vec<Vec2>>, climb: bool, at: Option<Vec2>, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64) -> Vec<Vec<Vec2>> {
+    let loops: Vec<Vec<Vec2>> = chain
+        .into_iter()
+        .map(|mut pts| {
+            pts.dedup_by(|a, b| a.dist(*b) < 1e-4);
+            // Climb milling keeps the material on the right.
+            if climb {
+                pts.reverse();
+            }
+            smooth(&mut pts, true, free, 0.6 * r);
+            pts
+        })
+        .filter(|pts| pts.len() >= 8)
+        .collect();
+    let Some(first) = loops.first() else { return Vec::new() };
+    // Start on a straight stretch near where the cutter is: the crossings are then square to the loops.
+    let straight = straight_points(first, 1.2 * r);
+    let from = at.unwrap_or(first[0]);
+    let mut start = first
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| straight[*i])
+        .min_by(|a, b| a.1.dist(from).total_cmp(&b.1.dist(from)))
+        .map_or_else(|| onto(first, from).1, |(_, p)| *p);
+    let cross = (2.0 * r).max(6.0 * ae);
+    let mut paths: Vec<Vec<Vec2>> = Vec::new();
+    let mut out: Vec<Vec2> = Vec::new();
+    for (k, lp) in loops.iter().enumerate() {
+        let next = loops.get(k + 1);
+        // Where the loops part (one side of a break through, a tip that drew back), the start moves along the loop
+        // to where the next one runs close by.
+        if let Some(next) = next
+            && !crossing(lp, next, start, cross, free, ae)
+            && let Some(found) = lp.iter().copied().filter(|q| crossing(lp, next, *q, cross, free, ae)).min_by(|a, b| a.dist(start).total_cmp(&b.dist(start)))
+            && out.is_empty()
+        {
+            start = found;
+        }
+        let way = round(lp, start);
+        let total = way.last().map_or(0.0, |w| w.1);
+        match next {
+            Some(next) if crossing(lp, next, start, cross, free, ae) => {
+                let span = cross.min(0.5 * total).max(1e-6);
+                for (q, s) in &way {
+                    let t = ((s - (total - span)) / span).clamp(0.0, 1.0);
+                    out.push(q.lerp(onto(next, *q).1, t * t * (3.0 - 2.0 * t)));
+                }
+                start = onto(next, start).1;
+            }
+            // No way across: this loop is closed, the next one is reached like any other.
+            _ => {
+                out.extend(way.iter().map(|w| w.0));
+                paths.push(std::mem::take(&mut out));
+                if let Some(next) = next {
+                    start = onto(next, start).1;
+                }
+            }
+        }
+    }
+    for path in &mut paths {
+        path.dedup_by(|a, b| a.dist(*b) < 1e-3);
+    }
+    paths
+}
+
+/// The loop once round from the point on it nearest `start`, with the way gone at each point.
+fn round(lp: &[Vec2], start: Vec2) -> Vec<(Vec2, f64)> {
+    let n = lp.len();
+    let (_, begin, seg) = onto(lp, start);
+    let mut way = vec![(begin, 0.0)];
+    for i in 1..=n + 1 {
+        let q = if i <= n { lp[(seg + i) % n] } else { begin };
+        let last = way[way.len() - 1];
+        let step = last.0.dist(q);
+        if step > 1e-6 {
+            way.push((q, last.1 + step));
+        }
+    }
+    way
+}
+
+/// Whether the loop `lp`, ending at `start`, can go across to `next` over its last `cross` of way: the next one
+/// runs within a few stepovers all along there and every point between is free.
+fn crossing(lp: &[Vec2], next: &[Vec2], start: Vec2, cross: f64, free: &dyn Fn(Vec2) -> bool, ae: f64) -> bool {
+    let way = round(lp, start);
+    let total = way.last().map_or(0.0, |w| w.1);
+    let span = cross.min(0.5 * total);
+    way.iter().filter(|w| w.1 >= total - span).all(|(q, _)| {
+        let (far, on, _) = onto(next, *q);
+        far <= 3.0 * ae && free(q.lerp(on, 0.5)) && free(on)
+    })
+}
+
+/// What kind of way [`emit`] writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// A closed loop: it may start anywhere.
+    Loop,
+    /// A stretch with two ends: from the nearer one.
+    Open,
+    /// Already laid out in the direction of cutting.
+    Spiral,
 }
 
 /// The loop's points; where it runs into a wall, the stretch is moved out of it towards the outside of the
@@ -236,39 +577,41 @@ fn split(pts: &[Option<Vec2>], keep: &dyn Fn(&Option<Vec2>) -> bool, runs: &mut 
     }
 }
 
-/// Writes one loop (`whole`) or stretch of a loop as moves at the depth: the cutter comes down in the air at
-/// the first and steps in from where it is at the others, over ground that is clear; what it cannot reach
-/// that way is left out.
+/// Writes one loop, stretch or spiral as moves at the depth: the cutter comes down in the air at the first and
+/// steps in from where it is at the others, over ground that is clear and along a curve into the material; what it
+/// cannot reach that way is left out.
 #[allow(clippy::too_many_arguments)]
-fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
+fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
     let z = cut.heights.bottom;
     let mut pts = pts;
     pts.dedup_by(|a, b| a.dist(*b) < 1e-4);
     if pts.len() < 3 {
         return 0;
     }
-    // Climb milling keeps the material on the right.
-    if climb {
-        pts.reverse();
-    }
-    if let Some(p) = *at {
-        if whole {
-            // Start on a straight stretch: the step to the next loop is then square to it, not a slant across a corner.
-            let straight = straight_points(&pts, 1.2 * r);
-            let nearest = pts.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
-            let on_straight = pts.iter().enumerate().filter(|(i, _)| straight[*i]).min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
-            // Not far from the nearest point: a long link across the loops is worse than a slant.
-            let first = match (on_straight, nearest) {
-                (Some(s), Some(n)) if s.1.dist(p) <= n.1.dist(p) + 1.5 * r => s.0,
-                (_, Some(n)) => n.0,
-                _ => 0,
-            };
-            pts.rotate_left(first);
-        } else if pts[0].dist(p) > pts[pts.len() - 1].dist(p) {
+    if kind != Run::Spiral {
+        // Climb milling keeps the material on the right.
+        if climb {
             pts.reverse();
         }
+        if let Some(p) = *at {
+            if kind == Run::Loop {
+                // Start on a straight stretch: the step to the loop is then square to it, not a slant across a corner.
+                let straight = straight_points(&pts, 1.2 * r);
+                let nearest = pts.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
+                let on_straight = pts.iter().enumerate().filter(|(i, _)| straight[*i]).min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p)));
+                // Not far from the nearest point: a long link across the loops is worse than a slant.
+                let first = match (on_straight, nearest) {
+                    (Some(s), Some(n)) if s.1.dist(p) <= n.1.dist(p) + 1.5 * r => s.0,
+                    (_, Some(n)) => n.0,
+                    _ => 0,
+                };
+                pts.rotate_left(first);
+            } else if pts[0].dist(p) > pts[pts.len() - 1].dist(p) {
+                pts.reverse();
+            }
+        }
+        smooth(&mut pts, kind == Run::Loop, free, 0.3 * r);
     }
-    smooth(&mut pts, whole, free, 0.3 * r);
     let start = pts[0];
     match *at {
         None => {
@@ -279,7 +622,7 @@ fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: 
         Some(p) => {
             let tail = 2.0 * ae;
             // Into the material along a curve that ends tangent to the loop, not straight across it.
-            let lead = if whole { Vec::new() } else { lead_in(&pts, climb, left, free, r) };
+            let lead = lead_in(&pts, climb, left, free, r);
             let target = lead.first().copied().unwrap_or(start);
             if clear_link(p, target, left, free, r, tail) {
                 moves.push(Move::Feed { to: target.extend(z), feed: cut.feeds.cut });
@@ -304,7 +647,7 @@ fn emit(pts: Vec<Vec2>, whole: bool, climb: bool, at: &mut Option<Vec2>, moves: 
         left.cut(*p, r);
     }
     moves.extend(pts[1..].iter().map(|p| Move::Feed { to: p.extend(z), feed: cut.feeds.cut }));
-    if whole {
+    if kind == Run::Loop {
         moves.push(Move::Feed { to: start.extend(z), feed: cut.feeds.cut });
         *at = Some(start);
     } else {
@@ -460,13 +803,6 @@ fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f
     }
 }
 
-/// How much of the cutter's edge stands in material when its centre is at `p` (radians).
-fn bite(left: &Stock, p: Vec2, r: f64) -> f64 {
-    const AROUND: usize = 48;
-    let inside = (0..AROUND).filter(|k| left.at(p + Vec2::from_angle(*k as f64 * std::f64::consts::TAU / AROUND as f64) * (0.97 * r))).count();
-    inside as f64 / AROUND as f64 * std::f64::consts::TAU
-}
-
 /// A way at depth from `a` to `b` over ground that is free and cleared (the last `tail` may meet material, it
 /// is the cut the way ends in): the shortest over a grid, straightened where the line is clear.
 fn route(a: Vec2, b: Vec2, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f64, tail: f64, bounds: (Vec2, Vec2)) -> Option<Vec<Vec2>> {
@@ -576,29 +912,4 @@ fn lead_in(pts: &[Vec2], climb: bool, left: &Stock, free: &dyn Fn(Vec2) -> bool,
         }
     }
     best
-}
-
-/// Gaps in the closed loop's `good` points of at most `most` points, whose bites are all below `limit`, are filled.
-fn bridge(good: &[bool], bites: &[f64], limit: f64, most: usize) -> Vec<bool> {
-    let n = good.len();
-    let mut out = good.to_vec();
-    let Some(first) = good.iter().position(|g| *g) else { return out };
-    let mut i = 0;
-    while i < n {
-        if good[(first + i) % n] {
-            i += 1;
-            continue;
-        }
-        let mut gap = 0;
-        while i + gap < n && !good[(first + i + gap) % n] {
-            gap += 1;
-        }
-        if gap <= most && (0..gap).all(|k| bites[(first + i + k) % n] <= limit) {
-            for k in 0..gap {
-                out[(first + i + k) % n] = true;
-            }
-        }
-        i += gap;
-    }
-    out
 }
