@@ -459,6 +459,34 @@ impl Window {
     }
 }
 
+/// The columns of the cutting data under the table.
+const CUTTING_COLUMNS: [&str; 6] =
+    ["manufacture.material", "manufacture.library.col_vc", "manufacture.library.col_fz", "manufacture.hmax", "manufacture.library.col_n", "manufacture.library.col_vf"];
+
+/// The cutting data of one tool as the table under the list shows it: the general set first, then one
+/// row per preset, only those that hold data. Each row says which set of the editor it is.
+fn cutting_rows(app: &SolveApp, tool: &Value) -> Vec<(usize, [String; 6])> {
+    let materials = crate::manufacture_materials::listed(app);
+    let sets = std::iter::once(tool).chain(tool["presets"].as_array().into_iter().flatten());
+    sets.enumerate()
+        .filter(|(_, data)| ["cutting_speed", "feed_per_tooth", "hmax", "spindle_rpm", "feed"].iter().any(|key| data[*key].as_f64().is_some()))
+        .map(|(i, data)| {
+            let name = if i == 0 {
+                tr!(app, "manufacture.preset_general").to_owned()
+            } else {
+                let preset = data["name"].as_str().unwrap_or_default();
+                let material = materials.iter().find(|m| Some(m.id.as_str()) == data["material"].as_str()).map(|m| m.name.as_str());
+                match material {
+                    Some(material) if preset.is_empty() || preset == material => material.to_owned(),
+                    Some(material) => format!("{material} – {preset}"),
+                    None => preset.to_owned(),
+                }
+            };
+            (i, [name, text(data, "cutting_speed"), text(data, "feed_per_tooth"), text(data, "hmax"), text(data, "spindle_rpm"), text(data, "feed")])
+        })
+        .collect()
+}
+
 /// What the table shows of one tool in column `column`, for the table and for ordering it.
 fn cell(app: &SolveApp, tool: &Value, column: usize) -> String {
     let number = |key: &str| text(tool, key);
@@ -468,10 +496,10 @@ fn cell(app: &SolveApp, tool: &Value, column: usize) -> String {
         2 => number("diameter"),
         3 => number("flute_length"),
         4 => tool["flutes"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
-        5 => number("cutting_speed"),
-        6 => number("feed_per_tooth"),
-        7 => number("spindle_rpm"),
-        8 => number("feed"),
+        5 => number("shank_diameter"),
+        6 => number("overall_length"),
+        7 => number("corner_radius"),
+        8 => number("tip_angle"),
         _ => tool["description"].as_str().unwrap_or_default().to_owned(),
     }
 }
@@ -506,6 +534,8 @@ struct Asked {
     sort: Option<usize>,
     new: bool,
     edit: Option<u64>,
+    /// The set of cutting data the editor opens on.
+    edit_set: Option<usize>,
     duplicate: bool,
     delete: bool,
     close: bool,
@@ -529,7 +559,12 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if let Some(tool) = asked.edit.and_then(|n| tools.iter().find(|t| t["number"].as_u64() == Some(n))) {
         window.selected = tool["number"].as_u64();
-        window.editor = Some(Editor { draft: Draft::of(tool), original: tool["number"].as_u64(), tab: 0, error: None });
+        let mut draft = Draft::of(tool);
+        let mut tab = 0;
+        if let Some(set) = asked.edit_set.filter(|set| *set < draft.sets.len()) {
+            (draft.set, tab) = (set, 1);
+        }
+        window.editor = Some(Editor { draft, original: tool["number"].as_u64(), tab, error: None });
     }
     if asked.duplicate
         && let Some(tool) = chosen
@@ -569,25 +604,28 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
         "manufacture.library.col_diameter",
         "manufacture.library.flute_length",
         "manufacture.library.col_flutes",
-        "manufacture.library.col_vc",
-        "manufacture.library.col_fz",
-        "manufacture.library.col_n",
-        "manufacture.library.col_vf",
+        "manufacture.library.shank_diameter",
+        "manufacture.library.overall_length",
+        "manufacture.library.corner_radius",
+        "manufacture.library.tip_angle",
         "manufacture.library.description",
     ]
     .iter()
     .map(|id| app.tr_by_id(id).to_owned())
     .collect();
-    let weights = [0.8, 1.6, 0.7, 1.2, 0.5, 0.7, 0.7, 0.8, 0.8, 2.4];
+    let weights = [0.8, 1.6, 0.8, 1.2, 0.6, 0.9, 1.0, 0.8, 0.8, 2.4];
     let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let rows = listed(app, &app.manufacture.library, &window.filter, window.sort);
     let selected = window.selected;
     let sort = window.sort;
+    let cutting = selected.and_then(|n| app.manufacture.library.iter().find(|tool| tool["number"].as_u64() == Some(n))).map(|tool| cutting_rows(app, tool)).unwrap_or_default();
+    let cutting_titles: Vec<String> = CUTTING_COLUMNS.iter().map(|id| app.tr_by_id(id).to_owned()).collect();
+    let cutting_columns: Vec<ui_kit::Column> = cutting_titles.iter().zip([2.4, 0.8, 0.8, 0.8, 0.8, 0.8]).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let (filter, message, path) = (&mut window.filter, &window.message, &window.path);
     let title = tr!(app, "cmd.ui_manufacture_tool_library");
     let (new, edit, duplicate, delete) =
         (tr!(app, "manufacture.library.new"), tr!(app, "manufacture.library.edit"), tr!(app, "manufacture.library.duplicate"), tr!(app, "manufacture.library.delete"));
-    let (mut pick, mut sort_click, mut edit_row) = (None, None, None);
+    let (mut pick, mut sort_click, mut edit_row, mut edit_set) = (None, None, None, None);
     let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_library"), "library", title)
         .fields()
@@ -638,6 +676,30 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
                         }
                     });
                 });
+                if let Some(number) = selected {
+                    ui.add_space(t.space_4);
+                    ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_of_tool"));
+                    egui::ScrollArea::vertical().id_salt("manufacture_tool_cutting_scroll").max_height(ui_kit::table_row_height() * 6.0).auto_shrink([false, true]).show(ui, |ui| {
+                        ui_kit::table_custom(ui, "manufacture_tool_cutting", &cutting_columns, tr!(app, "manufacture.library.no_cutting"), |ui, table| {
+                            table.headers(ui, |ui, column| {
+                                let title = cutting_titles.get(column).map_or("", String::as_str);
+                                ui.add(egui::Label::new(egui::RichText::new(title).strong().color(t.form_dim)).truncate());
+                                true
+                            });
+                            for (set, cells) in &cutting {
+                                let mut double_clicked = false;
+                                let response = table.row(ui, &format!("cutting:{set}"), false, |row| {
+                                    for shown in cells {
+                                        double_clicked |= row.cell(|ui| ui_kit::text(ui, shown, ui_kit::Text::Cell)).double_clicked();
+                                    }
+                                });
+                                if response.double_clicked() || double_clicked {
+                                    (edit_row, edit_set) = (Some(number), Some(*set));
+                                }
+                            }
+                        });
+                    });
+                }
                 if let Some((message, error)) = message {
                     if *error {
                         ui.colored_label(t.error, message);
@@ -671,6 +733,7 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
     asked.sort = sort_click;
     asked.new = want_new;
     asked.edit = edit_row.or(if want_edit { selected } else { None });
+    asked.edit_set = edit_set;
     asked.duplicate = want_duplicate;
     asked.delete = want_delete;
     asked.close = closed || action == ui_kit::Action::Cancel;
@@ -961,6 +1024,22 @@ mod tests {
         assert!(draft.params(&h.app).unwrap().get("neck_length").is_none(), "a cleared row removes its value");
         draft.thread_teeth = String::new();
         assert!(draft.params(&h.app).is_err(), "a thread mill needs its teeth");
+    }
+
+    /// Under the list: the general data first, then the presets that hold data, each pointing at its
+    /// set of the editor.
+    #[test]
+    fn manufacture_library_shows_the_cutting_data_of_a_tool() {
+        let h = Harness::new();
+        let tool = json!({"number": 1, "diameter": 6.0, "cutting_speed": 120.0, "presets": [
+            {"name": "Empty", "material": "aluminium"},
+            {"name": "Mine", "feed_per_tooth": 0.02, "hmax": 0.015, "feed": 300.0},
+        ]});
+        let rows = cutting_rows(&h.app, &tool);
+        assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(rows[0].1[1], "120");
+        assert_eq!(rows[1].1, ["Mine", "", "0.02", "0.015", "", "300"].map(String::from));
+        assert!(cutting_rows(&h.app, &json!({"number": 2, "presets": []})).is_empty());
     }
 
     #[test]
