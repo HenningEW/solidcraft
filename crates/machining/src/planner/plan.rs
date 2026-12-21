@@ -65,6 +65,10 @@ pub(crate) fn profile_level(
         return invalid("the tool does not fit the profile");
     };
     let mut plan = Plan::new(boundary, islands, cut.heights.clearance);
+    // The stock to leave goes to the engine as part of the wall margin, which is the same offset. Named as
+    // stock, the engine takes the pass for a roughing pass, measures the engagement against its own trail
+    // and leaves stretches of the loop out.
+    let wall_margin = wall_margin + stock_to_leave;
     // The operation's feeds ride on the plan's cut state: descents come out
     // at the plunge feed, cuts at the cut feed.
     plan.cut_state.feed_rate = Some(cut.feeds.cut.round() as i32);
@@ -74,14 +78,12 @@ pub(crate) fn profile_level(
     if ramp_angle > 0.0 {
         let mut ramp = ProfileRampSpec::for_tool(kind, tool.radius(), ramp_angle, cut.heights.clearance, z);
         ramp.wall_margin = wall_margin;
-        ramp.stock_to_leave = stock_to_leave;
         ramp.cut_direction = direction;
         ramp.tolerance = tolerance;
         plan.steps.push(PlanStep { face_id: String::new(), spec: std::sync::Arc::new(ramp), region_boundary: None });
     }
     let mut spec = ProfileSpec::for_tool(kind, tool.radius(), z, cut.heights.clearance);
     spec.wall_margin = wall_margin;
-    spec.stock_to_leave = stock_to_leave;
     spec.cut_direction = direction;
     spec.tolerance = tolerance;
     plan.steps.push(PlanStep { face_id: String::new(), spec: std::sync::Arc::new(spec), region_boundary: None });

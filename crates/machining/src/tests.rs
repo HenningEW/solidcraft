@@ -1758,3 +1758,38 @@ fn contour_side_passes_step_in_and_spring() {
         assert!(spring > 150.0, "{connect}: {spring}");
     }
 }
+
+/// Stock to leave only moves the path further out or in; it still goes all the way round.
+#[test]
+fn a_contour_with_stock_to_leave_goes_all_the_way_round() {
+    let region = Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
+    let cut = Cut { heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 }, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: 4.0, link: Default::default() };
+    for (leave, diameter, ramp_angle) in [(0.2, 6.0, 0.0), (0.5, 10.0, 0.0), (2.5, 6.0, 0.0), (0.5, 6.0, 0.05)] {
+        for side in [Side::Outside, Side::Inside] {
+            let tool = Tool::new(1, ToolKind::FlatEndmill, diameter, 20.0);
+            let params = ContourParams { side, climb: true, stock_to_leave: leave, stock_to_leave_axial: 0.0, tolerance: 0.01, ramp_angle, options: Default::default() };
+            let path = contour_notes(std::slice::from_ref(&region), &tool, &params, &cut).unwrap().path;
+            let (mut length, mut lifts, mut at) = (0.0, 0, None::<Vec3>);
+            for m in &path.moves {
+                let Some(to) = m.target() else { continue };
+                if let Some(from) = at {
+                    let level = (from.z + 4.0).abs() < 1e-9;
+                    match m {
+                        Move::Rapid { .. } if level && to.z > from.z => lifts += 1,
+                        Move::Feed { .. } | Move::Arc { .. } if level && (to.z - from.z).abs() < 1e-9 => length += crate::lead::run_length(from, std::slice::from_ref(m)),
+                        _ => {}
+                    }
+                }
+                at = Some(to);
+            }
+            let d = diameter / 2.0 + leave;
+            let round = match side {
+                Side::Outside => 140.0 + std::f64::consts::TAU * d,
+                _ => 140.0 - 8.0 * d,
+            };
+            assert!(length > round - 1.0, "{side:?} leave {leave}: {length} of {round}");
+            // A ramp is a step of its own, with a lift between it and the pass.
+            assert_eq!(lifts, if ramp_angle > 0.0 { 2 } else { 1 }, "{side:?} leave {leave}: the tool lifts off in the middle");
+        }
+    }
+}
