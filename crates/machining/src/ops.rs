@@ -45,6 +45,9 @@ pub struct Planned {
     pub warnings: Vec<String>,
 }
 
+/// What side passes do not look at.
+pub(crate) const SIDE_PASSES_SEE: &str = "side passes only look at the picked contour: check that nothing else stands where the outer passes run";
+
 /// [`contour`] with the planner's warnings.
 pub fn contour_notes(regions: &[Region2], tool: &Tool, params: &ContourParams, cut: &Cut) -> Result<Planned> {
     tool.validate()?;
@@ -61,8 +64,14 @@ pub fn contour_notes(regions: &[Region2], tool: &Tool, params: &ContourParams, c
     let mut moves: Vec<Move> = Vec::new();
     let mut pos: Option<Vec3> = None;
     let mut warnings = Vec::new();
+    let side_passes = params.options.side_passes;
+    side_passes.validate(tool, params.side == Side::On)?;
+    let all = if side_passes.count > 1 { Some(Shape::from_regions(&regions, params.tolerance)?) } else { None };
+    if all.is_some() {
+        warnings.push(SIDE_PASSES_SEE.to_owned());
+    }
     for region in &regions {
-        planner::contour_region(region, params, tool, cut, &mut moves, &mut pos, &mut warnings)?;
+        planner::contour_region(region, params, tool, cut, &mut moves, &mut pos, &mut warnings, all.as_ref())?;
     }
     // Where a link may go: on the tool's side of the part, the tool radius and the stock to leave away from it.
     let link_shape = if cut.link.active() && params.options.compensation == crate::params::Compensation::Tool && params.side != Side::On { Shape::from_regions(&regions, params.tolerance).ok() } else { None };

@@ -62,7 +62,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
          lead_in?: none|linear|arc (default none), lead_in_size? (arc radius or line length, default 3 mm), lead_in_extension? (straight run square to \
          the contour ahead of an arc), lead_out? / lead_out_size? / lead_out_extension? (default: as the lead-in), overlap? (past the start of a closed \
-         contour); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
+         contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
          lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
          `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom (required unless cut given); stepdown?; \
          feed?; plunge_feed?; spindle_rpm?; coolant?",
@@ -592,6 +592,9 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
                 params.stock_to_leave_axial = v;
             }
             contour_options(cmd, p, &mut params)?;
+            if params.passes > 1 && params.pass_step.is_none() {
+                params.pass_step = Some(Expr::new(format!("{} mm", tool.stepover.unwrap_or(tool.diameter * 0.25))));
+            }
             CamOperation::Contour { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
         }
         OpKind::Drill | OpKind::Tap => {
@@ -1642,6 +1645,14 @@ fn engine_contour(s: &Session, p: &CamContourParams) -> std::result::Result<Cont
                 CamPathSide::Right => PathSide::Right,
                 CamPathSide::On => PathSide::On,
             },
+            side_passes: SidePasses {
+                count: p.passes,
+                step: p.pass_step.as_ref().map_or(Ok(0.0), |e| eval_len(s, e, "pass_step"))?,
+                finish: p.finish_allowance.as_ref().map_or(Ok(0.0), |e| eval_len(s, e, "finish_allowance"))?,
+                connect: p.connect_passes,
+                spring: p.spring_passes,
+                spring_feed: p.spring_feed.as_ref().map(|e| eval_len(s, e, "spring_feed")).transpose()?,
+            },
         },
     })
 }
@@ -1698,6 +1709,22 @@ fn contour_options(cmd: &str, p: &Value, params: &mut CamContourParams) -> Resul
         Some("tool" | "solidcraft") => params.compensation = CamCompensation::Tool,
         Some("control" | "machine") => params.compensation = CamCompensation::Control,
         Some(other) => return Err(bad(cmd, format!("`compensation` must be tool or control (not `{other}`)"))),
+    }
+    for (key, slot, most) in [("passes", &mut params.passes, 100.0), ("spring_passes", &mut params.spring_passes, 20.0)] {
+        if let Some(v) = num(p, key) {
+            if !(v >= 0.0 && v <= most && v.fract() == 0.0) {
+                return Err(bad(cmd, format!("`{key}` must be a whole number from 0 to {most}")));
+            }
+            *slot = v as u32;
+        }
+    }
+    for (key, slot) in [("pass_step", &mut params.pass_step), ("finish_allowance", &mut params.finish_allowance), ("spring_feed", &mut params.spring_feed)] {
+        if let Some(v) = expr(p, key).filter(|e| !e.as_str().trim().is_empty()) {
+            *slot = Some(v);
+        }
+    }
+    if let Some(v) = bool_(p, "connect_passes") {
+        params.connect_passes = v;
     }
     match str_(p, "path_side") {
         None => {}

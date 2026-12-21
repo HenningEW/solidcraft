@@ -236,7 +236,7 @@ fn xy(p: Vec3) -> Vec2 {
 }
 
 /// The first `length` mm of `run` again, at depth `z`: what a closed contour is cut past its start.
-fn prefix(start: Vec3, run: &[Move], length: f64, z: f64) -> Vec<Move> {
+pub(crate) fn prefix(start: Vec3, run: &[Move], length: f64, z: f64) -> Vec<Move> {
     let mut out = Vec::new();
     let mut at = start;
     let mut done = 0.0;
@@ -277,7 +277,7 @@ fn prefix(start: Vec3, run: &[Move], length: f64, z: f64) -> Vec<Move> {
 /// A closed run at constant depth, started in the middle of its longest straight move (or of its
 /// first arc when it has none): a lead meets the wall best away from a corner, where a tangent
 /// lead on the inside of the contour has room.
-fn rotate_to_middle(start: Vec3, run: &[Move]) -> Option<(Vec3, Vec<Move>)> {
+pub(crate) fn rotate_to_middle(start: Vec3, run: &[Move]) -> Option<(Vec3, Vec<Move>)> {
     let z = start.z;
     let mut at = start;
     let mut best: Option<(usize, f64)> = None;
@@ -323,7 +323,7 @@ fn rotate_to_middle(start: Vec3, run: &[Move]) -> Option<(Vec3, Vec<Move>)> {
 }
 
 /// Total XY length of the cutting moves of `run`.
-fn run_length(start: Vec3, run: &[Move]) -> f64 {
+pub(crate) fn run_length(start: Vec3, run: &[Move]) -> f64 {
     let mut at = start;
     let mut total = 0.0;
     for m in run {

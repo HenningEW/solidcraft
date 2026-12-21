@@ -1707,3 +1707,54 @@ fn hmax_comes_from_the_preset_then_the_tool_then_the_feed_per_tooth() {
     tool.hmax = Some(-1.0);
     assert!(tool.validate().is_err());
 }
+
+/// Side passes: from the outside in, the last one on the contour, each a full loop; joined, there is one
+/// way down per depth; spring passes run the last pass again at their own feed.
+#[test]
+fn contour_side_passes_step_in_and_spring() {
+    use crate::params::SidePasses;
+    let region = Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
+    let cut = Cut { heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 }, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: 4.0, link: Default::default() };
+    let tool = Tool::new(1, ToolKind::FlatEndmill, 6.0, 20.0);
+    for connect in [false, true] {
+        let side_passes = SidePasses { count: 3, step: 2.0, finish: 0.5, connect, spring: 2, spring_feed: Some(333.0) };
+        let params = ContourParams {
+            side: Side::Outside,
+            climb: true,
+            stock_to_leave: 0.0,
+            stock_to_leave_axial: 0.0,
+            tolerance: 0.01,
+            ramp_angle: 0.0,
+            options: ContourOptions { side_passes, ..Default::default() },
+        };
+        let path = contour_notes(std::slice::from_ref(&region), &tool, &params, &cut).unwrap().path;
+        let (mut downs, mut spring, mut at) = (0, 0.0, None::<Vec3>);
+        // How far each cutting point is beside the part, rounded to 0.1 mm, in the order they are reached.
+        let mut beside: Vec<i64> = Vec::new();
+        for m in &path.moves {
+            let Some(to) = m.target() else { continue };
+            if let (Some(from), Move::Feed { feed, .. } | Move::Arc { feed, .. }) = (at, m) {
+                if to.z < from.z - 1e-9 {
+                    downs += 1;
+                } else {
+                    let p = Vec2::new(to.x, to.y);
+                    let outside = Vec2::new((-p.x).max(p.x - 40.0).max(0.0), (-p.y).max(p.y - 30.0).max(0.0));
+                    let d = outside.len();
+                    assert!(d > 3.0 - 0.05, "{connect}: {p:?} is too near the part");
+                    if (*feed - 333.0).abs() < 1e-9 {
+                        spring += Vec2::new(from.x, from.y).dist(p);
+                        assert!((d - 3.0).abs() < 0.05, "a spring pass off the contour at {p:?}");
+                    }
+                    let level = (d * 10.0).round() as i64;
+                    if [30, 35, 55].contains(&level) && beside.last() != Some(&level) {
+                        beside.push(level);
+                    }
+                }
+            }
+            at = Some(to);
+        }
+        assert_eq!(beside, [55, 35, 30], "{connect}");
+        assert_eq!(downs, if connect { 1 } else { 3 }, "{connect}");
+        assert!(spring > 150.0, "{connect}: {spring}");
+    }
+}

@@ -6,10 +6,12 @@ use cad_values::{Seg2, Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::lead::{LeadSetup, plan_run};
-use crate::ops::Planned;
+use crate::ops::{Planned, SIDE_PASSES_SEE};
 use crate::params::{Compensation, ContourParams, Cut, PathSide, check_leave, check_tolerance, mills, raise_floor};
+use crate::passes::{run_keeps, write_level};
 use crate::path::{Move, Toolpath};
 use crate::piece::{Piece, turn};
+use crate::planner::{SKIPPED_PASS, note_once};
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
 
@@ -257,6 +259,13 @@ pub fn contour_chains(chains: &[Chain], tool: &Tool, params: &ContourParams, cut
     let mut moves: Vec<Move> = Vec::new();
     let mut pos: Option<Vec3> = None;
     let mut warnings = Vec::new();
+    let side_passes = o.side_passes;
+    side_passes.validate(tool, on)?;
+    // Every picked chain: an outer pass of one must not cut into another.
+    let others = if side_passes.count > 1 { chains.iter().map(|c| pieces_of(c, params.tolerance)).collect::<Result<Vec<_>>>()?.concat() } else { Vec::new() };
+    if side_passes.count > 1 {
+        warnings.push(SIDE_PASSES_SEE.to_owned());
+    }
     for chain in chains {
         let pieces = pieces_of(chain, params.tolerance)?;
         let path = offset_chain(&pieces, signed, chain.closed)?;
@@ -277,6 +286,46 @@ pub fn contour_chains(chains: &[Chain], tool: &Tool, params: &ContourParams, cut
         }
         let closed = chain.closed && path.last().is_some_and(|l| l.end().dist(start_xy) < 1e-3);
         for z in cut.levels()? {
+            if side_passes.active() {
+                let offsets = side_passes.offsets();
+                let mut passes = Vec::with_capacity(offsets.len());
+                for (k, extra) in offsets.iter().enumerate() {
+                    let outer;
+                    let pass = if k + 1 == offsets.len() {
+                        &path
+                    } else {
+                        let d = d_off + extra;
+                        let keep = |q: Vec2| others.iter().map(|p| p.dist(q)).fold(f64::INFINITY, f64::min) >= d_off - eps;
+                        let fits = offset_chain(&pieces, if left { d } else { -d }, chain.closed)
+                            .ok()
+                            .filter(|p| p.first().is_some_and(|f| run_keeps(f.start().extend(z), &level_moves(p, z, cut.feeds.cut), 0.25 * tool.radius(), &keep)));
+                        let Some(fits) = fits else {
+                            note_once(&mut warnings, SKIPPED_PASS);
+                            continue;
+                        };
+                        outer = fits;
+                        &outer
+                    };
+                    let Some(first) = pass.first() else { continue };
+                    passes.push(vec![(first.start().extend(z), level_moves(pass, z, cut.feeds.cut))]);
+                }
+                let score = |q: Vec2| {
+                    // Larger on the tool's side of the nearest piece.
+                    let nearest = pieces.iter().min_by(|a, b| a.dist(q).total_cmp(&b.dist(q)));
+                    nearest.map_or(0.0, |p| {
+                        let beside = match *p {
+                            Piece::Line { a, b } => (b - a).cross(q - a),
+                            Piece::Arc { c, r, sweep, .. } => (r - q.dist(c)) * sweep.signum(),
+                        };
+                        if (beside > 0.0) == left { 1.0 } else { 0.0 }
+                    })
+                };
+                write_level(&setup, &side_passes, &passes, &score, left, &mut pos, &mut moves, &mut warnings)?;
+                if moves.len() > crate::path::MAX_MOVES {
+                    return Err(CamError::TooLarge(format!("the toolpath has more than {} moves", crate::path::MAX_MOVES)));
+                }
+                continue;
+            }
             let run = level_moves(&path, z, cut.feeds.cut);
             plan_run(&setup, &mut pos, &mut moves, start_xy.extend(z), &run, closed, left, &mut warnings)?;
             if moves.len() > crate::path::MAX_MOVES {

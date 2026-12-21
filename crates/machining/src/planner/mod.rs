@@ -12,4 +12,4 @@ pub(crate) mod geometry;
 pub(crate) mod plan;
 pub(crate) mod translate;
 
-pub(crate) use plan::{clearing_region, contour_region};
+pub(crate) use plan::{SKIPPED_PASS, clearing_region, contour_region, note_once};

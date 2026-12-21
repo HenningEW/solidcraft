@@ -223,6 +223,14 @@ pub struct LeadUi {
     pub control: bool,
     /// An index into left, right, on (picked edges).
     pub path_side: usize,
+    /// Side passes, the last one on the contour, and how they are stepped and joined.
+    pub passes: String,
+    pub pass_step: String,
+    pub finish_allowance: String,
+    pub connect_passes: bool,
+    /// The last pass again, and its feed (mm/min; empty: the cutting feed).
+    pub spring_passes: String,
+    pub spring_feed: String,
 }
 
 impl LeadUi {
@@ -238,6 +246,12 @@ impl LeadUi {
             overlap: "0 mm".into(),
             control: false,
             path_side: 0,
+            passes: "1".into(),
+            pass_step: String::new(),
+            finish_allowance: "0 mm".into(),
+            connect_passes: false,
+            spring_passes: "0".into(),
+            spring_feed: String::new(),
         }
     }
 }
@@ -778,6 +792,12 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
                 (l.kind_out, l.size_out, l.extension_out) = (l.kind_in, l.size_in.clone(), l.extension_in.clone());
             }
             l.overlap = length(&params.overlap);
+            l.passes = params.passes.max(1).to_string();
+            l.pass_step = params.pass_step.as_ref().map_or_else(String::new, |e| length(e.as_str()));
+            l.finish_allowance = params.finish_allowance.as_ref().map_or_else(|| "0 mm".into(), |e| length(e.as_str()));
+            l.connect_passes = params.connect_passes;
+            l.spring_passes = params.spring_passes.to_string();
+            l.spring_feed = params.spring_feed.as_ref().and_then(|e| s.doc.eval(e.as_str(), ValueKind::Length).ok()).map_or_else(String::new, |v| plain(Some(v)));
             l.control = params.compensation == solidcraft_engine::doc::machining::CamCompensation::Control;
             l.path_side = match params.path_side {
                 solidcraft_engine::doc::machining::CamPathSide::Left => 0,
@@ -905,6 +925,7 @@ impl Operation {
             &mut self.clearance, &mut self.retract, &mut self.top, &mut self.bottom, &mut self.stepdown, &mut self.stepover, &mut self.stock_to_leave,
             &mut self.stock_axial, &mut self.ramp_angle, &mut self.tolerance, &mut self.stepover_pct, &mut self.angle, &mut self.overrun,
             &mut self.finish_stepdown, &mut self.plunge_feed, &mut self.lift_height, &mut l.size_in, &mut l.size_out, &mut l.extension_in, &mut l.extension_out, &mut l.overlap,
+            &mut l.pass_step, &mut l.finish_allowance, &mut l.spring_feed,
         ] {
             fix(s);
         }
@@ -1442,6 +1463,21 @@ fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bo
     }
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
     fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    if c.kind == OpKind::Contour {
+        let l = &mut c.leads;
+        let several = number(&l.passes).is_some_and(|n| n > 1.0);
+        let springs = number(&l.spring_passes).is_some_and(|n| n > 0.0);
+        fields.push(Field::expr("manufacture_side_passes", tr!(app, "manufacture.side_passes"), &mut l.passes, "").with_help(tr!(app, "manufacture.side_passes_help")));
+        if several {
+            fields.push(Field::expr("manufacture_pass_step", tr!(app, "manufacture.pass_step"), &mut l.pass_step, tr!(app, "manufacture.automatic")).with_help(tr!(app, "manufacture.pass_step_help")));
+            fields.push(Field::expr("manufacture_finish_allowance", tr!(app, "manufacture.finish_allowance"), &mut l.finish_allowance, "").with_help(tr!(app, "manufacture.finish_allowance_help")));
+            fields.push(Field::toggle("manufacture_connect_passes", tr!(app, "manufacture.connect_passes"), &mut l.connect_passes).with_help(tr!(app, "manufacture.connect_passes_help")));
+        }
+        fields.push(Field::expr("manufacture_spring_passes", tr!(app, "manufacture.spring_passes"), &mut l.spring_passes, "").with_help(tr!(app, "manufacture.spring_passes_help")));
+        if springs {
+            fields.push(Field::expr("manufacture_spring_feed", tr!(app, "manufacture.spring_feed"), &mut l.spring_feed, tr!(app, "manufacture.automatic")).with_help(tr!(app, "manufacture.spring_feed_help")));
+        }
+    }
     host.show(fields)
 }
 
@@ -1613,6 +1649,26 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
             params["lead_out_extension"] = json!(length(&l.extension_out));
         }
         params["overlap"] = json!(length(&l.overlap));
+        let count = |text: &str, least: u32, most: u32, what: &str| -> Result<u32, String> {
+            number(text).filter(|v| v.fract() == 0.0 && *v >= f64::from(least) && *v <= f64::from(most)).map(|v| v as u32).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+        };
+        let passes = count(&l.passes, 1, 100, tr!(app, "manufacture.side_passes"))?;
+        if passes > 1 {
+            params["passes"] = json!(passes);
+            if !l.pass_step.trim().is_empty() {
+                params["pass_step"] = json!(length(&l.pass_step));
+            }
+            params["finish_allowance"] = json!(length(&l.finish_allowance));
+            params["connect_passes"] = json!(l.connect_passes);
+        }
+        let springs = count(&l.spring_passes, 0, 20, tr!(app, "manufacture.spring_passes"))?;
+        if springs > 0 {
+            params["spring_passes"] = json!(springs);
+            if !l.spring_feed.trim().is_empty() {
+                let feed = number(&l.spring_feed).filter(|v| *v > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.spring_feed")).to_owned())?;
+                params["spring_feed"] = json!(format!("{feed} mm"));
+            }
+        }
         params["compensation"] = json!(if l.control { "control" } else { "tool" });
     }
     if c.kind == OpKind::Face {

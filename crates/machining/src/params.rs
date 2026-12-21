@@ -198,6 +198,26 @@ pub struct ContourOptions {
     pub compensation: Compensation,
     /// The tool's side of an edge chain (the closed-region sides do not apply to it).
     pub path_side: PathSide,
+    /// Passes beside the contour, and spring passes.
+    #[serde(default)]
+    pub side_passes: SidePasses,
+}
+
+/// Parallel passes beside a contour, from the outside to the last one on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SidePasses {
+    /// How many passes; 0 or 1: only the one on the contour.
+    pub count: u32,
+    /// From one pass to the next (mm).
+    pub step: f64,
+    /// What the last pass takes (mm); 0: a full step.
+    pub finish: f64,
+    /// Go from one closed pass into the next at depth instead of approaching each anew.
+    pub connect: bool,
+    /// How often the pass on the contour is run again without a further step.
+    pub spring: u32,
+    /// The feed of those runs (mm/min); none: the cutting feed.
+    pub spring_feed: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

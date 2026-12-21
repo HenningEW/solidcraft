@@ -17,6 +17,7 @@ use cad_values::{Region2, Vec3};
 use crate::Result;
 use crate::lead::{LeadSetup, plan_run, split_runs, tool_side};
 use crate::offset::Shape;
+use crate::passes::{run_keeps, write_level};
 use crate::params::{Compensation, ContourParams, LeadKind, Side};
 use cad_values::Vec2;
 use crate::path::Move;
@@ -149,6 +150,7 @@ pub(crate) fn clearing_input(region: &Region2, tolerance: f64) -> (Vec<raygeo::g
 /// overlap or compensation in the controller the cutting runs are taken
 /// from the plan and rewritten with their approach and departure (see
 /// [`crate::lead`]); the plain path is left as the planner wrote it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn contour_region(
     region: &Region2,
     params: &ContourParams,
@@ -157,6 +159,8 @@ pub(crate) fn contour_region(
     moves: &mut Vec<Move>,
     pos: &mut Option<Vec3>,
     notes: &mut Vec<String>,
+    // All picked regions, where side passes must keep clear of the others too.
+    all: Option<&Shape>,
 ) -> Result<()> {
     let direction = direction(params.side, params.climb);
     let clamp = Clamp::Exact;
@@ -168,7 +172,8 @@ pub(crate) fn contour_region(
     let plan_tool = tool;
     let base_margin = if control { -plan_tool.radius() } else { 0.0 };
     let set_cut = cut;
-    let leads_on = o.lead_in.kind != LeadKind::None || o.lead_out.kind != LeadKind::None || o.overlap > 1e-9 || control;
+    let multi = o.side_passes.active();
+    let leads_on = o.lead_in.kind != LeadKind::None || o.lead_out.kind != LeadKind::None || o.overlap > 1e-9 || control || multi;
     let shape = if leads_on { Some(Shape::from_regions(std::slice::from_ref(region), params.tolerance)?) } else { None };
     let d_min = if control {
         params.stock_to_leave
@@ -180,7 +185,8 @@ pub(crate) fn contour_region(
     let eps = 2.0 * params.tolerance + 1e-6;
     let want_inside = params.side != Side::Outside;
     let on_tool_side = |q: Vec2| shape.as_ref().is_none_or(|s| s.inside(q, s.dist(q).max(1e-6)) == want_inside);
-    let allowed = |q: Vec2| on_tool_side(q) && shape.as_ref().is_none_or(|s| s.dist(q) >= d_min - eps);
+    let keep = |q: Vec2| all.is_none_or(|s| s.dist(q) >= d_min - eps && s.inside(q, s.dist(q).max(1e-6)) == want_inside);
+    let allowed = |q: Vec2| on_tool_side(q) && shape.as_ref().is_none_or(|s| s.dist(q) >= d_min - eps) && keep(q);
     let tool_score = |q: Vec2| shape.as_ref().map_or(0.0, |s| if on_tool_side(q) { 1.0e3 } else { 0.0 } + s.dist(q));
     let setup = LeadSetup {
         lead_in: o.lead_in,
@@ -196,6 +202,40 @@ pub(crate) fn contour_region(
     }
     let mut run_group = |geometry: Geometry, kind: ProfileKind, wall_margin: f64, stock: f64, moves: &mut Vec<Move>, pos: &mut Option<Vec3>| -> Result<()> {
         for z in cut.levels()? {
+            if multi {
+                let offsets = o.side_passes.offsets();
+                let mut passes = Vec::with_capacity(offsets.len());
+                for (k, extra) in offsets.iter().enumerate() {
+                    let last = k + 1 == offsets.len();
+                    let ops = match profile_level(&geometry, kind, plan_tool, wall_margin, stock + extra, params.ramp_angle, params.tolerance, direction, cut, z) {
+                        Ok(ops) => ops,
+                        Err(_) if !last => {
+                            note_once(notes, SKIPPED_PASS);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let (mut chunk, mut at) = (Vec::new(), None);
+                    translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
+                    let mut runs = split_runs(&chunk);
+                    if !last {
+                        let planned = runs.len();
+                        runs.retain(|(start, run)| run_keeps(*start, run, 0.25 * tool.radius(), &keep));
+                        if runs.len() < planned || runs.is_empty() {
+                            note_once(notes, SKIPPED_PASS);
+                        }
+                        if runs.is_empty() {
+                            continue;
+                        }
+                    } else if runs.is_empty() {
+                        return invalid("the tool does not fit the profile");
+                    }
+                    passes.push(runs);
+                }
+                write_level(&setup, &o.side_passes, &passes, &tool_score, params.climb, pos, moves, notes)?;
+                check_limit(moves)?;
+                continue;
+            }
             let ops = profile_level(&geometry, kind, plan_tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
             if !leads_on {
                 translate::append(&ops, cut, moves, pos, &clamp)?;
@@ -239,6 +279,15 @@ pub(crate) fn contour_region(
         }
     }
     Ok(())
+}
+
+/// Said when a side pass is left out.
+pub(crate) const SKIPPED_PASS: &str = "a side pass did not fit beside the contour and was left out: the next one takes more, check the path";
+
+pub(crate) fn note_once(notes: &mut Vec<String>, text: &str) {
+    if !notes.iter().any(|n| n == text) {
+        notes.push(text.to_owned());
+    }
 }
 
 /// Every depth level of one clearing region (pocket roughing when

@@ -864,6 +864,28 @@ pub struct CamContourParams {
     /// The tool's side of a chain of picked edges.
     #[serde(default)]
     pub path_side: CamPathSide,
+    /// Passes beside the contour, the last one on it; 0 or 1: only that one.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub passes: u32,
+    /// From one side pass to the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_step: Option<Expr>,
+    /// What the last pass takes; absent or 0: a full step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_allowance: Option<Expr>,
+    /// Go from one closed pass into the next at depth instead of approaching each anew.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connect_passes: bool,
+    /// How often the last pass is run again without a further step.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub spring_passes: u32,
+    /// The feed of the spring passes; absent: the cutting feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring_feed: Option<Expr>,
+}
+
+fn is_zero_count(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The shape of an approach or departure.
@@ -1622,6 +1644,14 @@ impl CamOperation {
                     check_expr(&lead.size, "lead size")?;
                     check_expr(&lead.extension, "lead extension")?;
                 }
+                for (e, label) in [(&params.pass_step, "pass_step"), (&params.finish_allowance, "finish_allowance"), (&params.spring_feed, "spring_feed")] {
+                    if let Some(e) = e {
+                        check_expr(e, label)?;
+                    }
+                }
+                if params.passes > 100 || params.spring_passes > 20 {
+                    return Err(DocError::Invalid("a contour takes at most 100 side passes and 20 spring passes".into()));
+                }
                 check_spindle(*spindle_rpm)?;
             }
             CamOperation::Pocket { params, spindle_rpm, .. } => {
@@ -1723,6 +1753,12 @@ pub fn default_contour_params() -> CamContourParams {
         overlap: zero_mm(),
         compensation: CamCompensation::Tool,
         path_side: CamPathSide::Left,
+        passes: 0,
+        pass_step: None,
+        finish_allowance: None,
+        connect_passes: false,
+        spring_passes: 0,
+        spring_feed: None,
     }
 }
 
