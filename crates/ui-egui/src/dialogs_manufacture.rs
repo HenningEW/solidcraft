@@ -264,15 +264,16 @@ impl LeadUi {
     }
 
     /// The feed per tooth a roughness just typed asks for, never above `max` (the catalog value);
-    /// `None` when nothing new was typed.
+    /// `None` when nothing new was typed, or without a catalog value: nothing would limit the feed.
     fn rz_edit(&self, diameter: Option<f64>, max: Option<f64>) -> Option<String> {
         if self.rz == self.rz_shown {
             return None;
         }
         let um = number(&self.rz).filter(|v| *v > 0.0)?;
+        let max = max.filter(|m| *m > 0.0)?;
         let fz = solidcraft_machining::feed_for_roughness(um / 1000.0, diameter?)?;
         let fz = (fz * 1.0e4).round() / 1.0e4;
-        Some(max.filter(|m| *m > 0.0).map_or(fz, |m| fz.min(m)).to_string())
+        Some(fz.min(max).to_string())
     }
 
     /// Keep the roughness and the feed per tooth in step: the one typed last gives the other.
@@ -2133,8 +2134,9 @@ mod tests {
         let mut leads = LeadUi::new();
         let mut cut = CuttingFields::default();
         leads.rz = "6,3".into();
-        assert_eq!(leads.rz_edit(Some(12.0), None).as_deref(), Some("0.5499"));
+        assert_eq!(leads.rz_edit(Some(12.0), Some(1.0)).as_deref(), Some("0.5499"));
         assert_eq!(leads.rz_edit(Some(12.0), Some(0.05)).as_deref(), Some("0.05"), "never above the catalog value");
+        assert_eq!(leads.rz_edit(Some(12.0), None), None, "nothing limits the feed without a catalog value");
         leads.link_rz(&mut cut, Some(12.0), Some(2), None);
         assert_eq!((cut.fz.text.as_str(), leads.rz.as_str()), ("0.5499", "6,3"), "what was typed stays");
         cut.fz.text = "0.048".into();

@@ -46,7 +46,7 @@ pub struct Planned {
 }
 
 /// What side passes do not look at.
-pub(crate) const SIDE_PASSES_SEE: &str = "side passes only look at the picked contour: check that nothing else stands where the outer passes run";
+pub(crate) const SIDE_PASSES_SEE: &str = "side passes only look at the picked contour, and the outermost one goes down straight and may slot: use them only on stock already roughed to about one step, and check that nothing else stands there";
 
 /// [`contour`] with the planner's warnings.
 pub fn contour_notes(regions: &[Region2], tool: &Tool, params: &ContourParams, cut: &Cut) -> Result<Planned> {
@@ -66,6 +66,10 @@ pub fn contour_notes(regions: &[Region2], tool: &Tool, params: &ContourParams, c
     let mut warnings = Vec::new();
     let side_passes = params.options.side_passes;
     side_passes.validate(tool, params.side == Side::On)?;
+    // The passes are written with their own ways down, straight ones: a ramp asked for must not turn into them.
+    if side_passes.active() && params.ramp_angle > 0.0 {
+        return invalid("a ramp cannot be used together with side or spring passes: set the ramp angle to 0 and use a lead-in");
+    }
     let all = if side_passes.count > 1 { Some(Shape::from_regions(&regions, params.tolerance)?) } else { None };
     if all.is_some() {
         warnings.push(SIDE_PASSES_SEE.to_owned());

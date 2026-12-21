@@ -196,6 +196,14 @@ fn again(run: &[Move], z: f64, feed: Option<f64>) -> Vec<Move> {
         .collect()
 }
 
+/// Whether two runs go along the same loop: their extents differ by no more than `limit` on any side.
+fn beside(a: &Run, b: &Run, limit: f64) -> bool {
+    let extent = |run: &Run| {
+        run.1.iter().filter_map(Move::target).fold([run.0.x, run.0.y, -run.0.x, -run.0.y], |e, t| [e[0].min(t.x), e[1].min(t.y), e[2].min(-t.x), e[3].min(-t.y)])
+    };
+    extent(a).iter().zip(extent(b)).all(|(x, y)| (x - y).abs() <= limit)
+}
+
 /// Passes cut without lifting in between.
 struct Block {
     start: Vec3,
@@ -278,13 +286,15 @@ pub(crate) fn write_level(
     let loops = last.len();
     let writer = Writer { set, side, score, climb };
     // Each chain of passes to be cut in turn; the last entry says whether it ends on the contour.
-    let chains: Vec<(Vec<&Run>, bool)> = if passes.iter().all(|p| p.len() == loops) {
+    let limit = 1.5 * side.step.max(side.finish);
+    // The same count is not enough: each pass must list the loops in the same order, or one loop's
+    // finishing cut would come before its own outer passes.
+    let paired = passes.iter().all(|p| p.len() == loops) && passes.windows(2).all(|w| w.iter().all(|p| p.len() == loops) && w[0].iter().zip(&w[1]).all(|(a, b)| beside(a, b, limit)));
+    let chains: Vec<(Vec<&Run>, bool)> = if paired {
         (0..loops).map(|i| (passes.iter().filter_map(|p| p.get(i)).collect(), true)).collect()
     } else {
         passes.iter().enumerate().flat_map(|(k, p)| p.iter().map(move |run| (vec![run], k + 1 == passes.len()))).collect()
     };
-    // The next pass is at most a side step further in.
-    let limit = 1.5 * side.step.max(side.finish);
     for (chain, ends_on_contour) in chains {
         let mut open: Option<Block> = None;
         for (start, run) in chain {

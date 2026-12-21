@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
-use solidcraft_machining::{
+use solidcraft_machining::{SidePasses, 
     AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Cut, Cycle, CycleKind, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Lead, Linking, LeadKind, PathSide,
     Chain, MachineOutput, Material, MaterialLibrary, Operation, Planned, PocketParams, Post, Program, Side, Tool, ToolKind, adaptive, adaptive_outside, pocket_outside, chamfer, contour_chains, contour_notes, drill, drill_tool_warning, face, pocket,
     readback,
