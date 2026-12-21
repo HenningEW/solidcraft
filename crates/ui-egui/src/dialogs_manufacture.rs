@@ -231,6 +231,11 @@ pub struct LeadUi {
     /// The last pass again, and its feed (mm/min; empty: the cutting feed).
     pub spring_passes: String,
     pub spring_feed: String,
+    /// The roughness of the wall (Rz, µm) as typed or worked out from the feed per tooth, the text
+    /// this window last saw there, and the feed per tooth and diameter it belongs to.
+    pub rz: String,
+    rz_shown: String,
+    rz_for: String,
 }
 
 impl LeadUi {
@@ -252,6 +257,43 @@ impl LeadUi {
             connect_passes: false,
             spring_passes: "0".into(),
             spring_feed: String::new(),
+            rz: String::new(),
+            rz_shown: String::new(),
+            rz_for: String::new(),
+        }
+    }
+
+    /// The feed per tooth a roughness just typed asks for, never above `max` (the catalog value);
+    /// `None` when nothing new was typed.
+    fn rz_edit(&self, diameter: Option<f64>, max: Option<f64>) -> Option<String> {
+        if self.rz == self.rz_shown {
+            return None;
+        }
+        let um = number(&self.rz).filter(|v| *v > 0.0)?;
+        let fz = solidcraft_machining::feed_for_roughness(um / 1000.0, diameter?)?;
+        let fz = (fz * 1.0e4).round() / 1.0e4;
+        Some(max.filter(|m| *m > 0.0).map_or(fz, |m| fz.min(m)).to_string())
+    }
+
+    /// Keep the roughness and the feed per tooth in step: the one typed last gives the other.
+    fn link_rz(&mut self, cut: &mut CuttingFields, diameter: Option<f64>, flutes: Option<u32>, max: Option<f64>) {
+        let key = |fz: &str| format!("{fz}@{}", diameter.unwrap_or_default());
+        if self.rz != self.rz_shown {
+            if let Some(fz) = self.rz_edit(diameter, max) {
+                cut.fz.text = fz;
+                self.rz_for = key(&cut.fz.text);
+            }
+            self.rz_shown = self.rz.clone();
+        }
+        cut.update(diameter, flutes);
+        let now = key(&cut.fz.text);
+        if now != self.rz_for {
+            self.rz = number(&cut.fz.text)
+                .zip(diameter)
+                .and_then(|(fz, d)| solidcraft_machining::roughness_of_feed(fz, d))
+                .map_or_else(String::new, |mm| ((mm * 1.0e5).round() / 100.0).to_string());
+            self.rz_shown = self.rz.clone();
+            self.rz_for = now;
         }
     }
 }
@@ -433,6 +475,16 @@ impl Operation {
     /// The chosen tool's presets.
     pub(crate) fn presets(&self) -> &[Value] {
         self.tools.get(self.chosen).and_then(|t| t.tool["presets"].as_array()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The tool's catalog feed per tooth: the chosen preset's, else the general one.
+    fn catalog_fz(&self) -> Option<f64> {
+        self.preset
+            .checked_sub(1)
+            .and_then(|i| self.presets().get(i))
+            .and_then(|p| p["feed_per_tooth"].as_f64())
+            .or_else(|| self.tools.get(self.chosen).and_then(|t| t.real("feed_per_tooth")))
+            .filter(|v| *v > 0.0)
     }
 
     /// The preset of the chosen tool for the setup's material (0: the tool has none, its general
@@ -1044,7 +1096,12 @@ fn choose_tool(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> b
 fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     choose_tool(app, host, c);
     let (diameter, flutes) = c.tool_size();
-    c.cut.update(diameter, flutes);
+    let catalog = c.catalog_fz();
+    if c.kind == OpKind::Contour {
+        c.leads.link_rz(&mut c.cut, diameter, flutes, catalog);
+    } else {
+        c.cut.update(diameter, flutes);
+    }
     if c.kind == OpKind::Tap {
         return tap_cutting_page(app, host, c, diameter, flutes);
     }
@@ -1062,12 +1119,35 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
         .and_then(|id| app.manufacture.machines.iter().find(|m| m["id"].as_str() == Some(id.as_str())).and_then(|m| m["max_spindle_rpm"].as_f64()));
     let spindle = c.cut.spindle(diameter, flutes);
     let too_fast = limit.zip(spindle).filter(|(max, n)| n > max).map(|(max, n)| tr!(app, "manufacture.spindle_above_machine", n = &format!("{n:.0}"), max = &format!("{max:.0}")));
+    // More feed per tooth than the tool's catalog value: typed by hand, it is only said.
+    let above = (c.kind == OpKind::Contour)
+        .then(|| number(&c.cut.fz.text).zip(catalog).filter(|(fz, max)| *fz > max * 1.001))
+        .flatten()
+        .map(|(fz, max)| tr!(app, "manufacture.fz_above_catalog", fz = &fz.to_string(), max = &max.to_string()));
+    // What a roughness asks for is held to that value, or said to be unchecked without one.
+    let asked = (c.kind == OpKind::Contour)
+        .then(|| number(&c.leads.rz).zip(diameter).and_then(|(um, d)| solidcraft_machining::feed_for_roughness(um / 1000.0, d)))
+        .flatten();
+    let held = match (asked, catalog) {
+        (Some(fz), Some(max)) if fz > max * 1.001 && above.is_none() => Some(tr!(app, "manufacture.rz_limited", max = &max.to_string()).to_owned()),
+        (Some(_), None) => Some(tr!(app, "manufacture.rz_no_catalog").to_owned()),
+        _ => None,
+    };
     let mut fields = vec![
         Field::expr("manufacture_cutting_speed", &labels[0], &mut c.cut.vc.text, "m/min"),
         Field::expr("manufacture_feed_per_tooth", &labels[1], &mut c.cut.fz.text, "mm"),
         Field::expr("manufacture_spindle", &labels[2], &mut c.cut.n.text, "rpm"),
         Field::expr("manufacture_feed", &labels[3], &mut c.cut.vf.text, "mm/min"),
     ];
+    if c.kind == OpKind::Contour {
+        fields.insert(2, Field::expr("manufacture_rz", tr!(app, "manufacture.rz"), &mut c.leads.rz, "µm").with_help(tr!(app, "manufacture.rz_help")));
+    }
+    if let Some(note) = &held {
+        fields.push(Field::warning("manufacture_rz_limit", note));
+    }
+    if let Some(warning) = &above {
+        fields.push(Field::warning("manufacture_feed_above_catalog", warning));
+    }
     if let Some(warning) = &too_fast {
         fields.push(Field::warning("manufacture_spindle_limit", warning));
     }
@@ -1555,7 +1635,15 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     let length = |text: &str| crate::length_input::expression(doc, &decimal(text), ValueKind::Length);
     let angle = |text: &str| crate::length_input::expression(doc, &decimal(text), ValueKind::Angle);
     let (diameter, flutes) = c.tool_size();
-    let cutting = c.cut.values(diameter, flutes);
+    // A roughness typed and confirmed before the window drew again still counts.
+    let mut cut_fields = c.cut.clone();
+    if c.kind == OpKind::Contour
+        && let Some(fz) = c.leads.rz_edit(diameter, c.catalog_fz())
+    {
+        cut_fields.fz.text = fz;
+        cut_fields.update(diameter, flutes);
+    }
+    let cutting = cut_fields.values(diameter, flutes);
     let rate = |value: Option<f64>, text: &str, what: &str| -> Result<Value, String> {
         value.or_else(|| number(text)).filter(|v| *v > 0.0).map(|v| json!(format!("{v} mm"))).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
     };
@@ -2037,5 +2125,20 @@ mod tests {
         let Kind::Manufacture(again) = kind else { panic!("not an operation window") };
         assert_eq!(inputs[1].items.len(), 4);
         assert!(again.leads.control && again.leads.separate && again.leads.kind_out == 1 && again.leads.path_side == 1 && again.stock_axial == "0.1 mm");
+    }
+
+    /// A typed roughness sets the feed per tooth, a typed feed per tooth shows its roughness.
+    #[test]
+    fn manufacture_roughness_and_feed_per_tooth_follow_each_other() {
+        let mut leads = LeadUi::new();
+        let mut cut = CuttingFields::default();
+        leads.rz = "6,3".into();
+        assert_eq!(leads.rz_edit(Some(12.0), None).as_deref(), Some("0.5499"));
+        assert_eq!(leads.rz_edit(Some(12.0), Some(0.05)).as_deref(), Some("0.05"), "never above the catalog value");
+        leads.link_rz(&mut cut, Some(12.0), Some(2), None);
+        assert_eq!((cut.fz.text.as_str(), leads.rz.as_str()), ("0.5499", "6,3"), "what was typed stays");
+        cut.fz.text = "0.048".into();
+        leads.link_rz(&mut cut, Some(12.0), Some(2), None);
+        assert_eq!(leads.rz, "0.05");
     }
 }
