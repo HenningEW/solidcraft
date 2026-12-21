@@ -51,7 +51,8 @@ pub struct Roughed {
     /// Levels or areas where nothing was left to cut.
     pub skipped: usize,
     /// Some way down had no room to wind or ramp and goes straight down.
-    pub plunged: bool,
+    /// Where an area was left because there is no room to wind down into it (a smaller cutter gets in).
+    pub tight: Vec<Vec3>,
     /// Places where the cutter would go straight down into material faster than the way down allows: a check
     /// of the finished path against the material, apart from the planning.
     pub dives: usize,
@@ -88,7 +89,7 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
         };
         if level.open {
             let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
-            let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.plunged)?;
+            let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             #[cfg(test)]
             let planned_len = planned.len();
             out.skipped += usize::from(planned.is_empty());
@@ -101,7 +102,7 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
             #[cfg(test)]
             println!("  übrig nach dem ersten Besuch (z {}): {:.2} mm², Bahnstücke {}", level.z, still(field)?, planned_len);
             if still(field)? > 0.0 {
-                for one in around(level, outline, field, tool, params, entry, &one, FINE, &mut out.plunged)? {
+                for one in around(level, outline, field, tool, params, entry, &one, FINE, &mut out.tight)? {
                     add(&mut out, Some(one), field, tool, &heights, slowest)?;
                 }
                 out.missed += still(field)?;
@@ -109,16 +110,19 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
         }
         let pockets = prepare_stock(&fit_arcs(&level.pockets, params.tolerance), params.stock_to_leave, params.tolerance)?;
         for region in &pockets {
-            let planned = inside(region, field, tool, params, entry, &one, GRAIN, &mut out.plunged)?;
+            let tight_before = out.tight.len();
+            let planned = inside(region, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             let some = planned.is_some();
             add(&mut out, planned, field, tool, &heights, slowest)?;
             if some && missed(region, field, level.z, tool, params)? > 0.0 {
-                let planned = inside(region, field, tool, params, entry, &one, FINE, &mut out.plunged)?;
+                let planned = inside(region, field, tool, params, entry, &one, FINE, &mut out.tight)?;
                 if planned.is_some() {
                     add(&mut out, planned, field, tool, &heights, slowest)?;
                 }
             }
-            out.missed += missed(region, field, level.z, tool, params)?;
+            if out.tight.len() == tight_before {
+                out.missed += missed(region, field, level.z, tool, params)?;
+            }
         }
     }
     if !out.path.moves.is_empty() {
@@ -194,7 +198,7 @@ fn limits(params: &ClearParams) -> Limits {
 
 /// One closed area: its stock to leave is already off the walls.
 #[allow(clippy::too_many_arguments)]
-fn inside(region: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, plunged: &mut bool) -> Result<Option<(Toolpath, LoadReport)>> {
+fn inside(region: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, tight: &mut Vec<Vec3>) -> Result<Option<(Toolpath, LoadReport)>> {
     let r = tool.radius();
     let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
     let mut stock = Stock::new(&shape, r)?;
@@ -206,7 +210,7 @@ fn inside(region: &Region2, field: &Field, tool: &Tool, params: &ClearParams, en
     }
     // All of it there: the pocket needs no picture of the material.
     let fresh = stock.count() == whole;
-    planned(region, &shape, &stock, fresh, tool, params, entry, cut, grain, plunged)
+    planned(region, &shape, &stock, fresh, tool, params, entry, cut, grain, tight)
 }
 
 /// Loops along the centre line of `region` through the material of `stock`; the adaptive planner only where
@@ -221,7 +225,7 @@ fn planned(
     params: &ClearParams,
     entry: &Entry,
     cut: &Cut,
-    grain: f64, plunged: &mut bool,
+    grain: f64, tight: &mut Vec<Vec3>,
 ) -> Result<Option<(Toolpath, LoadReport)>> {
     let r = tool.radius();
     let angle = params.angle();
@@ -246,7 +250,7 @@ fn planned(
         Err(CamError::Invalid(_)) if !fresh || shape.offset(r).is_ok_and(|walls| walls.is_empty()) => return Ok(None),
         Err(e) => return Err(e),
     };
-    finish(path, own, &|q| shape.clear(q, r), stock, tool, params, entry, cut, grain, plunged)
+    finish(path, own.then_some(&[][..]), &|q| shape.clear(q, r), stock, tool, params, entry, cut, grain, tight)
 }
 
 /// Where the cutter may go on an open level.
@@ -261,7 +265,7 @@ fn open_ground(level: &RoughLevel, outline: &Region2, tool: &Tool, params: &Clea
 /// The ground around the parts, from the outside in; without parts the whole top of the stock. The
 /// cutter may leave the stock on every side.
 #[allow(clippy::too_many_arguments)]
-fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, plunged: &mut bool) -> Result<Vec<(Toolpath, LoadReport)>> {
+fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut, grain: f64, tight: &mut Vec<Vec3>) -> Result<Vec<(Toolpath, LoadReport)>> {
     let (r, z) = (tool.radius(), level.z);
     let mut out = Vec::new();
     for region in open_ground(level, outline, tool, params)? {
@@ -279,12 +283,12 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
             let made = match looped {
                 // These loops are clean cuts along edges: even a light one over a short way is material (with the planner's
                 // coarser grain a thin strip was left standing in the middle of a face).
-                Some(path) => finish(path, true, &|q| shape.clear(q, r), &stock, tool, params, entry, cut, FINE, plunged)?,
+                Some((path, between)) => finish(path, Some(&between), &|q| shape.clear(q, r), &stock, tool, params, entry, cut, FINE, tight)?,
                 None => None,
             };
             match made {
                 Some(one) => out.push(one),
-                None => out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, plunged)?),
+                None => out.extend(planned(&region, &shape, &stock, false, tool, params, entry, cut, grain, tight)?),
             }
         }
     }
@@ -295,27 +299,35 @@ fn around(level: &RoughLevel, outline: &Region2, field: &Field, tool: &Tool, par
 #[allow(clippy::too_many_arguments)]
 fn finish(
     path: Toolpath,
-    own: bool,
+    // For a path with its own way down: which moves go from one area to another; `None` for a path that needs one.
+    own: Option<&[bool]>,
     free: &dyn Fn(Vec2) -> bool,
     stock: &Stock,
     tool: &Tool,
     params: &ClearParams,
     entry: &Entry,
     cut: &Cut,
-    grain: f64, plunged: &mut bool,
+    grain: f64, tight: &mut Vec<Vec3>,
 ) -> Result<Option<(Toolpath, LoadReport)>> {
     let r = tool.radius();
     let z = cut.heights.bottom;
-    let (path, must) = if own {
+    let mut between: Vec<bool> = own.map_or_else(Vec::new, <[bool]>::to_vec);
+    between.resize(path.moves.len(), false);
+    let (path, must) = if own.is_some() {
         let must = descents(&path, stock, r);
         (path, must)
     } else {
-        soften(&path, free, stock, r, entry, cut, plunged)?
+        {
+            let Some(made) = soften(&path, free, stock, r, entry, cut, tight)? else { return Ok(None) };
+            made
+        }
     };
+    between.resize(path.moves.len(), false);
+    let (_, between) = split(&path, &between, r);
     let (pieces, must) = split(&path, &must, r);
     let (angles, _) = measure_in(&pieces, stock, r, &[z])?;
     let link = params.link_feed.unwrap_or_else(|| params.max_feed.unwrap_or(3.0 * cut.feeds.cut).max(cut.feeds.cut.min(params.max_feed.unwrap_or(f64::INFINITY)))).max(1.0);
-    let Some(mut path) = trim(&pieces, &angles, &must, stock, grain, r, cut, link, params.rapid.unwrap_or(5000.0), (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0))) else { return Ok(None) };
+    let Some(mut path) = trim(&pieces, &angles, &must, &between, stock, grain, r, cut, link, params.rapid.unwrap_or(5000.0), (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0))) else { return Ok(None) };
     let (angles, mut report) = measure_in(&path, stock, r, &[z])?;
     #[cfg(test)]
     if std::env::var_os("CAM_LOAD").is_some() {
@@ -354,7 +366,7 @@ fn descents(path: &Toolpath, stock: &Stock, r: f64) -> Vec<bool> {
 
 /// Replaces every way down that meets material by the one `entry` asks for. Also says which moves are
 /// part of such a way down.
-fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, entry: &Entry, cut: &Cut, plunged: &mut bool) -> Result<(Toolpath, Vec<bool>)> {
+fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, entry: &Entry, cut: &Cut, tight: &mut Vec<Vec3>) -> Result<Option<(Toolpath, Vec<bool>)>> {
     let h = &cut.heights;
     let z = h.bottom;
     let (mut out, mut must): (Vec<Move>, Vec<bool>) = (Vec::with_capacity(path.moves.len()), Vec::new());
@@ -407,11 +419,13 @@ fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, e
         let kind = match entry.kind {
             EntryKind::Plunge => EntryKind::Plunge,
             EntryKind::Ramp if leg.is_some() => EntryKind::Ramp,
+            // Into material only along a helix; where there is no room for one the whole area is left and reported.
             _ if room >= 0.1 * r => EntryKind::Helix,
-            _ if leg.is_some() => EntryKind::Ramp,
             _ => {
-                *plunged = true;
-                EntryKind::Plunge
+                if !tight.iter().any(|t| Vec2::new(t.x, t.y).dist(end) < 2.0 * r && (t.z - low.z).abs() < 1e-6) {
+                    tight.push(end.extend(low.z));
+                }
+                return Ok(None);
             }
         };
         let way = Descent { c: end, r, from, z: low.z, room, feed };
@@ -460,7 +474,7 @@ fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, e
         pos = Some(low);
         i = last + 1;
     }
-    Ok((Toolpath { moves: out }, must))
+    Ok(Some((Toolpath { moves: out }, must)))
 }
 
 /// How far from `c` the cutter's centre may go in every direction, at most `most`.
@@ -515,7 +529,7 @@ fn split(path: &Toolpath, must: &[bool], r: f64) -> (Toolpath, Vec<bool>) {
 /// The moves that cut, with a little air before and after, linked over the retract height. `None`
 /// when nothing cuts.
 #[allow(clippy::too_many_arguments)]
-fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, grain: f64, r: f64, cut: &Cut, link: f64, rapid: f64, (near, stay): (f64, f64)) -> Option<Toolpath> {
+fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], between: &[bool], stock: &Stock, grain: f64, r: f64, cut: &Cut, link: f64, rapid: f64, (near, stay): (f64, f64)) -> Option<Toolpath> {
     let h = &cut.heights;
     let z = h.bottom;
     let n = path.moves.len();
@@ -564,9 +578,10 @@ fn trim(path: &Toolpath, angles: &[Option<f64>], must: &[bool], stock: &Stock, g
             && (l + 1..i).all(level)
             && {
                 let way = lengths[l + 1..i].iter().sum::<f64>();
-                // Short ways stay down; longer ones as the slider says: at 1 always, at 0 never, in between the way's
-                // time is weighed against a lift's (equal at one half).
-                way <= near || (stay > 0.0 && way / link < (lift + 2.0 * r / rapid) * if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) })
+                // Within an area the cutter stays down. From one area to another, short ways stay down and longer
+                // ones go as the slider says: at 1 always down, at 0 never, in between the way's time is weighed
+                // against a lift's (equal at one half).
+                !between.get(l + 1..i).is_some_and(|b| b.contains(&true)) || way <= near || (stay > 0.0 && way / link < (lift + 2.0 * r / rapid) * if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) })
             }
         {
             keep[l + 1..i].fill(true);
@@ -763,7 +778,7 @@ mod tests {
         let mut field = stock(3.0);
         let levels = [pocket_level(region.clone())];
         let first = rough(&levels, None, &mut field, &mill(16.0), &params, &entry, &cut(-10.0)).unwrap();
-        assert!(first.skipped == 0 && !first.plunged);
+        assert!(first.skipped == 0 && first.tight.is_empty());
         // The corners of a 16 mm cutter are left: 4 * (1 - pi/4) * 8^2 = 55 mm2.
         let left = field.left_in(&region, -10.0, 0.01).unwrap();
         assert!((40.0..85.0).contains(&left), "{left}");
@@ -803,7 +818,7 @@ mod tests {
             }
             std::fs::write(std::path::Path::new(&dir).join("teil.json"), format!("[{{\"operations\":[{{\"feed\":{feed:?},\"rapid\":[]}}]}}]")).unwrap();
         }
-        assert!(!made.plunged && made.skipped == 0);
+        assert!(made.tight.is_empty() && made.skipped == 0);
         // The part stands, the rest is gone.
         assert!((field.height(Vec2::new(40.0, 25.0)) + 2.0).abs() < 1e-6 && (field.height(Vec2::new(20.1, 25.0)) + 2.0).abs() < 1e-6);
         for p in [(2.0, 2.0), (40.0, 5.0), (78.0, 48.0), (19.8, 25.0)] {
@@ -902,6 +917,30 @@ mod tests {
         Region2 { outer: poly(&pts), holes: vec![] }
     }
 
+    /// A way down into material where the cutter's centre cannot go round: the area is left and reported,
+    /// never plunged or ramped into.
+    #[test]
+    fn a_way_down_without_room_for_a_helix_is_refused_and_reported() {
+        let square = round_rect(0.0, 0.0, 30.0, 30.0, 1.0);
+        let shape = Shape::from_regions(std::slice::from_ref(&square), 0.01).unwrap();
+        let stock = Stock::new(&shape, 5.0).unwrap();
+        let heights = Heights { clearance: 20.0, retract: 12.0, top: 10.0, bottom: 0.0 };
+        let cut = Cut { heights, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: 10.0, link: Default::default() };
+        let path = Toolpath { moves: vec![
+            Move::Rapid { to: Vec3::new(15.0, 15.0, 20.0) },
+            Move::Feed { to: Vec3::new(15.0, 15.0, 0.0), feed: 200.0 },
+            Move::Feed { to: Vec3::new(16.0, 15.0, 0.0), feed: 1000.0 },
+        ] };
+        // Room for the centre only along a narrow line: no circle fits.
+        let narrow = |p: Vec2| (p.y - 15.0).abs() < 0.1;
+        let mut tight = Vec::new();
+        assert!(soften(&path, &narrow, &stock, 5.0, &Entry::default(), &cut, &mut tight).unwrap().is_none());
+        assert_eq!(tight, vec![Vec3::new(15.0, 15.0, 0.0)]);
+        // With room, it winds down.
+        let (softened, _) = soften(&path, &|_| true, &stock, 5.0, &Entry::default(), &cut, &mut Vec::new()).unwrap().unwrap();
+        assert!(softened.moves.iter().any(|m| matches!(m, Move::Arc { .. })));
+    }
+
     /// Two bosses on a plate: at no depth does a cut run through them, whatever the loops do to get across.
     #[test]
     fn no_cut_of_the_loops_goes_through_a_part() {
@@ -968,7 +1007,7 @@ mod tests {
             }
             pos = m.target().or(pos);
         }
-        println!("FRAESTEST: {:.2} min, cut {:.0} mm, rapid {:.0} mm, full retracts {full}, peak {:.0} deg, {} moves, missed {:.0}, dives {}, plunged {}, skipped {}", made.minutes, s.cut_length, s.rapid_length, made.peak.to_degrees(), made.path.moves.len(), made.missed, made.dives, made.plunged, made.skipped);
+        println!("FRAESTEST: {:.2} min, cut {:.0} mm, rapid {:.0} mm, full retracts {full}, peak {:.0} deg, {} moves, missed {:.0}, dives {}, tight {}, skipped {}", made.minutes, s.cut_length, s.rapid_length, made.peak.to_degrees(), made.path.moves.len(), made.missed, made.dives, made.tight.len(), made.skipped);
         if std::env::var_os("CAM_TIME").is_some() {
             let mut pos = None::<Vec3>;
             let mut parts: Vec<(f64, f64, String)> = Vec::new();
@@ -1032,7 +1071,7 @@ mod tests {
             at = m.target().or(at);
         }
         println!("{lifts} lifts, {:.0} mm of cut, peak {:.0}°", made.path.stats().cut_length, made.peak.to_degrees());
-        assert_eq!((made.dives, made.missed, made.plunged), (0, 0.0, false));
+        assert_eq!((made.dives, made.missed, made.tight.len()), (0, 0.0, 0));
         assert!(lifts <= 6, "{lifts} lifts");
         // The loops start in the air and take the slab off from the side: the stock is gone, the parts stay.
         assert!((field.height(Vec2::new(55.0, 15.0)) - 21.0).abs() < 1e-6 && (field.height(Vec2::new(10.0, 33.0)) - 21.0).abs() < 1e-6);

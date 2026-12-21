@@ -26,12 +26,14 @@ const MAX_POINTS: usize = 400_000;
 /// The loops for one level: `outline` is the stock seen from above, `ground` the room the cutter's centre
 /// lives in (its walls are the parts, the centre keeps `r` away from them), `ae` the stepover. `None` when
 /// there is no loop at all.
-pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, _angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<Toolpath>> {
+pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, _angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<(Toolpath, Vec<bool>)>> {
     let edge = Shape::from_regions(&[Region2 { outer: outline.outer.clone(), holes: Vec::new() }], tolerance)?;
     let step = (0.15 * r).clamp(0.05, 1.0);
     let free = |p: Vec2| signed(ground, p) >= r - 1e-3;
     let bounds = ground.bounds();
     let mut moves: Vec<Move> = Vec::new();
+    // Which moves go from one area to another (the others are part of a loop, or of the way into it).
+    let mut between: Vec<bool> = Vec::new();
     let mut at: Option<Vec2> = None;
     let mut points = 0usize;
     // What the loops have left standing.
@@ -46,7 +48,7 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     points = 0;
     for chain in chains(rings, ae) {
         for path in spiral(chain, climb, at, &free, r, ae) {
-            points += emit(path, Run::Spiral, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+            points += emit(path, Run::Spiral, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds);
         }
     }
     // What stands where the loops could not go on (between two parts, say): the loops of that rest's own edge, from
@@ -75,14 +77,14 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
         while !all.is_empty() {
             let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1[0], p).total_cmp(&near(&b.1[0], p))).map_or(0, |(i, _)| i));
             for path in spiral(all.remove(pick), climb, at, &free, r, ae) {
-                cut_any |= emit(path, Run::Spiral, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds) > 0;
+                cut_any |= emit(path, Run::Spiral, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds) > 0;
             }
         }
         while !stretches.is_empty() {
             let pick = at.map_or(0, |p| stretches.iter().enumerate().min_by(|a, b| near(a.1, p).total_cmp(&near(b.1, p))).map_or(0, |(i, _)| i));
             let pts = stretches.swap_remove(pick);
             if pts.iter().any(|p| left.touches(*p, 0.98 * r)) {
-                cut_any |= emit(pts, Run::Open, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds) > 0;
+                cut_any |= emit(pts, Run::Open, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds) > 0;
             }
         }
         if !cut_any {
@@ -102,7 +104,7 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
         let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1.0, p).total_cmp(&near(&b.1.0, p))).map_or(0, |(i, _)| i));
         let (pts, whole) = all.swap_remove(pick);
         let kind = if whole { Run::Loop } else { Run::Open };
-        let _ = emit(pts, kind, climb, &mut at, &mut moves, cut, &mut left, &free, r, ae, bounds);
+        let _ = emit(pts, kind, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds);
     }
     #[cfg(test)]
     if std::env::var_os("CAM_LEFT").is_some() {
@@ -115,7 +117,8 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
             println!("  {row}");
         }
     }
-    Ok(if moves.is_empty() { None } else { Some(Toolpath { moves }) })
+    between.resize(moves.len(), false);
+    Ok(if moves.is_empty() { None } else { Some((Toolpath { moves }, between)) })
 }
 
 /// Most nodes of the grid the step loops are read from.
@@ -581,7 +584,7 @@ fn split(pts: &[Option<Vec2>], keep: &dyn Fn(&Option<Vec2>) -> bool, runs: &mut 
 /// steps in from where it is at the others, over ground that is clear and along a curve into the material; what it
 /// cannot reach that way is left out.
 #[allow(clippy::too_many_arguments)]
-fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
+fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, between: &mut Vec<bool>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
     let z = cut.heights.bottom;
     let mut pts = pts;
     pts.dedup_by(|a, b| a.dist(*b) < 1e-4);
@@ -624,6 +627,7 @@ fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &m
             // Into the material along a curve that ends tangent to the loop, not straight across it.
             let lead = lead_in(&pts, climb, left, free, r);
             let target = lead.first().copied().unwrap_or(start);
+            between.resize(moves.len(), false);
             if clear_link(p, target, left, free, r, tail) {
                 moves.push(Move::Feed { to: target.extend(z), feed: cut.feeds.cut });
             } else if let Some(way) = route(p, target, left, free, r, tail, bounds) {
@@ -633,6 +637,7 @@ fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &m
                 // No way at depth: what is left is for the planner for rests (it knows how to come down).
                 return 0;
             }
+            between.resize(moves.len(), true);
             for q in lead.iter().skip(1) {
                 left.cut(*q, r);
                 moves.push(Move::Feed { to: q.extend(z), feed: cut.feeds.cut });

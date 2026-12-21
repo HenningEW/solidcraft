@@ -197,7 +197,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         acceleration,
         rapid,
         link_feed: p.link_feed,
-        stay_down: p.stay_down.unwrap_or(0.5),
+        stay_down: p.stay_down.unwrap_or(0.3),
         link_distance: p.link_distance.as_ref().map(|e| eval_len(s, e, "link_distance")).transpose()?,
         ..ClearParams::default()
     };
@@ -259,8 +259,14 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         return Err("there is no material left that this tool reaches".into());
     }
     let mut warnings: Vec<String> = data.notes.iter().filter_map(|n| note(*n)).map(String::from).collect();
-    if made.plunged && p.entry != CamEntryKind::Plunge {
-        warnings.push("there is no room to wind or ramp down at some place: the tool goes straight down there".into());
+    if let Some(first) = made.tight.first() {
+        warnings.push(format!(
+            "no room to wind down into the material in {} places, first near X{:.0} Y{:.0} Z{:.0}: they are left standing, rough them with a smaller tool",
+            made.tight.len(),
+            first.x,
+            first.y,
+            first.z
+        ));
     }
     if made.dives > 0 {
         warnings.push(format!("the cutter goes straight down into material in {} places: do not run this path", made.dives));

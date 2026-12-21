@@ -69,7 +69,7 @@ impl Default for ClearParams {
             acceleration: None,
             rapid: None,
             link_feed: None,
-            stay_down: 0.5,
+            stay_down: 0.3,
             link_distance: None,
         }
     }
