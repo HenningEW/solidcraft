@@ -26,18 +26,19 @@ use solidcraft_sketch::{LinkGeom, LinkKind};
 use super::CommandSpec;
 use super::machining_rough::Done;
 use crate::params::{bad, bool_, expr, num, req_expr, str_, string_list, vec2, vec2_list, vec3};
-use crate::schema::machining::{PostParams, PostReadback, PostResult};
+use crate::schema::machining::{PostParams, PostReadback, PostResult, ThreadOpParams, ThreadOpResult};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
 const POST_CONTRACT: TypedContract<PostParams> = TypedContract::new();
+const THREAD_CONTRACT: TypedContract<ThreadOpParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.tool.define", "Define Tool", tool_cmd).icon("hole").params(
-        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap (default flat_endmill); \
+        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap|thread_mill (default flat_endmill); \
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
          cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
-         tip_diameter?; pitch? (mm); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
+         tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
          feed?, plunge_feed?, stepdown?, stepover?, hmax?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}]: cutting data for single materials",
     ),
     CommandSpec::new("machining.tool.remove", "Remove Tool", tool_remove).icon("delete").params("number"),
@@ -122,6 +123,18 @@ pub static COMMANDS: &[CommandSpec] = &[
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); top? (height of the edge; default the first face's plane; holes use their own opening); feed?; plunge_feed?; \
          spindle_rpm?; coolant?",
     ),
+    CommandSpec::new("machining.op.thread", "Thread Milling", crate::checked!("machining.op.thread", thread_cmd))
+        .icon("hole")
+        .contract(&THREAD_CONTRACT)
+        .output(output_schema_for::<ThreadOpResult>)
+        .params(
+            "setup; name; tool (number of a thread mill); internal threads: seeds: [{body, at: [x,y,z] on the wall of a hole | name, same_diameter?}], \
+             diameter_tolerance?, excluded?, exclude_seeds? (as machining.op.drill); external threads: bosses: [{body, at: [x,y,z] on the cylindrical face | name}]; \
+             diameter? (nominal, mm; default the model's thread, else the ISO metric coarse size that fits), pitch? (mm), length? (from the top), hand?: right|left, \
+             climb? (default true), passes? (radial, default 2), spring_passes? (default 0), allowance? (mm radially, above 0 cuts deeper), \
+             lead_clearance? (mm, external, default 1); feed? (mm/min at the cutting edge); plunge_feed?; spindle_rpm?; clearance?; retract? (above each top by retract - top); \
+             clearance_from?; top?; coolant?",
+        ),
     CommandSpec::new("machining.op.remove", "Remove CAM Operation", delete_op).icon("delete").params("setup; name"),
     CommandSpec::new("machining.post", "Post Process", crate::checked!("machining.post", post_cmd))
         .icon("export")
@@ -157,10 +170,11 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
         "drill" => ToolKind::Drill,
         "spot_drill" => ToolKind::SpotDrill,
         "tap" => ToolKind::Tap,
+        "thread_mill" => ToolKind::ThreadMill,
         other => {
             return Err(bad(
                 cmd,
-                format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap)"),
+                format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap, thread_mill)"),
             ));
         }
     };
@@ -191,6 +205,12 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     tool.tip_angle = num(p, "tip_angle");
     tool.tip_diameter = num(p, "tip_diameter");
     tool.pitch = num(p, "pitch");
+    tool.thread_teeth = num(p, "thread_teeth").filter(|n| *n >= 0.0 && *n <= 1000.0 && n.fract() == 0.0).map(|n| n as u32);
+    tool.neck_diameter = num(p, "neck_diameter");
+    tool.neck_length = num(p, "neck_length");
+    if tool.kind == ToolKind::ThreadMill && tool.thread_teeth.is_none() {
+        return Err(bad(cmd, "a thread mill needs `thread_teeth`: the number of teeth one above the other (1 for a single point)"));
+    }
     tool.presets = parse_value(cmd, p, "presets", Vec::new())?;
     tool.validate().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(tool)
@@ -475,6 +495,10 @@ fn chamfer_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     op_cmd(s, p, "machining.op.chamfer", OpKind::Chamfer)
 }
 
+fn thread_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.op.thread", OpKind::Thread)
+}
+
 fn adaptive_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     op_cmd(s, p, "machining.op.adaptive", OpKind::Adaptive)
 }
@@ -494,6 +518,7 @@ enum OpKind {
     Drill,
     Tap,
     Chamfer,
+    Thread,
 }
 
 fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> {
@@ -509,6 +534,8 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
         CamGeometry::StockTop
     } else if kind == OpKind::Rough && !["sketch", "faces", "outer", "regions"].iter().any(|k| p.get(*k).is_some()) {
         CamGeometry::Model
+    } else if kind == OpKind::Thread {
+        super::machining_thread::geometry(s, cmd, p, &setup)?
     } else if matches!(kind, OpKind::Drill | OpKind::Tap) || (kind == OpKind::Chamfer && picks_holes) {
         holes_geometry(s, cmd, p, &setup)?
     } else {
@@ -533,7 +560,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
         }
     };
     let cut = cut_param(s, cmd, &cut_src, &tool)?;
-    if matches!(kind, OpKind::Drill | OpKind::Tap) && (cut.from.retract != CamHeightFrom::Zero || cut.from.top != CamHeightFrom::Zero) {
+    if matches!(kind, OpKind::Drill | OpKind::Tap | OpKind::Thread) && (cut.from.retract != CamHeightFrom::Zero || cut.from.top != CamHeightFrom::Zero) {
         return Err(bad(cmd, "a hole's `retract` counts from its own opening: only `clearance_from` can be given"));
     }
     let mut warnings: Vec<String> = Vec::new();
@@ -612,6 +639,13 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             let cycle = drill_cycle(params.cycle);
             warnings.extend(drill_tool_warning(&tool, cycle).map(String::from));
             CamOperation::Drill { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
+        }
+        OpKind::Thread => {
+            if tool.kind != ToolKind::ThreadMill {
+                return Err(bad(cmd, format!("thread milling needs a thread mill, not a {}", tool.kind.label())));
+            }
+            let params = super::machining_thread::params(cmd, p)?;
+            CamOperation::Thread { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
         }
         OpKind::Chamfer => {
             let mut params = default_chamfer_params();
@@ -1211,7 +1245,8 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             | CamOperation::Rough { coolant, .. }
             | CamOperation::Face { coolant, .. }
             | CamOperation::Drill { coolant, .. }
-            | CamOperation::Chamfer { coolant, .. } => *coolant,
+            | CamOperation::Chamfer { coolant, .. }
+            | CamOperation::Thread { coolant, .. } => *coolant,
         };
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
         // Up to the next operation's clearance before the way to it.
@@ -1720,7 +1755,8 @@ fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         | CamOperation::Adaptive { spindle_rpm, .. }
         | CamOperation::Face { spindle_rpm, .. }
         | CamOperation::Drill { spindle_rpm, .. }
-        | CamOperation::Chamfer { spindle_rpm, .. } => *spindle_rpm,
+        | CamOperation::Chamfer { spindle_rpm, .. }
+        | CamOperation::Thread { spindle_rpm, .. } => *spindle_rpm,
         // Worked out with its path ([`Built::rpm`]).
         CamOperation::Rough { .. } => None,
     };
@@ -1821,6 +1857,10 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             let heights = Heights { clearance: cut.heights.clearance.max(top + rise), retract: top + rise, top, bottom: top };
             return drill(&list, tool, &params, &Cut { heights, ..cut }).map(|(p, c)| (p, c, Vec::new())).map_err(|e| e.to_string());
         }
+        CamOperation::Thread { params, geometry, .. } => {
+            let Planned { path, warnings } = super::machining_thread::build(s, setup, geometry, params, &cut, tool)?;
+            return Ok((path, Vec::new(), warnings));
+        }
         CamOperation::Chamfer { params, geometry: CamGeometry::Holes { .. }, .. } => {
             let holes = picked_holes(s, setup, op.geometry())?;
             let params = engine_chamfer(s, params)?;
@@ -1888,7 +1928,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             heights.bottom = heights.top;
             chamfer(&regions, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())
         }
-        CamOperation::Drill { .. } | CamOperation::Rough { .. } => Err("planned above".into()),
+        CamOperation::Drill { .. } | CamOperation::Rough { .. } | CamOperation::Thread { .. } => Err("planned above".into()),
     };
     path.map(|p| (p, Vec::new(), warnings))
 }
@@ -2107,6 +2147,10 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             }),
             CamOperation::Chamfer { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
                 "type": "chamfer", "name": name, "tool": tool, "geometry": geometry,
+                "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
+            }),
+            CamOperation::Thread { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
+                "type": "thread", "name": name, "tool": tool, "geometry": geometry,
                 "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
             }),
         }).collect::<Vec<_>>(),

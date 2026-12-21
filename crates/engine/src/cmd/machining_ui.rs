@@ -104,11 +104,11 @@ pub static COMMANDS: &[CommandSpec] = &[
     .enabled(needs_setup),
     ui_button!(
         "ui.manufacture.op.drill",
-        "Drill",
+        "Drill/Tap",
         "CAM MILLING",
         "DRILLING",
         "cam_drill",
-        "Open the drilling window in the app: tool and cutting data, a picked hole (every reachable hole of its diameter is selected), heights and the cycle (drill, dwell, peck, chip break, bore). Headless callers use machining.holes.find and machining.op.drill"
+        "Open the drilling and tapping window in the app: drill or tap, tool and cutting data, a picked hole (every reachable hole of its diameter is selected), heights and the cycle (drill, dwell, peck, chip break, bore). Headless callers use machining.holes.find, machining.op.drill and machining.op.tap"
     )
     .enabled(needs_setup),
     ui_button!(
@@ -130,10 +130,28 @@ pub static COMMANDS: &[CommandSpec] = &[
     )
     .enabled(needs_setup),
     ui_button!(
+        "ui.manufacture.op.thread",
+        "Thread Milling",
+        "CAM MILLING",
+        "DRILLING",
+        "cam_tap",
+        "Open the thread milling window in the app: internal threads in picked holes or external ones on picked bosses, tool and cutting data, heights, thread size, passes and hand. Headless callers use machining.op.thread"
+    )
+    .enabled(needs_setup),
+    ui_button!(
+        "ui.manufacture.simulate",
+        "Simulate",
+        "CAM MILLING",
+        "SIMULATION",
+        "play",
+        "Play the toolpaths of the setup on the part in the app, or stop the running simulation. Headless callers use machining.toolpaths with sim: true"
+    )
+    .enabled(needs_setup),
+    ui_button!(
         "ui.manufacture.post",
         "Make G-code",
-        "CAM OUTPUT",
-        "POST",
+        "CAM MILLING",
+        "OUTPUT",
         "cam_post",
         "Open the G-code window in the app: the setup, the post (from the machine, changeable), the output file, then make the code. Headless callers use machining.post and machining.posts.list"
     ),

@@ -25,6 +25,8 @@ pub enum ToolKind {
     SpotDrill,
     /// Cuts a thread (`Tool::pitch`).
     Tap,
+    /// Mills a thread on a helix, with one tooth or several (`Tool::thread_teeth`, `Tool::pitch`).
+    ThreadMill,
 }
 
 impl ToolKind {
@@ -38,6 +40,7 @@ impl ToolKind {
             ToolKind::Drill => "drill",
             ToolKind::SpotDrill => "spot drill",
             ToolKind::Tap => "tap",
+            ToolKind::ThreadMill => "thread mill",
         }
     }
 
@@ -172,9 +175,19 @@ pub struct Tool {
     /// Diameter of the flat at the tip of a chamfer mill (mm).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_diameter: Option<f64>,
-    /// Thread pitch of a tap (mm).
+    /// Thread pitch of a tap, or of the teeth of a thread mill with several (mm).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch: Option<f64>,
+    /// Teeth of a thread mill one above the other (1: single point). Thread milling refuses a
+    /// thread mill without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_teeth: Option<u32>,
+    /// Diameter of the neck above the teeth of a thread mill (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck_diameter: Option<f64>,
+    /// How far the tool reaches from its tip to its shank (mm). Unset: its flute length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck_length: Option<f64>,
     /// Cutting data for single materials, besides the general data above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<CuttingPreset>,
@@ -207,6 +220,9 @@ impl Tool {
             tip_angle: None,
             tip_diameter: None,
             pitch: None,
+            thread_teeth: None,
+            neck_diameter: None,
+            neck_length: None,
             hmax: None,
             entry_speed: None,
             entry_feed_per_tooth: None,
@@ -266,6 +282,18 @@ impl Tool {
         }
         if self.tip_diameter.is_some_and(|d| !(d >= 0.0) || d >= self.diameter) {
             return invalid("a tool's tip diameter is between 0 and its diameter");
+        }
+        if self.thread_teeth.is_some_and(|n| !(1..=1000).contains(&n)) {
+            return invalid("a thread mill has 1 to 1000 teeth");
+        }
+        if self.thread_teeth.is_some_and(|n| n > 1) && self.pitch.is_none() {
+            return invalid("a thread mill with several teeth needs their pitch");
+        }
+        if self.neck_diameter.is_some_and(|d| !(d > 0.0) || !(d < self.diameter)) {
+            return invalid("a tool's neck diameter is above 0 and below its diameter");
+        }
+        if self.neck_length.is_some_and(|l| !(l > 0.0) || !(l <= 1.0e6)) {
+            return invalid("a tool's neck length must be above 0");
         }
         if self.presets.len() > MAX_PRESETS {
             return invalid(format!("a tool has at most {MAX_PRESETS} cutting data presets"));

@@ -46,6 +46,7 @@ mod readback;
 mod rough;
 pub mod silhouette;
 mod skeleton;
+mod thread;
 mod tool;
 mod trochoid;
 
@@ -58,7 +59,7 @@ pub use rough::{RoughLevel, Roughed, rough};
 pub use cutting::{Cutting, chip_thickness, feed_for_chip, feed_for_roughness, roughness_of_feed, solve};
 pub use gcode::{emit, parse, work_offset_code};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
-pub use machine::{Coolants, MACHINES_FORMAT, MAX_MACHINES, Machine, MachineLibrary, ROTARY_AXES, valid_key};
+pub use machine::{Coolants, MACHINES_FORMAT, MAX_MACHINES, Machine, MachineLibrary, ROTARY_AXES, Technologies, valid_key};
 pub use load::{LoadReport, deepest_engagement, engagement_for, feed_factor, mean_chip, overload};
 pub use material::{CuttingRange, MATERIALS_FORMAT, MAX_MATERIALS, Material, MaterialGroup, MaterialLibrary, Start, valid_material_id};
 pub use offset::offset_regions;
@@ -67,6 +68,7 @@ pub use cycle::{CHIP_RETRACT, Cycle, CycleKind, PECK_CLEARANCE, expand as expand
 pub use drill::{check_tool as check_drill_tool, drill, hole_depth, tip_length, tool_warning as drill_tool_warning};
 pub use face::face;
 pub use chain::{Chain, contour_chains};
+pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor_external, minor_internal, teeth_of, thread_mill};
 pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
 pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side};
 pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep};
@@ -83,6 +85,9 @@ pub enum CamError {
     Unsupported(String),
     #[error("too large: {0}")]
     TooLarge(String),
+    /// There is no way down into the material at this point (seen from above): the area is left and reported.
+    #[error("there is no room to wind down into the material near X{0:.0} Y{1:.0}")]
+    NoRoom(f64, f64),
     /// A toolpath that breaks a safety rule (a rapid through material, a cut below the
     /// bottom). Operations check their own output, so this reports a defect rather than bad input.
     #[error("unsafe toolpath: {0}")]

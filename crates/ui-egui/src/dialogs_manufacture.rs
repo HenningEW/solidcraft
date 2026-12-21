@@ -1,5 +1,5 @@
 //! The window of a milling, drilling or chamfering operation (Roughing, Face, Contour, Pocket, Adaptive,
-//! Drill, Tap, Chamfer) in the Manufacture workspace.
+//! Drill, Tap, Chamfer, Thread Milling) in the Manufacture workspace.
 //! Every operation's window reads the same way, left to right over its tabs and top to bottom on
 //! each tab: 1. Tool and cutting data, 2. Geometry (the faces to machine), 3. Heights, 4. Steps (depths, widths, stock), 5. Options,
 //! (the operation's own cycle or strategy). OK runs the matching `machining.op.*` command; a
@@ -11,6 +11,7 @@ use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind, shown_expr};
 use crate::dialogs_manufacture_heights as levels;
 use crate::dialogs_manufacture_rough::{self as roughing, RoughUi};
+use crate::dialogs_manufacture_thread::{self as threading, ThreadUi};
 use crate::selection::{EDGES, FACES, PLANAR_FACES, SelInput};
 use crate::tool_form::{Control, Field};
 use crate::SolveApp;
@@ -42,6 +43,7 @@ pub enum OpKind {
     Drill,
     Tap,
     Chamfer,
+    Thread,
 }
 
 impl OpKind {
@@ -55,6 +57,7 @@ impl OpKind {
             OpKind::Drill => "machining.op.drill",
             OpKind::Tap => "machining.op.tap",
             OpKind::Chamfer => "machining.op.chamfer",
+            OpKind::Thread => "machining.op.thread",
         }
     }
 
@@ -68,6 +71,7 @@ impl OpKind {
             OpKind::Drill => "ui.manufacture.op.drill",
             OpKind::Tap => "ui.manufacture.op.tap",
             OpKind::Chamfer => "ui.manufacture.op.chamfer",
+            OpKind::Thread => "ui.manufacture.op.thread",
         }
     }
 
@@ -81,6 +85,7 @@ impl OpKind {
             OpKind::Drill => "cmd.ui_manufacture_op_drill",
             OpKind::Tap => "cmd.ui_manufacture_op_tap",
             OpKind::Chamfer => "cmd.ui_manufacture_op_chamfer",
+            OpKind::Thread => "cmd.ui_manufacture_op_thread",
         }
     }
 
@@ -94,11 +99,12 @@ impl OpKind {
             OpKind::Drill => "manufacture.op_drill",
             OpKind::Tap => "manufacture.op_tap",
             OpKind::Chamfer => "manufacture.op_chamfer",
+            OpKind::Thread => "manufacture.op_thread",
         }
     }
 
     fn of_button(id: &str) -> Option<OpKind> {
-        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer].into_iter().find(|kind| kind.button() == id)
+        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer, OpKind::Thread].into_iter().find(|kind| kind.button() == id)
     }
 
     fn takes_stepover(self) -> bool {
@@ -108,6 +114,12 @@ impl OpKind {
     /// A drilling or tapping window: its geometry is holes.
     pub(crate) fn drills(self) -> bool {
         matches!(self, OpKind::Drill | OpKind::Tap)
+    }
+
+    /// Heights as for holes: clearance and retract only, the retract counted from each hole's or
+    /// boss's own top, which the model gives.
+    pub(crate) fn opening_heights(self) -> bool {
+        self.drills() || self == OpKind::Thread
     }
 
     fn takes_ramp(self) -> bool {
@@ -183,6 +195,7 @@ pub struct Operation {
     pub finish_stepdown: String,
     pub drill: DrillUi,
     pub chamfer: ChamferUi,
+    pub(crate) thread: ThreadUi,
     pub(crate) rough: RoughUi,
     /// Linking: stay down in cleared ground, the lift height (empty: none) and whether a lifted
     /// link moves at feed.
@@ -364,6 +377,39 @@ impl Operation {
         app.session.doc.machining.setup(&self.setup).and_then(|s| s.machine.clone())
     }
 
+    /// Switch the merged drilling window between drilling and tapping. The tools offered and
+    /// their cutting data follow; the picked holes and heights stay.
+    fn set_tapping(&mut self, app: &SolveApp, tap: bool) {
+        let kind = if tap { OpKind::Tap } else { OpKind::Drill };
+        if !self.kind.drills() || kind == self.kind {
+            return;
+        }
+        if !self.editing {
+            self.rename_for(app, kind);
+        }
+        // Tapping runs to the bottom of the hole, drilling to the full diameter.
+        self.drill.depth_mode = if tap { 0 } else { 1 };
+        self.kind = kind;
+        self.tools = tools_for(app, kind);
+        self.chosen = 0;
+        self.preset = 0;
+        self.cut = CuttingFields::default();
+        self.fill_from_tool();
+    }
+
+    /// A new operation still under its default name (`3 Drill`) takes the other kind's (`3 Tap`).
+    fn rename_for(&mut self, app: &SolveApp, kind: OpKind) {
+        let old = format!(" {}", app.tr_by_id(self.kind.label()));
+        let Some(mut count) = self.name.strip_suffix(&old).and_then(|n| n.parse::<usize>().ok()) else { return };
+        let label = app.tr_by_id(kind.label()).to_owned();
+        let setup = app.session.doc.machining.setup(&self.setup);
+        let taken = |name: &str| setup.is_some_and(|s| s.operations.iter().any(|op| op.name() == name));
+        while taken(&format!("{count} {label}")) {
+            count += 1;
+        }
+        self.name = format!("{count} {label}");
+    }
+
     /// The tool's diameter and flutes, which the cutting data is worked out for.
     pub(crate) fn tool_size(&self) -> (Option<f64>, Option<u32>) {
         let tool = self.tools.get(self.chosen);
@@ -482,7 +528,7 @@ fn tools_for(app: &SolveApp, kind: OpKind) -> Vec<ToolChoice> {
         OpKind::Face => tools.sort_by_key(|t| of(t) != "face_mill"),
         // Drills first, then what can drill with a warning or centre-drill.
         OpKind::Drill => {
-            tools.retain(|t| !matches!(of(t).as_str(), "tap" | "face_mill"));
+            tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "face_mill"));
             tools.sort_by_key(|t| match of(t).as_str() {
                 "drill" => 0,
                 "spot_drill" => 1,
@@ -491,12 +537,13 @@ fn tools_for(app: &SolveApp, kind: OpKind) -> Vec<ToolChoice> {
             });
         }
         OpKind::Tap => tools.retain(|t| of(t) == "tap"),
+        OpKind::Thread => tools.retain(|t| of(t) == "thread_mill"),
         // Chamfer mills first; spot drills chamfer too.
         OpKind::Chamfer => {
             tools.retain(|t| matches!(of(t).as_str(), "chamfer_mill" | "spot_drill"));
             tools.sort_by_key(|t| of(t) != "chamfer_mill");
         }
-        _ => tools.retain(|t| !matches!(of(t).as_str(), "tap" | "drill" | "spot_drill" | "chamfer_mill")),
+        _ => tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "drill" | "spot_drill" | "chamfer_mill")),
     }
     tools
 }
@@ -546,6 +593,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         finish_stepdown: "0 mm".into(),
         drill: DrillUi::new(kind == OpKind::Tap),
         chamfer: ChamferUi::new(),
+        thread: ThreadUi::new(),
         rough: RoughUi::new(),
         stay_down: false,
         lift_height: String::new(),
@@ -555,7 +603,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     c.heights.refresh(&app.session, levels::params(app, &c, &[]));
     c.fill_from_tool();
     let mut inputs = match kind {
-        OpKind::Drill | OpKind::Tap => hole_inputs(),
+        OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
         OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true)],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
@@ -587,7 +635,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     use solidcraft_engine::doc::machining::CamFaceRef;
     let (faces, seeds): (&[CamFaceRef], &[solidcraft_engine::doc::machining::CamHoleSeed]) = match (op.geometry(), op) {
         (CamGeometry::Faces { faces }, _) => (faces, &[]),
-        (CamGeometry::Holes { seeds, .. }, CamOperation::Drill { .. } | CamOperation::Chamfer { .. }) => (&[], seeds),
+        (CamGeometry::Holes { seeds, .. }, CamOperation::Drill { .. } | CamOperation::Chamfer { .. } | CamOperation::Thread { .. }) => (&[], seeds),
         (CamGeometry::StockTop, CamOperation::Face { .. }) | (CamGeometry::Model, CamOperation::Rough { .. }) => (&[], &[]),
         (CamGeometry::Edges { .. }, CamOperation::Contour { .. }) => (&[], &[]),
         _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
@@ -605,6 +653,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             (if params.cycle == CamDrillCycle::Tap { OpKind::Tap } else { OpKind::Drill }, spindle_rpm, coolant)
         }
         CamOperation::Chamfer { spindle_rpm, coolant, .. } => (OpKind::Chamfer, spindle_rpm, coolant),
+        CamOperation::Thread { spindle_rpm, coolant, .. } => (OpKind::Thread, spindle_rpm, coolant),
     };
     let mut c = Operation {
         kind,
@@ -641,6 +690,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         finish_stepdown: String::new(),
         drill: DrillUi::new(kind == OpKind::Tap),
         chamfer: ChamferUi::new(),
+        thread: ThreadUi::new(),
         rough: RoughUi::new(),
         stay_down: cut.stay_down,
         lift_height: cut.lift_height.as_ref().map_or_else(String::new, |e| length(e.as_str())),
@@ -755,6 +805,16 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             c.outside = params.region == solidcraft_engine::doc::machining::CamClearRegion::Outside;
             c.ramp_angle = "0 deg".into();
         }
+        CamOperation::Thread { params, geometry, .. } => {
+            // A boss is picked by its cylindrical face, a hole by seeds.
+            c.thread = ThreadUi::of(params, !matches!(geometry, CamGeometry::Holes { .. }));
+            c.conventional = !params.climb;
+            if let CamGeometry::Holes { tolerance, excluded, .. } = geometry {
+                c.drill.tolerance = mm(*tolerance);
+                c.drill.excluded = excluded.clone();
+            }
+            c.drill.same_diameter = seeds.iter().any(|s| s.same_diameter) || seeds.is_empty();
+        }
     }
     // The tool the operation uses is the design's own copy; a library tool of that number that
     // differs is offered below it.
@@ -766,7 +826,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         crate::dialogs::named_refill(s, Some(&face.body), &face.name, at, false).or_else(|| crate::dialogs::face_sel_on(s, Some(&face.body), at))
     };
     let mut inputs = match kind {
-        OpKind::Drill | OpKind::Tap => hole_inputs(),
+        OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
         OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true)],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
@@ -806,9 +866,17 @@ pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std
     let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
     host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab })]);
     let points = d.inputs.len().saturating_sub(levels::COUNT);
+    // A thread window's first pick is a hole's wall or a boss, by its type; a boss has no more.
+    let bosses = c.kind == OpKind::Thread && c.thread.external;
+    if c.kind == OpKind::Thread
+        && let Some(main) = d.inputs.first_mut()
+    {
+        main.label = if bosses { "manufacture.thread_bosses" } else { "manufacture.hole_faces" };
+    }
     match c.tab {
+        GEOMETRY if bosses => std::iter::once(0..points.min(1)).collect(),
         GEOMETRY if !(c.kind == OpKind::Face && c.from_stock) && !c.on_part() => std::iter::once(0..points).collect(),
-        HEIGHTS => c.heights.picked(c.kind).map(|row| points + row..points + row + 1).collect(),
+        HEIGHTS => c.heights.picked(c.kind).into_iter().map(|row| points + row..points + row + 1).collect(),
         _ => Vec::new(),
     }
 }
@@ -842,6 +910,7 @@ impl Operation {
         }
         self.rough.texts().into_iter().for_each(fix);
         let (d, ch) = (&mut self.drill, &mut self.chamfer);
+        self.thread.texts().into_iter().for_each(fix);
         for s in [&mut d.breakthrough, &mut d.depth, &mut d.peck, &mut d.chip_retract, &mut d.dwell, &mut d.tolerance, &mut ch.width, &mut ch.tip_offset, &mut ch.angle] {
             fix(s);
         }
@@ -864,12 +933,23 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs:
 fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     match c.tab {
         TOOL if c.kind == OpKind::Rough => choose_tool(app, host, c) | roughing::tool_rows(app, host, c),
+        TOOL if c.kind.drills() => {
+            let types = [tr!(app, "manufacture.drill_type_drill"), tr!(app, "manufacture.drill_type_tap")];
+            let mut tap = c.kind == OpKind::Tap;
+            let entered = host.show([Field::binary("manufacture_drill_type", tr!(app, "manufacture.drill_type"), &mut tap, types)]);
+            c.set_tapping(app, tap);
+            entered | tool_page(app, host, c)
+        }
+        TOOL if c.kind == OpKind::Thread => {
+            let entered = threading::type_row(app, host, c);
+            entered | tool_page(app, host, c)
+        }
         TOOL => tool_page(app, host, c),
         GEOMETRY if c.kind == OpKind::Rough => roughing::geometry_rows(app, host, c, inputs),
         GEOMETRY => geometry_page(app, host, c, inputs),
         HEIGHTS => {
             let entered = levels::rows(app, host, c, inputs);
-            if c.kind.drills() || matches!(c.kind, OpKind::Chamfer | OpKind::Rough) {
+            if c.kind.opening_heights() || matches!(c.kind, OpKind::Chamfer | OpKind::Rough) {
                 return entered;
             }
             entered
@@ -1131,6 +1211,17 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
     if c.kind.drills() {
         return hole_page(app, host, c, inputs, 0, Some(1), Some(2));
     }
+    if c.kind == OpKind::Thread {
+        if !c.thread.external {
+            return hole_page(app, host, c, inputs, 0, Some(1), Some(2));
+        }
+        // No holes to mark in the view.
+        c.drill.holes = None;
+        if picked(inputs, 0).is_empty() {
+            return host.show([Field::hint("manufacture_pick_bosses", tr!(app, "manufacture.thread.pick_bosses"))]);
+        }
+        return false;
+    }
     if c.kind == OpKind::Chamfer {
         let mut entered = false;
         let sides = [tr!(app, "manufacture.outside_edges"), tr!(app, "manufacture.inside_edges")];
@@ -1342,6 +1433,7 @@ fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bo
         k if k.drills() => return drill_steps_page(app, host, c),
         OpKind::Chamfer => return chamfer_steps_page(app, host, c),
         OpKind::Face => return face_steps_page(app, host, c),
+        OpKind::Thread => return threading::steps_page(app, host, c),
         _ => {}
     }
     let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help"))];
@@ -1363,6 +1455,9 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> 
     if c.kind == OpKind::Face {
         return face_options_page(app, host, c);
     }
+    if c.kind == OpKind::Thread {
+        return threading::options_page(app, host, c);
+    }
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
     let mut fields = vec![Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions)];
     if c.kind.takes_ramp() {
@@ -1383,6 +1478,9 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> 
 /// the one of that name).
 pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
     let tool = c.tools.get(c.chosen).ok_or_else(|| tr!(app, "manufacture.no_tool_to_pick").to_owned())?;
+    if c.kind == OpKind::Thread {
+        return thread_commands(app, c, inputs, tool);
+    }
     let faces: Vec<Value> = if c.kind.drills() || c.on_part() {
         Vec::new()
     } else {
@@ -1533,6 +1631,11 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     if c.kind.takes_ramp() {
         params["ramp_angle"] = json!(angle(&c.ramp_angle));
     }
+    Ok(with_tool(tool, c.kind, params))
+}
+
+/// The operation's command, after the one that copies a library tool into the design.
+fn with_tool(tool: &ToolChoice, kind: OpKind, params: Value) -> Vec<(String, Value)> {
     let mut commands = Vec::new();
     // A library tool comes into the design as its own copy before the operation uses it.
     if tool.library {
@@ -1544,8 +1647,55 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         }
         commands.push(("machining.tool.define".to_owned(), Value::Object(define)));
     }
-    commands.push((c.kind.command().to_owned(), params));
-    Ok(commands)
+    commands.push((kind.command().to_owned(), params));
+    commands
+}
+
+/// [`commands`] of a thread milling window: its command takes its own set of parameters.
+fn thread_commands(app: &SolveApp, c: &Operation, inputs: &[SelInput], tool: &ToolChoice) -> Result<Vec<(String, Value)>, String> {
+    let pick = |index: usize| -> Vec<Value> { picked(inputs, index).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect() };
+    let seeds = |index: usize, same: bool| -> Vec<Value> {
+        picked(inputs, index).into_iter().map(|(body, at)| json!({"body": body, "at": at, "same_diameter": same})).collect()
+    };
+    let doc = &app.session.doc;
+    let length = |text: &str| crate::length_input::expression(doc, &decimal(text), ValueKind::Length);
+    let (diameter, flutes) = c.tool_size();
+    let cutting = c.cut.values(diameter, flutes);
+    let rate = |value: Option<f64>, text: &str, what: &str| -> Result<Value, String> {
+        value.or_else(|| number(text)).filter(|v| *v > 0.0).map(|v| json!(format!("{v} mm"))).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+    };
+    let mut params = json!({
+        "setup": c.setup, "name": c.name, "tool": tool.number(),
+        "clearance": length(&c.clearance), "retract": length(&c.retract), "top": "0 mm",
+        "feed": rate(cutting.vf, "", tr!(app, "manufacture.feed"))?,
+        "plunge_feed": rate(None, &c.plunge_feed, tr!(app, "manufacture.plunge_feed"))?,
+        "coolant": c.coolant, "climb": !c.conventional,
+    });
+    c.heights.write(app, c.kind, inputs, &mut params)?;
+    if let Some(rpm) = cutting.n {
+        params["spindle_rpm"] = json!(rpm);
+    }
+    c.thread.write(app, length, &mut params)?;
+    if c.thread.external {
+        let bosses = pick(0);
+        if bosses.is_empty() {
+            return Err(tr!(app, "manufacture.thread.pick_bosses").to_owned());
+        }
+        params["bosses"] = json!(bosses);
+    } else {
+        let holes: Vec<Value> = seeds(0, c.drill.same_diameter).into_iter().chain(seeds(1, false)).collect();
+        if holes.is_empty() {
+            return Err(tr!(app, "manufacture.pick_holes").to_owned());
+        }
+        params["seeds"] = json!(holes);
+        params["excluded"] = json!(c.drill.excluded);
+        params["diameter_tolerance"] = json!(number(&c.drill.tolerance).unwrap_or(0.01));
+        let remove = pick(2);
+        if !remove.is_empty() {
+            params["exclude_seeds"] = json!(remove);
+        }
+    }
+    Ok(with_tool(tool, c.kind, params))
 }
 
 #[cfg(test)]
@@ -1708,6 +1858,96 @@ mod tests {
         let (kind, _) = for_operation(&h.app, &c.name).unwrap();
         let Kind::Manufacture(back) = kind else { panic!("not an operation window") };
         assert!(back.stay_down && back.lift_height == "1 mm" && back.lift_at_feed && back.outside);
+    }
+
+    /// Drilling and tapping share one window: the type switches the offered tools and the command,
+    /// and keeps a default name in step.
+    #[test]
+    fn manufacture_drill_window_switches_between_drill_and_tap() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("solid.hole", json!({"position":[10,10,10],"direction":[0,0,-1],"diameter":6})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]}})).unwrap();
+        h.app.manufacture.library = vec![
+            json!({"number":5,"kind":"drill","diameter":6.0,"flute_length":30.0,"flutes":2,"spindle_rpm":3000.0,"feed":200.0}),
+            json!({"number":6,"kind":"tap","diameter":6.0,"flute_length":20.0,"flutes":3,"pitch":1.0,"spindle_rpm":500.0}),
+        ];
+        let (kind, _) = start(&h.app, "ui.manufacture.op.drill").unwrap();
+        let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
+        assert_eq!((c.kind, c.tools[c.chosen].number(), c.drill.depth_mode), (OpKind::Drill, 5, 1));
+        let drill_name = c.name.clone();
+        c.set_tapping(&h.app, true);
+        assert_eq!((c.kind, c.tools.len(), c.tools[c.chosen].number(), c.drill.depth_mode), (OpKind::Tap, 1, 6, 0));
+        assert_eq!((command(&c), c.cut.n.text.as_str()), ("ui.manufacture.op.tap", "500"));
+        assert_ne!(c.name, drill_name);
+        c.set_tapping(&h.app, false);
+        assert_eq!((c.kind, c.tools[c.chosen].number(), c.name.as_str()), (OpKind::Drill, 5, drill_name.as_str()));
+        // OK writes the tap operation; editing it and switching back replaces it with a drill.
+        c.set_tapping(&h.app, true);
+        let (_, mut inputs) = start(&h.app, "ui.manufacture.op.drill").unwrap();
+        inputs[0].items.push(crate::dialogs::face_sel_on(&h.app.session, None, cad_values::Vec3::new(13.0, 10.0, 5.0)).unwrap());
+        let made = commands(&h.app, &c, &inputs).unwrap();
+        assert_eq!(made.last().unwrap().0, "machining.op.tap");
+        for (id, params) in made {
+            h.app.run(&id, params).unwrap();
+        }
+        let (kind, inputs) = for_operation(&h.app, &c.name).unwrap();
+        let Kind::Manufacture(mut again) = kind else { panic!("not an operation window") };
+        assert!(again.editing && again.kind == OpKind::Tap);
+        again.set_tapping(&h.app, false);
+        assert_eq!(again.name, c.name, "an edited operation keeps its name");
+        assert_eq!(again.drill.depth_mode, 1, "the depth follows the new cycle");
+        for (id, params) in commands(&h.app, &again, &inputs).unwrap() {
+            h.app.run(&id, params).unwrap();
+        }
+        let operations = &h.app.session.doc.machining.setups[0].operations;
+        assert_eq!(operations.len(), 1);
+        assert!(matches!(&operations[0], CamOperation::Drill { params, .. } if params.cycle == CamDrillCycle::Drill));
+    }
+
+    /// The thread window offers only thread mills, makes an internal thread on a picked hole,
+    /// opens again on what it stored, and takes a boss for an external one.
+    #[test]
+    fn manufacture_thread_window_makes_and_edits_threads() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":60,"width":40,"height":20,"body_name":"Block"})).unwrap();
+        h.app.run("solid.hole", json!({"position":[15,20,20],"direction":[0,0,-1],"diameter":8.5,"depth":15,"targets":["Block"]})).unwrap();
+        h.app.run("solid.cylinder", json!({"base":[42,20,20],"radius":5,"height":12,"operation":"join","targets":["Block"]})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,32]})).unwrap();
+        h.app.manufacture.library = vec![
+            json!({"number":3,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0}),
+            json!({"number":7,"kind":"thread_mill","thread_teeth":1,"diameter":6.0,"flute_length":1.5,"neck_length":30.0,"spindle_rpm":4000.0,"feed":300.0}),
+        ];
+        let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.thread").unwrap();
+        let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
+        assert_eq!((c.tools.len(), c.tools[0].number()), (1, 7));
+        assert!(commands(&h.app, &c, &inputs).is_err(), "a hole must be picked");
+        inputs[0].items.push(crate::dialogs::face_sel_on(&h.app.session, None, cad_values::Vec3::new(19.25, 20.0, 12.0)).unwrap());
+        c.thread.length = "10".into();
+        let made = commands(&h.app, &c, &inputs).unwrap();
+        assert_eq!(made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["machining.tool.define", "machining.op.thread"]);
+        for (id, params) in made {
+            h.app.run(&id, params).unwrap();
+        }
+        let (kind, inputs) = for_operation(&h.app, &c.name).unwrap();
+        let Kind::Manufacture(again) = kind else { panic!("not an operation window") };
+        assert!(again.editing && !again.thread.external && again.thread.length == "10 mm" && again.thread.diameter.is_empty());
+        for (id, params) in commands(&h.app, &again, &inputs).unwrap() {
+            h.app.run(&id, params).unwrap();
+        }
+        let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.thread").unwrap();
+        let Kind::Manufacture(mut boss) = kind else { panic!("not an operation window") };
+        boss.thread.external = true;
+        boss.thread.hand = 2;
+        inputs[0].items.push(crate::dialogs::face_sel_on(&h.app.session, None, cad_values::Vec3::new(47.0, 20.0, 26.0)).unwrap());
+        for (id, params) in commands(&h.app, &boss, &inputs).unwrap() {
+            h.app.run(&id, params).unwrap();
+        }
+        let (kind, inputs) = for_operation(&h.app, &boss.name).unwrap();
+        let Kind::Manufacture(back) = kind else { panic!("not an operation window") };
+        assert!(back.thread.external && back.thread.hand == 2);
+        assert_eq!(inputs[0].items.len(), 1);
+        assert_eq!(h.app.session.doc.machining.setups[0].operations.len(), 2);
     }
 
     /// A contour window takes body edges as its geometry, a comma as the decimal separator while

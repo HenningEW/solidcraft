@@ -1,0 +1,38 @@
+{
+  "en": {
+    "CAM MILLING": "CAM MILLING",
+    "DRILLING": "DRILLING",
+    "SIMULATION": "SIMULATION",
+    "Show Toolpaths": "Show Toolpaths",
+    "Simulation": "Simulation",
+    "TOOLS": "TOOLS",
+    "Thread Mill": "Thread Mill",
+    "cmd.ui_manufacture_simulate": "Simulate",
+    "manufacture.drill_type": "Type",
+    "manufacture.drill_type_drill": "Drilling",
+    "manufacture.drill_type_tap": "Tapping",
+    "manufacture.machines.tech_cutting": "Cutting (laser/plasma)",
+    "manufacture.machines.tech_milling": "Milling",
+    "manufacture.machines.tech_printing": "3D printing",
+    "manufacture.machines.tech_turning": "Turning",
+    "manufacture.machines.technologies": "Technologies"
+  },
+  "de": {
+    "CAM MILLING": "CAM FRÄSEN",
+    "DRILLING": "BOHREN",
+    "SIMULATION": "SIMULATION",
+    "Show Toolpaths": "Werkzeugwege anzeigen",
+    "Simulation": "Simulation",
+    "TOOLS": "WERKZEUGE",
+    "Thread Mill": "Gewindefräsen",
+    "cmd.ui_manufacture_simulate": "Simulation",
+    "manufacture.drill_type": "Art",
+    "manufacture.drill_type_drill": "Bohren",
+    "manufacture.drill_type_tap": "Gewindebohren",
+    "manufacture.machines.tech_cutting": "Schneiden (Laser/Plasma)",
+    "manufacture.machines.tech_milling": "Fräsen",
+    "manufacture.machines.tech_printing": "3D-Druck",
+    "manufacture.machines.tech_turning": "Drehen",
+    "manufacture.machines.technologies": "Technologien"
+  }
+}

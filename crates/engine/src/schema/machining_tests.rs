@@ -44,7 +44,7 @@ fn posts_and_machines_reply_with_their_schemas() {
     assert_keys(
         input_schema_for::<MachinesSaveParams>(),
         &[
-            "acceleration", "controller", "coolants", "description", "id", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "tool_positions",
+            "acceleration", "controller", "coolants", "description", "id", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "technologies", "tool_positions",
             "travel_x", "travel_y", "travel_z",
         ],
     );
@@ -99,8 +99,8 @@ fn the_tool_library_keeps_its_tools_in_a_file() {
     assert_keys(
         input_schema_for::<LibrarySaveToolParams>(),
         &[
-            "coolant", "corner_radius", "cutting_speed", "description", "diameter", "entry_angle", "entry_feed_per_tooth", "entry_speed", "feed", "feed_per_tooth", "flute_length", "flutes", "kind", "number",
-            "overall_length", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "tip_angle", "tip_diameter",
+            "coolant", "corner_radius", "cutting_speed", "description", "diameter", "entry_angle", "entry_feed_per_tooth", "entry_speed", "feed", "feed_per_tooth", "flute_length", "flutes", "kind", "neck_diameter", "neck_length", "number",
+            "overall_length", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "thread_teeth", "tip_angle", "tip_diameter",
         ],
     );
     assert_keys(input_schema_for::<LibraryRemoveToolParams>(), &["number", "path"]);

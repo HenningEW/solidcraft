@@ -1199,6 +1199,70 @@ pub struct CamDrillParams {
     pub output: CamDrillOutput,
 }
 
+/// Which way a milled thread turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamThreadHand {
+    Right,
+    Left,
+}
+
+/// Thread milling settings. The geometry says which threads: picked holes are internal threads,
+/// picked cylindrical faces (bosses) external ones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamThreadParams {
+    /// Nominal (major) diameter; absent: from the model's thread, else the ISO metric coarse size
+    /// the hole or boss fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<Expr>,
+    /// Absent: the model's thread's, else the coarse pitch of the diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<Expr>,
+    /// Length of thread from the top; absent: as far as the hole or boss allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<Expr>,
+    /// Absent: the model's thread's, else right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<CamThreadHand>,
+    #[serde(default = "true_val")]
+    pub climb: bool,
+    /// Radial passes to the full depth.
+    #[serde(default = "two_passes")]
+    pub passes: u32,
+    /// Repeats of the last pass.
+    #[serde(default)]
+    pub spring_passes: u32,
+    /// Added to the radial depth.
+    #[serde(default = "zero_mm")]
+    pub allowance: Expr,
+    /// How far outside a boss the lead-in starts.
+    #[serde(default = "lead_mm")]
+    pub lead_clearance: Expr,
+}
+
+fn two_passes() -> u32 {
+    2
+}
+
+fn lead_mm() -> Expr {
+    Expr::new("1 mm")
+}
+
+/// Default thread milling params: climb, two radial passes, sizes from the model.
+pub fn default_thread_params() -> CamThreadParams {
+    CamThreadParams {
+        diameter: None,
+        pitch: None,
+        length: None,
+        hand: None,
+        climb: true,
+        passes: two_passes(),
+        spring_passes: 0,
+        allowance: zero_mm(),
+        lead_clearance: lead_mm(),
+    }
+}
+
 /// Chamfering and deburring settings held as expressions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CamChamferParams {
@@ -1462,6 +1526,17 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         coolant: bool,
     },
+    Thread {
+        name: String,
+        tool: u32,
+        geometry: CamGeometry,
+        params: CamThreadParams,
+        cut: CamCut,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spindle_rpm: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        coolant: bool,
+    },
 }
 
 impl CamOperation {
@@ -1473,7 +1548,8 @@ impl CamOperation {
             | CamOperation::Rough { name, .. }
             | CamOperation::Face { name, .. }
             | CamOperation::Drill { name, .. }
-            | CamOperation::Chamfer { name, .. } => name,
+            | CamOperation::Chamfer { name, .. }
+            | CamOperation::Thread { name, .. } => name,
         }
     }
 
@@ -1485,7 +1561,8 @@ impl CamOperation {
             | CamOperation::Rough { tool, .. }
             | CamOperation::Face { tool, .. }
             | CamOperation::Drill { tool, .. }
-            | CamOperation::Chamfer { tool, .. } => *tool,
+            | CamOperation::Chamfer { tool, .. }
+            | CamOperation::Thread { tool, .. } => *tool,
         }
     }
 
@@ -1497,7 +1574,8 @@ impl CamOperation {
             | CamOperation::Rough { geometry, .. }
             | CamOperation::Face { geometry, .. }
             | CamOperation::Drill { geometry, .. }
-            | CamOperation::Chamfer { geometry, .. } => geometry,
+            | CamOperation::Chamfer { geometry, .. }
+            | CamOperation::Thread { geometry, .. } => geometry,
         }
     }
 
@@ -1509,7 +1587,8 @@ impl CamOperation {
             | CamOperation::Rough { cut, .. }
             | CamOperation::Face { cut, .. }
             | CamOperation::Drill { cut, .. }
-            | CamOperation::Chamfer { cut, .. } => cut,
+            | CamOperation::Chamfer { cut, .. }
+            | CamOperation::Thread { cut, .. } => cut,
         }
     }
 
@@ -1582,6 +1661,22 @@ impl CamOperation {
                 check_expr(&params.tolerance, "tolerance")?;
                 if params.side == CamSide::On {
                     return Err(DocError::Invalid("a chamfer is on the outside or the inside of its outline".into()));
+                }
+                check_spindle(*spindle_rpm)?;
+            }
+            CamOperation::Thread { params, geometry, spindle_rpm, .. } => {
+                if !matches!(geometry, CamGeometry::Holes { .. } | CamGeometry::Faces { .. }) {
+                    return Err(DocError::Invalid("thread milling works on picked holes or cylindrical faces".into()));
+                }
+                for (e, label) in [(&params.diameter, "diameter"), (&params.pitch, "pitch"), (&params.length, "length")] {
+                    if let Some(e) = e {
+                        check_expr(e, label)?;
+                    }
+                }
+                check_expr(&params.allowance, "allowance")?;
+                check_expr(&params.lead_clearance, "lead_clearance")?;
+                if !(1..=20).contains(&params.passes) || params.spring_passes > 10 {
+                    return Err(DocError::Invalid("a thread takes 1 to 20 radial passes and at most 10 spring passes".into()));
                 }
                 check_spindle(*spindle_rpm)?;
             }

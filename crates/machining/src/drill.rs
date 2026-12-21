@@ -33,6 +33,7 @@ pub fn check_tool(tool: &Tool, cycle: CycleKind) -> Result<()> {
             invalid("an end mill can only run the drill, dwell and bore cycles: it does not clear chips from a deep hole")
         }
         (ToolKind::FaceMill, _) => invalid("a face mill cannot drill"),
+        (ToolKind::ThreadMill, _) => invalid("a thread mill cannot drill"),
     }
 }
 

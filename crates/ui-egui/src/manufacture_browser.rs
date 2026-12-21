@@ -44,6 +44,7 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
         CamOperation::Drill { params, .. } if params.cycle == CamDrillCycle::Tap => "cam_tap",
         CamOperation::Drill { .. } => "cam_drill",
         CamOperation::Chamfer { .. } => "cam_chamfer",
+        CamOperation::Thread { .. } => "cam_tap",
     }
 }
 

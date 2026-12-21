@@ -24,6 +24,28 @@ pub struct Coolants {
     pub through_tool: bool,
 }
 
+/// The manufacturing technologies a machine supports. A machine without the field (an older
+/// file) mills only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Technologies {
+    #[serde(default)]
+    pub milling: bool,
+    #[serde(default)]
+    pub turning: bool,
+    /// Laser or plasma cutting.
+    #[serde(default)]
+    pub cutting: bool,
+    /// 3D printing.
+    #[serde(default)]
+    pub printing: bool,
+}
+
+impl Default for Technologies {
+    fn default() -> Self {
+        Technologies { milling: true, turning: false, cutting: false, printing: false }
+    }
+}
+
 /// One machine: what it is, which post writes its code, and what it can do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +76,8 @@ pub struct Machine {
     /// Places in the tool changer; 0 changes tools by hand.
     pub tool_positions: u32,
     pub coolants: Coolants,
+    /// What the machine can do: milling, turning, cutting, 3D printing.
+    pub technologies: Technologies,
 }
 
 /// A name that can be a file name stem or a key: no separators, no dots, not empty.
@@ -112,6 +136,9 @@ impl Machine {
             {
                 return invalid(format!("{what} must be a positive number"));
             }
+        }
+        if self.technologies == (Technologies { milling: false, turning: false, cutting: false, printing: false }) {
+            return invalid("a machine supports at least one technology");
         }
         if self.tool_positions > 999 {
             return invalid("a tool changer has at most 999 positions");
@@ -201,6 +228,18 @@ mod tests {
         assert_eq!(list.machine("b").map(Machine::axes_label).as_deref(), Some("3+1 (A)"));
         assert!(list.remove("a") && !list.remove("a"));
         list.validate().unwrap();
+    }
+
+    #[test]
+    fn a_machine_file_without_technologies_mills_only() {
+        let list: MachineLibrary = serde_json::from_str(r#"{"format":1,"machines":[{"id":"a","name":"Mill"}]}"#).unwrap();
+        list.validate().unwrap();
+        assert_eq!(list.machines[0].technologies, Technologies { milling: true, turning: false, cutting: false, printing: false });
+        let mut none = Machine::new("a", "x");
+        none.technologies.milling = false;
+        assert!(none.validate().is_err());
+        none.technologies.cutting = true;
+        none.validate().unwrap();
     }
 
     #[test]

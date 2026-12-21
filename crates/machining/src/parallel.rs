@@ -47,7 +47,8 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     }
     points = 0;
     for chain in chains(rings, ae) {
-        for path in spiral(chain, climb, at, &free, r, ae) {
+        for mut path in spiral(chain, climb, at, &free, r, ae) {
+            keep_off(&mut path, ground, r);
             points += emit(path, Run::Spiral, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds);
         }
     }
@@ -76,7 +77,8 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
         let mut all = chains(rings, ae);
         while !all.is_empty() {
             let pick = at.map_or(0, |p| all.iter().enumerate().min_by(|a, b| near(&a.1[0], p).total_cmp(&near(&b.1[0], p))).map_or(0, |(i, _)| i));
-            for path in spiral(all.remove(pick), climb, at, &free, r, ae) {
+            for mut path in spiral(all.remove(pick), climb, at, &free, r, ae) {
+                keep_off(&mut path, ground, r);
                 cut_any |= emit(path, Run::Spiral, climb, &mut at, &mut moves, &mut between, cut, &mut left, &free, r, ae, bounds) > 0;
             }
         }
@@ -119,6 +121,22 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     }
     between.resize(moves.len(), false);
     Ok(if moves.is_empty() { None } else { Some((Toolpath { moves }, between)) })
+}
+
+/// Moves every point nearer to the walls of `ground` than the cutter's radius straight out to it.
+fn keep_off(path: &mut [Vec2], ground: &Shape, r: f64) {
+    let h = 1e-4 * r;
+    for p in path {
+        for _ in 0..4 {
+            let d = signed(ground, *p);
+            if d >= r - 1e-4 {
+                break;
+            }
+            let slope = Vec2::new(signed(ground, *p + Vec2::new(h, 0.0)) - d, signed(ground, *p + Vec2::new(0.0, h)) - d);
+            let Some(out) = slope.normalized() else { break };
+            *p += out * (r - d);
+        }
+    }
 }
 
 /// Most nodes of the grid the step loops are read from.
@@ -397,10 +415,10 @@ fn spiral(chain: Vec<Vec<Vec2>>, climb: bool, at: Option<Vec2>, free: &dyn Fn(Ve
         let next = loops.get(k + 1);
         // Where the loops part (one side of a break through, a tip that drew back), the start moves along the loop
         // to where the next one runs close by.
-        if let Some(next) = next
+        if out.is_empty()
+            && let Some(next) = next
             && !crossing(lp, next, start, cross, free, ae)
             && let Some(found) = lp.iter().copied().filter(|q| crossing(lp, next, *q, cross, free, ae)).min_by(|a, b| a.dist(start).total_cmp(&b.dist(start)))
-            && out.is_empty()
         {
             start = found;
         }
@@ -411,7 +429,7 @@ fn spiral(chain: Vec<Vec<Vec2>>, climb: bool, at: Option<Vec2>, free: &dyn Fn(Ve
                 let span = cross.min(0.5 * total).max(1e-6);
                 for (q, s) in &way {
                     let t = ((s - (total - span)) / span).clamp(0.0, 1.0);
-                    out.push(q.lerp(onto(next, *q).1, t * t * (3.0 - 2.0 * t)));
+                    out.push(if t > 0.0 { q.lerp(onto(next, *q).1, t * t * (3.0 - 2.0 * t)) } else { *q });
                 }
                 start = onto(next, start).1;
             }

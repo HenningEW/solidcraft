@@ -29,27 +29,33 @@ struct Kind {
     pitch: bool,
     /// A ball end mill's radius is half its diameter: shown, not typed.
     ball: bool,
+    /// A thread mill: teeth, neck diameter and neck length.
+    thread: bool,
 }
 
 /// The editor's tab symbols; the words stay the hover text.
 const TAB_ICONS: [&str; 2] = ["cam_tab_tool", "cam_tab_cutting"];
 
 /// The kinds a tool can be, in the order the type list shows them.
-const KINDS: [Kind; 8] = [
-    Kind { id: "flat_endmill", label: "manufacture.flat_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false },
-    Kind { id: "bull_endmill", label: "manufacture.bull_endmill", corner_radius: true, tip_angle: None, tip_diameter: false, pitch: false, ball: false },
-    Kind { id: "ball_endmill", label: "manufacture.ball_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: true },
-    Kind { id: "chamfer_mill", label: "manufacture.chamfer_mill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: true, pitch: false, ball: false },
-    Kind { id: "face_mill", label: "manufacture.face_mill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false },
-    Kind { id: "drill", label: "manufacture.drill", corner_radius: false, tip_angle: Some(118.0), tip_diameter: false, pitch: false, ball: false },
-    Kind { id: "spot_drill", label: "manufacture.spot_drill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: false, pitch: false, ball: false },
-    Kind { id: "tap", label: "manufacture.tap", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false },
+const KINDS: [Kind; 9] = [
+    Kind { id: "flat_endmill", label: "manufacture.flat_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false },
+    Kind { id: "bull_endmill", label: "manufacture.bull_endmill", corner_radius: true, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false },
+    Kind { id: "ball_endmill", label: "manufacture.ball_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: true, thread: false },
+    Kind { id: "chamfer_mill", label: "manufacture.chamfer_mill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: true, pitch: false, ball: false, thread: false },
+    Kind { id: "face_mill", label: "manufacture.face_mill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false },
+    Kind { id: "drill", label: "manufacture.drill", corner_radius: false, tip_angle: Some(118.0), tip_diameter: false, pitch: false, ball: false, thread: false },
+    Kind { id: "spot_drill", label: "manufacture.spot_drill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: false, pitch: false, ball: false, thread: false },
+    Kind { id: "tap", label: "manufacture.tap", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false, thread: false },
+    Kind { id: "thread_mill", label: "manufacture.thread_mill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false, thread: true },
 ];
 
 /// The keys of a tool as `machining.tool.define` takes them: what a library tool is copied with.
 pub(crate) const TOOL_KEYS: &[&str] = &[
     "number",
     "kind",
+    "thread_teeth",
+    "neck_diameter",
+    "neck_length",
     "diameter",
     "flute_length",
     "description",
@@ -88,6 +94,26 @@ fn text(tool: &Value, key: &str) -> String {
     tool[key].as_f64().map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
 }
 
+/// A stored value as it is edited: in full, so that saving does not round it.
+fn exact(tool: &Value, key: &str) -> String {
+    tool[key].as_f64().map(|v| v.to_string()).unwrap_or_default()
+}
+
+/// The cutting data keys a [`CutDraft`] writes, besides the coolant.
+const CUT_KEYS: &[&str] = &[
+    "cutting_speed",
+    "feed_per_tooth",
+    "spindle_rpm",
+    "feed",
+    "plunge_feed",
+    "hmax",
+    "stepdown",
+    "stepover",
+    "entry_speed",
+    "entry_feed_per_tooth",
+    "entry_angle",
+];
+
 /// One set of cutting data as it is typed: the tool's general one, or a preset for a material.
 #[derive(Clone, Debug, Default)]
 struct CutDraft {
@@ -106,6 +132,8 @@ struct CutDraft {
     stepdown: String,
     stepover: String,
     coolant: bool,
+    /// The data these rows were filled from.
+    stored: Value,
 }
 
 impl CutDraft {
@@ -121,14 +149,15 @@ impl CutDraft {
                 n: data["spindle_rpm"].as_f64(),
                 vf: data["feed"].as_f64(),
             }),
-            plunge_feed: text(data, "plunge_feed"),
-            hmax: text(data, "hmax"),
-            entry_speed: text(data, "entry_speed"),
-            entry_feed_per_tooth: text(data, "entry_feed_per_tooth"),
-            entry_angle: text(data, "entry_angle"),
-            stepdown: text(data, "stepdown"),
-            stepover: text(data, "stepover"),
+            plunge_feed: exact(data, "plunge_feed"),
+            hmax: exact(data, "hmax"),
+            entry_speed: exact(data, "entry_speed"),
+            entry_feed_per_tooth: exact(data, "entry_feed_per_tooth"),
+            entry_angle: exact(data, "entry_angle"),
+            stepdown: exact(data, "stepdown"),
+            stepover: exact(data, "stepover"),
             coolant: data["coolant"].as_bool().unwrap_or(false),
+            stored: data.clone(),
         }
     }
 
@@ -143,12 +172,18 @@ impl CutDraft {
             }
         }
         let cutting = self.cut.values(size.0, size.1);
-        for (key, value) in [("cutting_speed", cutting.vc), ("feed_per_tooth", cutting.fz), ("spindle_rpm", cutting.n), ("feed", cutting.vf)] {
+        // The rows round what they show (to these decimals): an untouched value keeps its own.
+        for (key, value, decimals) in [("cutting_speed", cutting.vc, 1), ("feed_per_tooth", cutting.fz, 4), ("spindle_rpm", cutting.n, 0), ("feed", cutting.vf, 1)] {
             if let Some(value) = value {
-                params[key] = json!(value);
+                let half = 0.5 * 10f64.powi(-decimals) + 1e-9;
+                let kept = self.stored[key].as_f64().filter(|stored| (stored - value).abs() <= half);
+                params[key] = json!(kept.unwrap_or(value));
             }
         }
-        params["coolant"] = json!(self.coolant);
+        // A tool that says nothing about coolant keeps saying nothing.
+        if self.coolant || self.stored["coolant"].is_boolean() {
+            params["coolant"] = json!(self.coolant);
+        }
         Ok(())
     }
 }
@@ -172,6 +207,12 @@ struct Draft {
     tip_angle: String,
     tip_diameter: String,
     pitch: String,
+    thread_teeth: String,
+    neck_diameter: String,
+    neck_length: String,
+    /// The tool these rows were filled from (null for a new one): what the editor does not show
+    /// for its kind is saved as it was.
+    stored: Value,
     /// The general cutting data first, then the presets.
     sets: Vec<CutDraft>,
     /// The set the cutting data page shows.
@@ -198,6 +239,10 @@ impl Draft {
             tip_angle: String::new(),
             tip_diameter: String::new(),
             pitch: String::new(),
+            thread_teeth: String::new(),
+            neck_diameter: String::new(),
+            neck_length: String::new(),
+            stored: Value::Null,
             sets: vec![CutDraft::default()],
             set: 0,
         }
@@ -208,15 +253,19 @@ impl Draft {
             number: tool["number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
             kind: kind_index(tool["kind"].as_str().unwrap_or_default()),
             description: tool["description"].as_str().unwrap_or_default().to_owned(),
-            diameter: text(tool, "diameter"),
-            flute_length: text(tool, "flute_length"),
-            overall_length: text(tool, "overall_length"),
-            shank_diameter: text(tool, "shank_diameter"),
+            diameter: exact(tool, "diameter"),
+            flute_length: exact(tool, "flute_length"),
+            overall_length: exact(tool, "overall_length"),
+            shank_diameter: exact(tool, "shank_diameter"),
             flutes: tool["flutes"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
-            corner_radius: text(tool, "corner_radius"),
-            tip_angle: text(tool, "tip_angle"),
-            tip_diameter: text(tool, "tip_diameter"),
-            pitch: text(tool, "pitch"),
+            corner_radius: exact(tool, "corner_radius"),
+            tip_angle: exact(tool, "tip_angle"),
+            tip_diameter: exact(tool, "tip_diameter"),
+            pitch: exact(tool, "pitch"),
+            thread_teeth: tool["thread_teeth"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            neck_diameter: exact(tool, "neck_diameter"),
+            neck_length: exact(tool, "neck_length"),
+            stored: tool.clone(),
             sets: std::iter::once(CutDraft::of(tool)).chain(tool["presets"].as_array().into_iter().flatten().map(CutDraft::of)).collect(),
             set: 0,
         }
@@ -240,13 +289,37 @@ impl Draft {
     fn params(&self, app: &SolveApp) -> Result<Value, String> {
         let number = |text: &str, what: &str| positive(app, text, what);
         let kind = KINDS.get(self.kind).unwrap_or(&KINDS[0]);
-        let mut params = json!({
-            "number": number(&self.number, tr!(app, "manufacture.library.number"))? as u64,
-            "kind": kind.id,
-            "diameter": number(&self.diameter, tr!(app, "manufacture.library.diameter"))?,
-            "flute_length": number(&self.flute_length, tr!(app, "manufacture.library.flute_length"))?,
-            "description": self.description.trim(),
-        });
+        // Start from the stored tool while its kind stays, and take out every value a row holds: a
+        // cleared row then removes its value, and what has no row here stays.
+        let mut params = match &self.stored {
+            Value::Object(stored) if stored.get("kind").and_then(Value::as_str) == Some(kind.id) => {
+                let mut kept = stored.clone();
+                kept.retain(|key, value| !value.is_null() && TOOL_KEYS.contains(&key.as_str()));
+                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter"]) {
+                    kept.remove(key);
+                }
+                for (key, shown) in [
+                    ("corner_radius", kind.corner_radius),
+                    ("tip_angle", kind.tip_angle.is_some()),
+                    ("tip_diameter", kind.tip_diameter),
+                    ("pitch", kind.pitch),
+                    ("thread_teeth", kind.thread),
+                    ("neck_diameter", kind.thread),
+                    ("neck_length", kind.thread),
+                ] {
+                    if shown {
+                        kept.remove(key);
+                    }
+                }
+                Value::Object(kept)
+            }
+            _ => json!({}),
+        };
+        params["number"] = json!(number(&self.number, tr!(app, "manufacture.library.number"))? as u64);
+        params["kind"] = json!(kind.id);
+        params["diameter"] = json!(number(&self.diameter, tr!(app, "manufacture.library.diameter"))?);
+        params["flute_length"] = json!(number(&self.flute_length, tr!(app, "manufacture.library.flute_length"))?);
+        params["description"] = json!(self.description.trim());
         let mut presets = Vec::new();
         for (i, set) in self.sets.iter().enumerate() {
             if i == 0 {
@@ -272,13 +345,24 @@ impl Draft {
             ("tip_angle", &self.tip_angle, "manufacture.library.tip_angle", kind.tip_angle.is_some()),
             ("tip_diameter", &self.tip_diameter, "manufacture.library.tip_diameter", kind.tip_diameter),
             ("pitch", &self.pitch, "manufacture.library.pitch", kind.pitch),
+            ("neck_diameter", &self.neck_diameter, "manufacture.library.neck_diameter", kind.thread),
+            ("neck_length", &self.neck_length, "manufacture.library.neck_length", kind.thread),
         ];
         for (key, value, what, used) in optional {
             if !used || value.trim().is_empty() {
                 continue;
             }
-            let parsed = number(value, app.tr_by_id(what))?;
+            // A sharp corner and a pointed tip are 0.
+            let zero = matches!(key, "corner_radius" | "tip_diameter") && crate::dialogs_manufacture::number(value) == Some(0.0);
+            let parsed = if zero { 0.0 } else { number(value, app.tr_by_id(what))? };
             params[key] = if key == "flutes" { json!(parsed as u64) } else { json!(parsed) };
+        }
+        // Never guessed: thread milling steps the cutter by its teeth.
+        if kind.thread {
+            let teeth = crate::dialogs_manufacture::number(&self.thread_teeth)
+                .filter(|n| (1.0..=1000.0).contains(n) && n.fract() == 0.0)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.library.thread_teeth")).to_owned())?;
+            params["thread_teeth"] = json!(teeth as u32);
         }
         Ok(params)
     }
@@ -690,6 +774,11 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
     if kind.pitch {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.pitch"), &mut d.pitch, "mm");
     }
+    if kind.thread {
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.thread_teeth"), &mut d.thread_teeth, "");
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.neck_diameter"), &mut d.neck_diameter, "mm");
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.neck_length"), &mut d.neck_length, "mm");
+    }
 }
 
 impl Draft {
@@ -845,6 +934,33 @@ mod tests {
         again.set = 1;
         again.remove_preset();
         assert_eq!((again.sets.len(), again.set), (1, 0));
+    }
+
+    /// Opening a stored tool and saving it again keeps every value, shown in the editor or not.
+    #[test]
+    fn manufacture_library_editor_keeps_every_field() {
+        let h = Harness::new();
+        let tool = json!({
+            "number": 4, "kind": "thread_mill", "diameter": 6.0, "flute_length": 4.5, "description": "M10", "flutes": 3,
+            "thread_teeth": 3, "pitch": 1.5, "neck_diameter": 4.2, "neck_length": 20.0, "spindle_rpm": 4000.0, "feed": 72.0,
+            "plunge_feed": 100.0, "stepdown": 1.0, "stepover": 0.5, "cutting_speed": 75.4, "feed_per_tooth": 0.006, "hmax": 0.012_345,
+            "entry_speed": 60.0, "entry_feed_per_tooth": 0.004, "entry_angle": 3.0, "coolant": false, "overall_length": 57.0,
+            "shank_diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0, "tip_diameter": 1.0,
+            "presets": [{"name": "Alu", "material": "aluminium", "trochoidal": false, "feed_per_tooth": 0.01234, "spindle_rpm": 8000.0}],
+        });
+        assert_eq!(tool.as_object().unwrap().len(), TOOL_KEYS.len(), "every key of a tool is covered");
+        let saved = Draft::of(&tool).params(&h.app).unwrap();
+        for key in TOOL_KEYS.iter().filter(|key| **key != "presets") {
+            assert_eq!(saved[*key], tool[*key], "{key}");
+        }
+        for (key, value) in tool["presets"][0].as_object().unwrap() {
+            assert_eq!(&saved["presets"][0][key], value, "preset {key}");
+        }
+        let mut draft = Draft::of(&tool);
+        draft.neck_length = String::new();
+        assert!(draft.params(&h.app).unwrap().get("neck_length").is_none(), "a cleared row removes its value");
+        draft.thread_teeth = String::new();
+        assert!(draft.params(&h.app).is_err(), "a thread mill needs its teeth");
     }
 
     #[test]

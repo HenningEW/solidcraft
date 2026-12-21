@@ -45,7 +45,7 @@ impl Done {
     fn cut(&self, field: &mut Field, bores: bool) -> Found<()> {
         for (path, tool, drills) in &self.paths {
             // The shape of a tap or a spot drill is no bore to go down in.
-            if (*drills || !bores) && tool.kind != ToolKind::Tap {
+            if (*drills || !bores) && !matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill) {
                 field.run(path, tool).map_err(|e| e.to_string())?;
             }
         }
@@ -261,7 +261,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
     let mut warnings: Vec<String> = data.notes.iter().filter_map(|n| note(*n)).map(String::from).collect();
     if let Some(first) = made.tight.first() {
         warnings.push(format!(
-            "no room to wind down into the material in {} places, first near X{:.0} Y{:.0} Z{:.0}: they are left standing, rough them with a smaller tool",
+            "no room to wind down into the material in {} places, first near X{:.0} Y{:.0} Z{:.0}: they and what lies below them are left standing, rough them with a smaller tool",
             made.tight.len(),
             first.x,
             first.y,
@@ -269,7 +269,8 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         ));
     }
     if made.dives > 0 {
-        warnings.push(format!("the cutter goes straight down into material in {} places: do not run this path", made.dives));
+        // A defect of the planner, never a path to run.
+        return Err(format!("the cutter would go straight down into material in {} places: no path is made (check the stock's top and what earlier operations left)", made.dives));
     }
     if made.missed > 0.0 {
         warnings.push(format!("material is left standing that this tool could reach ({:.0} mm² over all depths): check the path, or rough the rest with another operation", made.missed.max(1.0)));

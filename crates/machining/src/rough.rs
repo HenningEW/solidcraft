@@ -87,7 +87,20 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
             stepdown: (level.above - level.z) * 1.001,
             ..*cut
         };
-        if level.open {
+        let mut blocked = false;
+        if level.open && let Some(outline) = outline {
+            for region in open_ground(level, outline, tool, params)? {
+                blocked |= under_left(&region, field, level.above, tool, params, &out.tight)?;
+            }
+        }
+        if blocked && let Some(outline) = outline {
+            out.skipped += 1;
+            // Reported with its size: whatever follows this operation meets it in full.
+            for region in open_ground(level, outline, tool, params)? {
+                out.missed += missed(&region, field, level.z, tool, params)?;
+            }
+        }
+        if level.open && !blocked {
             let outline = outline.ok_or_else(|| CamError::Invalid("clearing from outside needs the stock".into()))?;
             let planned = around(level, outline, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             #[cfg(test)]
@@ -110,6 +123,11 @@ pub fn rough(levels: &[RoughLevel], outline: Option<&Region2>, field: &mut Field
         }
         let pockets = prepare_stock(&fit_arcs(&level.pockets, params.tolerance), params.stock_to_leave, params.tolerance)?;
         for region in &pockets {
+            if under_left(region, field, level.above, tool, params, &out.tight)? {
+                out.skipped += 1;
+                out.missed += missed(region, field, level.z, tool, params)?;
+                continue;
+            }
             let tight_before = out.tight.len();
             let planned = inside(region, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             let some = planned.is_some();
@@ -182,6 +200,19 @@ fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut F
     Ok(())
 }
 
+/// Notes a place with no way down, once.
+fn note_tight(tight: &mut Vec<Vec3>, at: Vec2, z: f64, r: f64) {
+    if !tight.iter().any(|t| Vec2::new(t.x, t.y).dist(at) < 2.0 * r && (t.z - z).abs() < 1e-6) {
+        tight.push(at.extend(z));
+    }
+}
+
+/// Whether an area was left standing higher up over `region`: then a level below `above` would cut there
+/// more than its own depth, or go down through it.
+fn under_left(region: &Region2, field: &Field, above: f64, tool: &Tool, params: &ClearParams, tight: &[Vec3]) -> Result<bool> {
+    Ok(!tight.is_empty() && missed(region, field, above, tool, params)? > 0.0)
+}
+
 /// The material above `z` in `region` that the cutter's centre could stand over (mm²).
 fn missed(region: &Region2, field: &Field, z: f64, tool: &Tool, params: &ClearParams) -> Result<f64> {
     let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
@@ -246,6 +277,10 @@ fn planned(
     }
     let (path, own) = match made {
         Ok(made) => made,
+        Err(CamError::NoRoom(x, y)) => {
+            note_tight(tight, Vec2::new(x, y), cut.heights.bottom, r);
+            return Ok(None);
+        }
         // No room for the cutter: a wider one leaves such areas all the time.
         Err(CamError::Invalid(_)) if !fresh || shape.offset(r).is_ok_and(|walls| walls.is_empty()) => return Ok(None),
         Err(e) => return Err(e),
@@ -422,9 +457,7 @@ fn soften(path: &Toolpath, free: &dyn Fn(Vec2) -> bool, stock: &Stock, r: f64, e
             // Into material only along a helix; where there is no room for one the whole area is left and reported.
             _ if room >= 0.1 * r => EntryKind::Helix,
             _ => {
-                if !tight.iter().any(|t| Vec2::new(t.x, t.y).dist(end) < 2.0 * r && (t.z - low.z).abs() < 1e-6) {
-                    tight.push(end.extend(low.z));
-                }
+                note_tight(tight, end, low.z, r);
                 return Ok(None);
             }
         };
@@ -972,12 +1005,48 @@ mod tests {
                     }
                     let p = Vec2::new(q.x, q.y);
                     for part in parts {
-                        assert!(!part.inside(p, 0.01) && part.dist(p) > 5.9, "{from:?} -> {to:?} is too near a part at {p:?}");
+                        // Chords of the loops (step 0.9 mm) sag 0.9² / (8·6) = 0.017 mm towards a corner of radius 6.
+                        assert!(!part.inside(p, 0.01) && part.dist(p) > 5.97, "{from:?} -> {to:?} is too near a part at {p:?}");
                     }
                 }
             }
             pos = Some(to);
         }
+    }
+
+    /// The loops are read from a grid, which may run a little inside a wall between its nodes; every point of
+    /// the path still keeps the cutter's radius from the part.
+    #[test]
+    fn the_points_of_the_loops_keep_the_radius_from_a_part() {
+        let tool = mill(12.0);
+        let part = disc(350.0, 250.0, 2.0);
+        let outline = round_rect(0.0, 0.0, 800.0, 600.0, 0.5);
+        let heights = Heights { clearance: 20.0, retract: 12.0, top: 5.0, bottom: 0.0 };
+        let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 6.0, link: Default::default() };
+        let levels = [RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![part.clone()], open: true }];
+        let mut field = Field::new(Vec3::new(0.0, 0.0, -1.0), Vec3::new(800.0, 600.0, 5.0), 3.0).unwrap();
+        let params = ClearParams { max_angle: Some(90.0_f64.to_radians()), ..Default::default() };
+        let made = rough(&levels, Some(&outline), &mut field, &tool, &params, &Entry::default(), &one).unwrap();
+        let shape = Shape::from_regions(std::slice::from_ref(&part), 0.001).unwrap();
+        for to in made.path.moves.iter().filter_map(Move::target).filter(|to| to.z < 4.0) {
+            let p = Vec2::new(to.x, to.y);
+            assert!(!shape.inside(p, 0.001) && shape.dist(p) > 5.9995, "{to:?} is {:.4} from the part", shape.dist(p));
+        }
+    }
+
+    #[test]
+    fn what_was_left_standing_higher_up_is_not_cut_into_from_below() {
+        let tool = mill(6.0);
+        let pocket = round_rect(0.0, 0.0, 30.0, 20.0, 3.0);
+        let field = Field::new(Vec3::new(0.0, 0.0, -10.0), Vec3::new(30.0, 20.0, 0.0), 3.0).unwrap();
+        let params = ClearParams::default();
+        let tight = [Vec3::new(15.0, 10.0, -5.0)];
+        // All still up to z 0: a level below -5 would go through the 5 mm that were to be gone.
+        assert!(under_left(&pocket, &field, -5.0, &tool, &params, &tight).unwrap());
+        // Nothing above the level before: the material there is this level's own.
+        assert!(!under_left(&pocket, &field, 0.0, &tool, &params, &tight).unwrap());
+        // Without an area left out, slivers from above do not stop the levels below.
+        assert!(!under_left(&pocket, &field, -5.0, &tool, &params, &[]).unwrap());
     }
 
     /// The test part "Frästest" (base 75 x 50 x 10 with a disc and a block on top, 42CrMo4, D12), measured

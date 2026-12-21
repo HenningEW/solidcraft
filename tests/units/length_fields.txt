@@ -564,6 +564,17 @@ joint.edit .offset LengthExpr
 joint.edit .offset_x LengthExpr
 joint.edit .offset_y LengthExpr
 joint.edit .translate_world Point3
+machining.op.thread .allowance LengthExpr
+machining.op.thread .bottom LengthExpr
+machining.op.thread .clearance LengthExpr
+machining.op.thread .diameter LengthExpr
+machining.op.thread .lead_clearance LengthExpr
+machining.op.thread .length LengthExpr
+machining.op.thread .lift_height LengthExpr
+machining.op.thread .pitch LengthExpr
+machining.op.thread .retract LengthExpr
+machining.op.thread .stepdown LengthExpr
+machining.op.thread .top LengthExpr
 markup.add .at Point3
 markup.edit .at Point3
 mesh.convert .tolerance LengthExpr

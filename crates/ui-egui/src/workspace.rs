@@ -51,7 +51,7 @@ pub const DRAWING_TABS: &[&str] = &["DRAWING LAYOUT", "DRAWING ANNOTATE", "DRAWI
 
 /// The Manufacture workspace's tabs, in the order of the work (fork). They show only while the
 /// workspace does; Design's tabs are hidden meanwhile.
-pub const MANUFACTURE_TABS: &[&str] = &["CAM MILLING", "CAM OUTPUT"];
+pub const MANUFACTURE_TABS: &[&str] = &["CAM MILLING"];
 
 pub fn manufacture_tab(tab: &str) -> bool {
     MANUFACTURE_TABS.contains(&tab)
@@ -69,7 +69,6 @@ pub fn tab_label(tab: &str) -> &str {
         "DRAWING PARTS" => "Parts & Tables",
         "DRAWING REVIEW" => "Review",
         "CAM MILLING" => "Milling",
-        "CAM OUTPUT" => "Output",
         _ => tab.strip_prefix("RENDER ").unwrap_or(tab),
     }
 }
@@ -423,7 +422,6 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
     tab_style("CAM MILLING", AccentRamp::Main, None),
-    tab_style("CAM OUTPUT", AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
     tab_style("RENDER APPEARANCE", AccentRamp::Render, None),
     tab_style("RENDER SCENE", AccentRamp::Render, None),
@@ -732,6 +730,10 @@ pub const AGENT_ONLY: &[&str] = &[
     "sketch.spline.fit_tolerance",
     "surface.offset_curve",
     "view.toolbar_reset_all",
+    // Fork: adaptive clearing is replaced by roughing, and tapping is a choice in the drilling
+    // window. Both stay as commands: stored operations are still edited through them.
+    "ui.manufacture.op.adaptive",
+    "ui.manufacture.op.tap",
 ];
 
 pub const SECTIONS: &[Section] = &[
@@ -755,20 +757,16 @@ pub const SECTIONS: &[Section] = &[
         tab: "CAM MILLING",
         panel: "2D",
         promoted: 6,
-        ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.adaptive", "ui.manufacture.op.chamfer"],
+        ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.chamfer"],
     },
-    Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.tap"] },
+    Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
+    Section { tab: "CAM MILLING", panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] },
+    Section { tab: "CAM MILLING", panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] },
     Section {
         tab: "CAM MILLING",
         panel: "TOOLS",
         promoted: 3,
         ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
-    },
-    Section {
-        tab: "CAM OUTPUT",
-        panel: "POST",
-        promoted: 1,
-        ids: &["ui.manufacture.post"],
     },
     Section {
         tab: "DRAWING LAYOUT",
@@ -1230,6 +1228,7 @@ const LEGACY_RENDER_SECTIONS: &[Section] = &[
 /// retain the engine label. Route these through `tr_label`, like other UI labels.
 pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("ui.manufacture.setup", "Setup"),
+    ("ui.manufacture.op.thread", "Thread Mill"),
     ("ui.manufacture.materials", "Materials"),
     ("render.batch", "All Shots"),
     ("render.cancel", "Cancel"),
@@ -2348,7 +2347,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 20] = [
+        let tabs: [(&str, Slots, Option<&str>); 19] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -2364,7 +2363,6 @@ mod tests {
             ("MANAGE", main, None),
             ("VIEW", main, None),
             ("CAM MILLING", main, None),
-            ("CAM OUTPUT", main, None),
             ("RENDER", render, None),
             ("RENDER APPEARANCE", render, None),
             ("RENDER SCENE", render, None),
@@ -3402,6 +3400,13 @@ mod tests {
     /// No ribbon panel offers an agent-only command, even one whose spec names a ribbon place:
     /// Offset Curve is placed under SURFACE/CREATE but has no dialog yet, so a button could only
     /// fail. Agents, scripts and MCP still run it.
+    /// Fork: one Manufacture tab, its groups in the order of the work, the libraries last.
+    #[test]
+    fn manufacture_ribbon_follows_the_order_of_the_work() {
+        assert_eq!(MANUFACTURE_TABS, ["CAM MILLING"]);
+        assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+    }
+
     #[test]
     fn agent_only_commands_are_on_no_ribbon_panel() {
         let specs = solidcraft_engine_app::command_specs();

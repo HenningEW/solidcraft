@@ -3,7 +3,7 @@
 //! writes its code and says what it can do (axes, travel, speeds, changer, coolant).
 
 use serde_json::{Value, json};
-use solidcraft_machining::{Coolants, Machine, MachineLibrary, valid_key};
+use solidcraft_machining::{Coolants, Machine, MachineLibrary, Technologies, valid_key};
 
 use super::CommandSpec;
 use super::machining_files::Library;
@@ -33,7 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); \
-             tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool} → adds the machine or replaces the one with its id",
+             tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool}; technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.machines.remove", "Remove Machine", crate::checked!("machining.machines.remove", remove_cmd))
         .icon("delete")
@@ -96,6 +96,9 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     machine.tool_positions = params.tool_positions.unwrap_or(0);
     if let Some(c) = params.coolants {
         machine.coolants = Coolants { flood: c.flood, mist: c.mist, air: c.air, through_tool: c.through_tool };
+    }
+    if let Some(t) = params.technologies {
+        machine.technologies = Technologies { milling: t.milling, turning: t.turning, cutting: t.cutting, printing: t.printing };
     }
     list.upsert(machine).map_err(|e| bad(cmd, e.to_string()))?;
     write(cmd, &path, &list)?;
@@ -165,6 +168,11 @@ mod tests {
         let listed = run(&mut s, "machining.machines.list", json!({"path": at}));
         let router = listed["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "ender-router")).unwrap().clone();
         assert_eq!((router["name"].as_str(), router["max_spindle_rpm"].as_f64(), router["post"].as_str()), (Some("Router"), Some(24000.0), Some("")));
+        assert_eq!(router["technologies"], json!({"milling": true, "turning": false, "cutting": false, "printing": false}));
+        assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "technologies": {}})).is_err());
+        let laser = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}}));
+        let laser = laser["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "ender-router-2")).unwrap().clone();
+        assert_eq!(laser["technologies"], json!({"milling": false, "turning": false, "cutting": true, "printing": false}));
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "rotary_axes": ["Q"]})).is_err());
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "id": "../x"})).is_err());
         assert!(s.execute("machining.machines.save", &json!({"path": "machines.txt", "name": "x"})).is_err());

@@ -39,7 +39,7 @@ const MAX_HOLES: usize = 5000;
 /// Two measures closer than this are the same (mm).
 const SAME: f64 = 1e-3;
 /// A cylinder that spans less than this of a full turn is not a hole (a slot's end, a boss).
-const FULL_TURN: f64 = 5.2;
+pub(super) const FULL_TURN: f64 = 5.2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HoleKind {
@@ -132,7 +132,7 @@ struct Item {
     turn: f64,
 }
 
-fn turn_of(body: &solidcraft_kernel::Body, face: usize, o: Vec3, a: Vec3) -> f64 {
+pub(super) fn turn_of(body: &solidcraft_kernel::Body, face: usize, o: Vec3, a: Vec3) -> f64 {
     let mut buckets: Vec<(i64, f64)> = Vec::new();
     for edge in face_edge_indices(body, face) {
         let Some(rim) = edge_circle(body, edge) else { continue };
@@ -633,5 +633,37 @@ mod tests {
         // The wrong tool for a cycle is refused, with the reason.
         let err = s.execute("machining.op.tap", &json!({"setup": "Top", "name": "Wrong", "tool": 1, "seeds": seeds})).unwrap_err().to_string();
         assert!(err.contains("tap"), "{err}");
+    }
+
+    #[test]
+    fn machining_mills_internal_and_external_threads() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 60, "width": 40, "height": 20, "body_name": "Block"}));
+        run(&mut s, "solid.hole", json!({"position": [15, 20, 20], "direction": [0, 0, -1], "diameter": 8.5, "depth": 15, "targets": ["Block"]}));
+        run(&mut s, "solid.cylinder", json!({"base": [42, 20, 20], "radius": 5, "height": 12, "operation": "join", "targets": ["Block"]}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 32]}));
+        run(&mut s, "machining.tool.define", json!({"number": 7, "kind": "thread_mill", "thread_teeth": 1, "diameter": 6, "flute_length": 1.5, "neck_length": 30, "spindle_rpm": 4000, "feed": 300}));
+        run(&mut s, "machining.tool.define", json!({"number": 8, "kind": "thread_mill", "thread_teeth": 1, "diameter": 9, "flute_length": 1.5, "neck_length": 30}));
+        let hole = json!([{"body": "Block", "at": [19.25, 20, 12]}]);
+        let boss = json!([{"body": "Block", "at": [47, 20, 26]}]);
+        let made = run(&mut s, "machining.op.thread", json!({"setup": "Top", "name": "M10 in", "tool": 7, "seeds": hole, "length": 10}));
+        assert_eq!(made["warnings"].as_array().unwrap().len(), 0, "{made}");
+        run(&mut s, "machining.op.thread", json!({"setup": "Top", "name": "M10 out", "tool": 7, "bosses": boss, "hand": "left", "spring_passes": 1}));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        for op in shown["operations"].as_array().unwrap() {
+            assert!(op["error"].is_null(), "{op}");
+        }
+        for post in ["linuxcnc", "grbl", "rs274"] {
+            let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": post}));
+            let code = posted["code"].as_str().unwrap();
+            assert!(code.contains("G2 ") || code.contains("G02 "), "{code}");
+            assert!(code.contains("G3 ") || code.contains("G03 "), "{code}");
+            assert!(posted["readback"]["within"].as_bool().unwrap(), "{posted}");
+        }
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert!(cold.doc.format_pending.iter().any(|n| n == "machining-thread"));
+        assert_eq!(cold.doc.machining, s.doc.machining);
+        let err = s.execute("machining.op.thread", &json!({"setup": "Top", "name": "Big", "tool": 8, "seeds": hole})).unwrap_err().to_string();
+        assert!(err.contains("does not fit"), "{err}");
     }
 }

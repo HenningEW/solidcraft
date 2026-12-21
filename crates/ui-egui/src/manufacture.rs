@@ -225,12 +225,13 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         "materials" => crate::manufacture_materials::toggle(app),
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
-        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" => {
+        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" => {
             let _ = refresh_library(app);
             let _ = crate::manufacture_machines::refresh(app);
             let _ = crate::manufacture_materials::refresh(app);
             return false;
         }
+        "simulate" => crate::manufacture_sim::toggle(app),
         "post" => crate::manufacture_output::open(app),
         _ => return false,
     }

@@ -299,6 +299,7 @@ mod machining_machines;
 mod machining_materials;
 mod machining_posts;
 mod machining_rough;
+mod machining_thread;
 mod machining_ui;
 mod machining_view;
 mod markups;

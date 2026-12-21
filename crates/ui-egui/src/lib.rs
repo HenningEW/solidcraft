@@ -99,6 +99,7 @@ pub mod dialogs_manufacture;
 mod dialogs_manufacture_heights;
 mod dialogs_manufacture_rough;
 pub mod dialogs_manufacture_setup;
+mod dialogs_manufacture_thread;
 mod dialogs_motion;
 pub mod dialogs_move;
 mod dialogs_new_component;

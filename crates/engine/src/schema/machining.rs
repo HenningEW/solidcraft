@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::types::{LengthExpr, NumberExpr};
+
 /// The Manufacture ribbon's buttons take no parameters: the app acts on the design and the faces picked.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -102,6 +104,22 @@ pub struct CoolantsParams {
     pub through_tool: bool,
 }
 
+/// The manufacturing technologies a machine supports.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TechnologiesParams {
+    #[serde(default)]
+    pub milling: bool,
+    #[serde(default)]
+    pub turning: bool,
+    /// Laser or plasma cutting.
+    #[serde(default)]
+    pub cutting: bool,
+    /// 3D printing.
+    #[serde(default)]
+    pub printing: bool,
+}
+
 /// Add a machine to the list, or replace the one with the same id.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -152,6 +170,9 @@ pub struct MachinesSaveParams {
     pub tool_positions: Option<u32>,
     #[serde(default)]
     pub coolants: Option<CoolantsParams>,
+    /// What the machine can do, at least one. Default: milling only.
+    #[serde(default)]
+    pub technologies: Option<TechnologiesParams>,
 }
 
 /// Take a machine out of the list.
@@ -346,7 +367,7 @@ pub struct LibrarySaveToolParams {
     pub path: Option<String>,
     /// The tool number, 1 to 9999. It names the tool in the library and in the machine's changer.
     pub number: u32,
-    /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill` or `tap`.
+    /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill`, `tap` or `thread_mill`.
     #[serde(default)]
     pub kind: Option<String>,
     /// Cutting diameter (mm).
@@ -405,9 +426,18 @@ pub struct LibrarySaveToolParams {
     /// Diameter of the flat at the tip of a chamfer mill (mm).
     #[serde(default)]
     pub tip_diameter: Option<f64>,
-    /// Thread pitch of a tap (mm).
+    /// Thread pitch of a tap, or of the teeth of a thread mill with several (mm).
     #[serde(default)]
     pub pitch: Option<f64>,
+    /// Teeth of a thread mill one above the other (1: single point).
+    #[serde(default)]
+    pub thread_teeth: Option<u32>,
+    /// Diameter of the neck above a thread mill's teeth (mm).
+    #[serde(default)]
+    pub neck_diameter: Option<f64>,
+    /// How far the tool reaches from its tip to its shank (mm).
+    #[serde(default)]
+    pub neck_length: Option<f64>,
     /// Cutting data for single materials, besides the general data above.
     #[serde(default)]
     pub presets: Option<Vec<CuttingPresetParams>>,
@@ -431,6 +461,127 @@ pub struct LibraryResult {
     pub path: String,
     /// The tools, ordered by number.
     pub tools: Vec<serde_json::Value>,
+}
+
+/// A hole or boss picked for thread milling.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ThreadPick {
+    /// The body it is on.
+    pub body: String,
+    /// A point on the cylindrical face (model mm).
+    #[serde(default)]
+    pub at: Option<[f64; 3]>,
+    /// The face's name, instead of or besides `at`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Holes only: every reachable hole of this diameter too (default true).
+    #[serde(default)]
+    pub same_diameter: Option<bool>,
+}
+
+/// Mill internal threads in picked holes, or external ones on picked bosses.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ThreadOpParams {
+    /// The setup the operation belongs to.
+    pub setup: String,
+    /// The operation's name; an operation of that name is replaced.
+    pub name: String,
+    /// The number of a thread mill.
+    pub tool: u32,
+    /// Internal threads: points on hole walls.
+    #[serde(default)]
+    pub seeds: Option<Vec<ThreadPick>>,
+    /// Internal threads: one point on a hole wall.
+    #[serde(default)]
+    pub seed: Option<ThreadPick>,
+    /// The same as `seeds`.
+    #[serde(default)]
+    pub faces: Option<Vec<ThreadPick>>,
+    /// External threads: the cylindrical faces of bosses.
+    #[serde(default)]
+    pub bosses: Option<Vec<ThreadPick>>,
+    /// Every reachable hole of a picked hole's diameter (default true).
+    #[serde(default)]
+    pub same_diameter: Option<bool>,
+    #[serde(default)]
+    pub diameter_tolerance: Option<f64>,
+    /// Holes taken out again: the centres of their openings.
+    #[serde(default)]
+    pub excluded: Option<Vec<[f64; 3]>>,
+    /// Holes taken out again, by a point on the wall.
+    #[serde(default)]
+    pub exclude_seeds: Option<Vec<ThreadPick>>,
+    /// Nominal (major) diameter of the thread.
+    #[serde(default)]
+    pub diameter: Option<LengthExpr>,
+    #[serde(default)]
+    pub pitch: Option<LengthExpr>,
+    /// Length of thread from the top.
+    #[serde(default)]
+    pub length: Option<LengthExpr>,
+    /// `right` or `left`.
+    #[serde(default)]
+    pub hand: Option<String>,
+    #[serde(default)]
+    pub climb: Option<bool>,
+    /// Radial passes (default 2).
+    #[serde(default)]
+    pub passes: Option<u32>,
+    #[serde(default)]
+    pub spring_passes: Option<u32>,
+    /// Added to the radial depth.
+    #[serde(default)]
+    pub allowance: Option<LengthExpr>,
+    /// How far outside a boss the lead-in starts.
+    #[serde(default)]
+    pub lead_clearance: Option<LengthExpr>,
+    /// The heights and feeds as one object, instead of the fields below.
+    #[serde(default)]
+    pub cut: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub retract: Option<LengthExpr>,
+    #[serde(default)]
+    pub top: Option<LengthExpr>,
+    /// Not used: the threads end where the hole or boss says.
+    #[serde(default)]
+    pub bottom: Option<LengthExpr>,
+    #[serde(default)]
+    pub clearance_from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub retract_from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub top_from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub bottom_from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub stepdown: Option<LengthExpr>,
+    #[serde(default)]
+    pub stay_down: Option<bool>,
+    #[serde(default)]
+    pub lift_height: Option<LengthExpr>,
+    #[serde(default)]
+    pub lift_at_feed: Option<bool>,
+    /// Feed at the cutting edge (mm/min).
+    #[serde(default)]
+    pub feed: Option<NumberExpr>,
+    #[serde(default)]
+    pub plunge_feed: Option<NumberExpr>,
+    #[serde(default)]
+    pub spindle_rpm: Option<f64>,
+    #[serde(default)]
+    pub coolant: Option<bool>,
+}
+
+/// The operation made.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ThreadOpResult {
+    pub setup: String,
+    pub operation: String,
+    pub warnings: Vec<String>,
 }
 
 #[cfg(test)]

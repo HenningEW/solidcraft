@@ -1,7 +1,7 @@
 //! The simulation of the toolpaths of a setup, played on the part in the 3D view: the cutter runs along the
 //! path, the ground it has swept is shown under it, and the colour tells how far the feed has been taken down.
-//! It reads the ordered points `machining.toolpaths` gives with `sim: true`; no window of its own, only a bar at
-//! the bottom of the view.
+//! It reads the ordered points `machining.toolpaths` gives with `sim: true`; started by the ribbon's Simulate button; no window of its own, only a bar
+//! at the bottom of the view while it runs.
 
 use egui::{Align2, Color32, Pos2, Stroke, vec2};
 use serde_json::json;
@@ -217,58 +217,58 @@ fn clock_text(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The bar at the bottom of the view: start, or play/pause, the position and the speed.
+/// The ribbon button: start the simulation of the picked (else the first) setup, or stop it when it is on.
+pub(crate) fn toggle(app: &mut SolveApp) {
+    if app.manufacture.sim.take().is_some() {
+        return;
+    }
+    let setup = app.manufacture.picked.as_ref().map(|(s, _)| s.clone()).or_else(|| app.session.doc.machining.setups.first().map(|s| s.name.clone()));
+    if let Some(setup) = setup {
+        match Sim::build(app, &setup) {
+            Ok(sim) => app.manufacture.sim = Some(sim),
+            Err(error) => app.set_status(error, true),
+        }
+    }
+}
+
+/// The bar at the bottom of the view while a simulation is on: play/pause, the position and the speed.
 pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
+    if app.manufacture.sim.is_none() {
+        return;
+    }
     let t = solidcraft_theme::Tokens::get();
     let tr = |app: &SolveApp, id: &'static str| app.tr_by_id(id).to_owned();
-    let (start_text, play_text, pause_text, close_text, speed_text) = (
-        tr(app, "manufacture.sim_start"),
+    let (play_text, pause_text, close_text, speed_text) = (
         tr(app, "manufacture.sim_play"),
         tr(app, "manufacture.sim_pause"),
         tr(app, "manufacture.sim_close"),
         tr(app, "manufacture.sim_speed"),
     );
-    let mut action = None;
+    let mut close = false;
     egui::Area::new(egui::Id::new("manufacture_sim_bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| match &mut app.manufacture.sim {
-                None => {
-                    if ui.button(&start_text).clicked() {
-                        action = Some(0);
+            ui.horizontal(|ui| {
+                let Some(sim) = &mut app.manufacture.sim else { return };
+                if ui.button(if sim.playing { &pause_text } else { &play_text }).clicked() {
+                    if !sim.playing && sim.time >= sim.total {
+                        sim.time = 0.0;
                     }
+                    sim.playing = !sim.playing;
                 }
-                Some(sim) => {
-                    if ui.button(if sim.playing { &pause_text } else { &play_text }).clicked() {
-                        if !sim.playing && sim.time >= sim.total {
-                            sim.time = 0.0;
-                        }
-                        sim.playing = !sim.playing;
-                    }
-                    ui.add(egui::Slider::new(&mut sim.time, 0.0..=sim.total).show_value(false).trailing_fill(true));
-                    ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
-                    ui.add(egui::DragValue::new(&mut sim.speed).range(1.0..=2000.0).speed(1.0).prefix(format!("{speed_text} ")).suffix("×"));
-                    if let Some((op, _)) = sim.cutter() {
-                        ui.colored_label(t.form_ink, op.name.clone());
-                    }
-                    if ui.button(&close_text).clicked() {
-                        action = Some(1);
-                    }
+                ui.add(egui::Slider::new(&mut sim.time, 0.0..=sim.total).show_value(false).trailing_fill(true));
+                ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
+                ui.add(egui::DragValue::new(&mut sim.speed).range(1.0..=2000.0).speed(1.0).prefix(format!("{speed_text} ")).suffix("×"));
+                if let Some((op, _)) = sim.cutter() {
+                    ui.colored_label(t.form_ink, op.name.clone());
+                }
+                if ui.button(&close_text).clicked() {
+                    close = true;
                 }
             });
         });
     });
-    match action {
-        Some(0) => {
-            let setup = app.manufacture.picked.as_ref().map(|(s, _)| s.clone()).or_else(|| app.session.doc.machining.setups.first().map(|s| s.name.clone()));
-            if let Some(setup) = setup {
-                match Sim::build(app, &setup) {
-                    Ok(sim) => app.manufacture.sim = Some(sim),
-                    Err(error) => app.set_status(error, true),
-                }
-            }
-        }
-        Some(_) => app.manufacture.sim = None,
-        None => {}
+    if close {
+        app.manufacture.sim = None;
     }
     if let Some(sim) = &mut app.manufacture.sim
         && sim.playing
@@ -412,6 +412,20 @@ mod tests {
         sim.time = 0.0;
         sim.update_ground();
         assert!(swept(&sim) < half);
+    }
+
+    /// The ribbon button starts the simulation and, pressed again, stops it.
+    #[test]
+    fn manufacture_simulate_button_starts_and_stops() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
+        h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
+        assert!(crate::manufacture::run_button(&mut h.app, "ui.manufacture.simulate"));
+        assert!(h.app.manufacture.sim.is_some());
+        assert!(crate::manufacture::run_button(&mut h.app, "ui.manufacture.simulate"));
+        assert!(h.app.manufacture.sim.is_none());
     }
 
     /// Fast links and slow plunges do not set the colour scale.

@@ -5,6 +5,7 @@
 //! list, and the machine's post writes its G-code.
 
 use serde_json::{Value, json};
+use solidcraft_machining::Technologies;
 
 use crate::SolveApp;
 use crate::ui_kit::{self, Button};
@@ -28,6 +29,8 @@ pub(crate) struct Draft {
     tool_positions: String,
     /// Flood, mist, air, through the tool.
     coolant: [bool; 4],
+    /// What the machine can do; a new machine mills.
+    technologies: Technologies,
 }
 
 fn text(machine: &Value, key: &str) -> String {
@@ -57,6 +60,8 @@ impl Draft {
             acceleration: text(machine, "acceleration"),
             tool_positions: machine["tool_positions"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
             coolant: ["flood", "mist", "air", "through_tool"].map(|k| c[k].as_bool().unwrap_or(false)),
+            // Absent means milling only.
+            technologies: serde_json::from_value(machine["technologies"].clone()).unwrap_or_default(),
         }
     }
 
@@ -66,6 +71,7 @@ impl Draft {
             "name": self.name.trim(), "description": self.description.trim(), "post": self.post.trim(), "controller": self.controller.trim(),
             "rotary_axes": AXES.iter().zip(self.rotary).filter(|(_, on)| *on).map(|(a, _)| *a).collect::<Vec<_>>(),
             "coolants": {"flood": self.coolant[0], "mist": self.coolant[1], "air": self.coolant[2], "through_tool": self.coolant[3]},
+            "technologies": self.technologies,
         });
         if !self.id.is_empty() {
             params["id"] = json!(self.id);
@@ -349,6 +355,19 @@ fn general_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, posts: &[Strin
     let mut chosen = posts.iter().position(|p| *p == d.post).map_or(0, |i| i + 1);
     ui_kit::choice_row(ui, tr!(app, "manufacture.post_label"), "manufacture_machine_post", &mut chosen, &names);
     d.post = if chosen == 0 { String::new() } else { posts.get(chosen - 1).cloned().unwrap_or_default() };
+    let t = &mut d.technologies;
+    ui_kit::row(ui, tr!(app, "manufacture.machines.technologies"), |ui| {
+        ui.vertical(|ui| {
+            for (label, on) in [
+                (tr!(app, "manufacture.machines.tech_milling"), &mut t.milling),
+                (tr!(app, "manufacture.machines.tech_turning"), &mut t.turning),
+                (tr!(app, "manufacture.machines.tech_cutting"), &mut t.cutting),
+                (tr!(app, "manufacture.machines.tech_printing"), &mut t.printing),
+            ] {
+                ui_kit::checkbox(ui, label, on);
+            }
+        });
+    });
 }
 
 fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
@@ -400,12 +419,16 @@ mod tests {
         draft.travel[0] = "300 mm".into();
         draft.tool_positions = "8".into();
         draft.coolant[1] = true;
+        assert!(draft.technologies.milling && !draft.technologies.turning, "a new machine mills");
+        assert!(Draft::of(&json!({"id":"old","name":"Old"})).technologies.milling);
+        draft.technologies.turning = true;
         let mut params = draft.params(&h.app).unwrap();
         params["path"] = json!(path);
         let saved = h.app.run("machining.machines.save", params).unwrap();
         let machine = saved["machines"][0].clone();
         assert_eq!((machine["id"].as_str(), machine["post"].as_str(), machine["travel_x"].as_f64(), machine["tool_positions"].as_u64()), (Some("bench-mill"), Some("grbl"), Some(300.0), Some(8)));
         let back = Draft::of(&machine);
+        assert!(back.technologies.milling && back.technologies.turning && !back.technologies.cutting && !back.technologies.printing);
         assert!(back.rotary[0] && !back.rotary[1] && back.coolant[1] && back.travel[0] == "300" && back.post == "grbl");
         draft.travel[1] = "wide".into();
         assert!(draft.params(&h.app).is_err());

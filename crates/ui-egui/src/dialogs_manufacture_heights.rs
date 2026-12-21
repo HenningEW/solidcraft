@@ -93,9 +93,9 @@ impl HeightsUi {
     }
 
     /// The heights measured from a picked point, for the rows the operation shows.
-    pub(crate) fn picked(&self, kind: OpKind) -> impl Iterator<Item = usize> + use<> {
+    pub(crate) fn picked(&self, kind: OpKind) -> Vec<usize> {
         let from = self.from;
-        rows_of(kind).iter().copied().filter(move |row| FROM[from[*row]].0 == "point")
+        rows_of(kind).iter().copied().filter(move |row| FROM[from[*row]].0 == "point").collect()
     }
 
     /// Face milling switched between the stock's top and picked faces: its bottom goes along
@@ -141,7 +141,7 @@ impl HeightsUi {
     pub(crate) fn write(&self, app: &SolveApp, kind: OpKind, inputs: &[SelInput], params: &mut Value) -> Result<(), String> {
         let first = inputs.len().saturating_sub(COUNT);
         for &row in rows_of(kind) {
-            if kind.drills() && row != CLEARANCE {
+            if kind.opening_heights() && row != CLEARANCE {
                 continue;
             }
             let word = FROM[self.from[row]].0;
@@ -160,7 +160,7 @@ impl HeightsUi {
 /// The heights the operation has rows for.
 fn rows_of(kind: OpKind) -> &'static [usize] {
     match kind {
-        OpKind::Drill | OpKind::Tap => &[CLEARANCE, RETRACT],
+        OpKind::Drill | OpKind::Tap | OpKind::Thread => &[CLEARANCE, RETRACT],
         OpKind::Chamfer => &[CLEARANCE, RETRACT, TOP],
         _ => &[CLEARANCE, RETRACT, TOP, BOTTOM],
     }
@@ -209,13 +209,15 @@ fn point_of(items: &[Sel]) -> Option<Value> {
 pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Value, String> {
     let length = |text: &str| crate::length_input::expression(&app.session.doc, &decimal(text), ValueKind::Length);
     let mut params = json!({"setup": c.setup, "clearance": length(&c.clearance), "retract": length(&c.retract)});
-    if !c.kind.drills() {
+    if !c.kind.opening_heights() {
         params["top"] = json!(length(&c.top));
         params["bottom"] = json!(length(if c.kind == OpKind::Chamfer { &c.top } else { &c.bottom }));
     }
     let list = |picks: Vec<(String, [f64; 3])>| -> Vec<Value> { picks.into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect() };
-    if c.kind.drills() {
-        let holes = list(picked(inputs, 0).into_iter().chain(picked(inputs, 1)).collect());
+    if c.kind.opening_heights() {
+        // A boss's face says nothing about these two heights.
+        let external = c.kind == OpKind::Thread && c.thread.external;
+        let holes = if external { Vec::new() } else { list(picked(inputs, 0).into_iter().chain(picked(inputs, 1)).collect()) };
         if !holes.is_empty() {
             params["seeds"] = json!(holes);
         }
@@ -244,11 +246,13 @@ pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Resu
 
 /// The rows: for each height what it is measured from and the distance above that, then the levels.
 pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
-    let drills = c.kind.drills();
+    let drills = c.kind.opening_heights();
+    let thread = c.kind == OpKind::Thread;
     let mut entered = false;
     for &row in rows_of(c.kind) {
         let (label, help) = match (row, c.kind) {
             (CLEARANCE, _) => (tr!(app, "manufacture.clearance"), tr!(app, "manufacture.clearance_help")),
+            (RETRACT, OpKind::Thread) => (tr!(app, "manufacture.retract"), tr!(app, "manufacture.thread.retract_help")),
             (RETRACT, _) if drills => (tr!(app, "manufacture.retract_hole"), tr!(app, "manufacture.retract_hole_help")),
             (RETRACT, _) => (tr!(app, "manufacture.retract"), tr!(app, "manufacture.retract_help")),
             (TOP, OpKind::Chamfer) => (tr!(app, "manufacture.edge_height"), tr!(app, "manufacture.height_from_help")),
@@ -301,7 +305,9 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
         None => String::new(),
     };
     let mut fields = Vec::new();
-    if drills {
+    if thread {
+        fields.push(Field::hint("manufacture_top_thread", tr!(app, "manufacture.thread.heights_from_model")));
+    } else if drills {
         fields.push(Field::hint("manufacture_top_hole", tr!(app, "manufacture.top_hole")));
         fields.push(Field::hint("manufacture_bottom_hole", tr!(app, "manufacture.bottom_hole")));
     } else if c.kind == OpKind::Chamfer {
@@ -329,7 +335,7 @@ pub(crate) fn shown(c: &Operation) -> Vec<Level> {
     let z = [h.clearance, h.retract, h.top, h.bottom];
     rows_of(c.kind)
         .iter()
-        .filter(|row| !(c.kind.drills() && **row == RETRACT))
+        .filter(|row| !(c.kind.opening_heights() && **row == RETRACT))
         .map(|&row| Level {
             label: LABELS[row],
             corners: corners.map(|p| [p.x + up.x * z[row], p.y + up.y * z[row], p.z + up.z * z[row]]),

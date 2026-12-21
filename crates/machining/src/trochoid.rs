@@ -176,7 +176,7 @@ impl Tracer<'_> {
         let feed = entry.feed.unwrap_or(cut.feeds.plunge);
         let way = Descent { c, r: self.r, from: start, z: self.z, room: full, feed };
         if bore.is_none() && matches!(entry.kind, EntryKind::Auto | EntryKind::Helix) && full < 0.1 * self.r {
-            return invalid("there is no room to wind down into the material here");
+            return Err(crate::CamError::NoRoom(c.x, c.y));
         }
         let half = helix_radius(self.r, full);
         self.at = match (bore, entry.kind) {

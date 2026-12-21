@@ -38,6 +38,7 @@ fn kind(k: ToolKind) -> &'static str {
         ToolKind::Drill => "drill",
         ToolKind::SpotDrill => "spot_drill",
         ToolKind::Tap => "tap",
+        ToolKind::ThreadMill => "thread_mill",
     }
 }
 
