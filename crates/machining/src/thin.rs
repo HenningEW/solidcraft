@@ -21,6 +21,7 @@
 
 use std::f64::consts::{PI, TAU};
 
+use cad_geom::det;
 use cad_values::{Vec2, Vec3};
 
 use crate::path::Move;
@@ -28,7 +29,6 @@ use crate::path::Move;
 /// What the machine and the operation allow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThinLimits {
-    /// Blocks the control reads ahead.
     /// Blocks the control reads ahead; zero: not known, the braking distance asks nothing.
     pub lookahead: u32,
     /// How fast the axes speed up (m/s²); zero or less: not known, only step 1 runs.
@@ -58,7 +58,7 @@ pub struct Thinned {
 type P = (f64, f64);
 
 fn dist(a: P, b: P) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    det::hypot(a.0 - b.0, a.1 - b.1)
 }
 
 /// Samples of the original run (a polyline that follows its arcs within `chord` mm) and the
@@ -92,8 +92,8 @@ struct Piece {
 
 fn sample_arc(out: &mut Vec<P>, from: P, to: P, center: P, ccw: bool, chord: f64) {
     let r = dist(from, center);
-    let a0 = (from.1 - center.1).atan2(from.0 - center.0);
-    let a1 = (to.1 - center.1).atan2(to.0 - center.0);
+    let a0 = det::atan2(from.1 - center.1, from.0 - center.0);
+    let a1 = det::atan2(to.1 - center.1, to.0 - center.0);
     let raw = (a1 - a0).rem_euclid(TAU);
     let sweep = if dist(from, to) < 1e-9 {
         0.0
@@ -102,11 +102,11 @@ fn sample_arc(out: &mut Vec<P>, from: P, to: P, center: P, ccw: bool, chord: f64
     } else {
         raw - TAU
     };
-    let step = if r > chord { 2.0 * (1.0 - chord / r).clamp(-1.0, 1.0).acos() } else { PI / 2.0 };
+    let step = if r > chord { 2.0 * det::acos((1.0 - chord / r).clamp(-1.0, 1.0)) } else { PI / 2.0 };
     let n = ((sweep.abs() / step.max(1e-6)).ceil() as usize).clamp(1, 20_000);
     for i in 1..n {
         let a = a0 + sweep * (i as f64 / n as f64);
-        out.push((center.0 + r * a.cos(), center.1 + r * a.sin()));
+        out.push((center.0 + r * det::cos(a), center.1 + r * det::sin(a)));
     }
     out.push(to);
 }
@@ -136,7 +136,8 @@ fn fit_line(pts: &[P], a: usize, b: usize, tol: f64) -> Option<f64> {
         } else {
             (rx * dy - ry * dx).abs()
         };
-        if d > tol {
+        // `!(d <= tol)`: a NaN point is not within the tolerance either, the run is left as it is.
+        if !(d <= tol) {
             return None;
         }
         worst = worst.max(d);
@@ -161,7 +162,7 @@ fn fit_arc(pts: &[P], a: usize, b: usize, tol: f64) -> Option<(P, bool, f64, f64
     if !(r.is_finite() && r >= 10.0 * tol.max(1e-6) && r <= 1.0e5) {
         return None;
     }
-    let ang = |p: P| (p.1 - center.1).atan2(p.0 - center.0);
+    let ang = |p: P| det::atan2(p.1 - center.1, p.0 - center.0);
     let (th_a, th_b, th_m) = (ang(pa), ang(pb), ang(pm));
     let ccw_sweep = (th_b - th_a).rem_euclid(TAU);
     let ccw = (th_m - th_a).rem_euclid(TAU) < ccw_sweep;
@@ -178,7 +179,7 @@ fn fit_arc(pts: &[P], a: usize, b: usize, tol: f64) -> Option<(P, bool, f64, f64
         let p = pts[k];
         let d = dist(p, center);
         let off = (d - r).abs();
-        if off > tol {
+        if !(off <= tol) {
             return None;
         }
         worst = worst.max(off);
@@ -365,7 +366,7 @@ fn piece_len(run: &Run, orig: &[Move], k: usize) -> f64 {
     match orig[k] {
         Move::Arc { center, ccw, .. } => {
             let c = (center.x, center.y);
-            let raw = ((b.1 - c.1).atan2(b.0 - c.0) - (a.1 - c.1).atan2(a.0 - c.0)).rem_euclid(TAU);
+            let raw = (det::atan2(b.1 - c.1, b.0 - c.0) - det::atan2(a.1 - c.1, a.0 - c.0)).rem_euclid(TAU);
             let sweep = if dist(a, b) < 1e-9 { 0.0 } else if ccw { raw } else { TAU - raw };
             arc_len(dist(a, c), sweep)
         }
@@ -409,12 +410,12 @@ fn short_windows(moves: &[Move], start: Vec3, limits: &ThinLimits) -> usize {
     for m in moves {
         match *m {
             Move::Feed { to, feed } => {
-                blocks.push(((pos.x - to.x).hypot(pos.y - to.y).hypot(pos.z - to.z), feed));
+                blocks.push((det::hypot(det::hypot(pos.x - to.x, pos.y - to.y), pos.z - to.z), feed));
                 pos = to;
             }
             Move::Arc { to, center, ccw, feed } => {
-                let r = (pos.x - center.x).hypot(pos.y - center.y);
-                blocks.push(((r * crate::path::arc_sweep(pos, to, center, ccw)).hypot(to.z - pos.z), feed));
+                let r = det::hypot(pos.x - center.x, pos.y - center.y);
+                blocks.push((det::hypot(r * crate::path::arc_sweep(pos, to, center, ccw), to.z - pos.z), feed));
                 pos = to;
             }
             Move::Rapid { to } => {
@@ -540,7 +541,7 @@ mod tests {
     fn circle_chords(r: f64, turns: f64, n: usize, z: f64, feed: f64) -> (Vec3, Vec<Move>) {
         let at = |i: usize| {
             let a = TAU * turns * i as f64 / n as f64;
-            v(r * a.cos(), r * a.sin(), z)
+            v(r * det::cos(a), r * det::sin(a), z)
         };
         (at(0), (1..=n).map(|i| Move::Feed { to: at(i), feed }).collect())
     }
@@ -563,7 +564,7 @@ mod tests {
         let at = |i: usize| {
             let a = TAU * 3.0 * i as f64 / n as f64;
             let r = 5.0 + 0.4 * a / TAU;
-            v(r * a.cos(), r * a.sin(), -1.0)
+            v(r * det::cos(a), r * det::sin(a), -1.0)
         };
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: at(i), feed: 2000.0 }).collect();
         let t = thin_path(&moves, at(0), &limits(0.02));
@@ -657,7 +658,7 @@ mod tests {
         // A slow wave of 0.012 mm amplitude: half tolerance (0.005) breaks it into pieces,
         // the full tolerance 0.02 merges it further when pieces are too short.
         let n = 2000;
-        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
+        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * det::sin(i as f64 * 0.02 * 0.5), 0.0);
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: pt(i), feed: 6000.0 }).collect();
         let relaxed = ThinLimits { lookahead: 100, acceleration: 1000.0, block_rate: 0.0, feed: 6000.0, tolerance: 0.02 };
         let tight = ThinLimits { acceleration: 0.5, ..relaxed };
@@ -684,8 +685,8 @@ mod tests {
             let mut moves = Vec::new();
             for _ in 0..n {
                 a += (rnd() - 0.5) * bend + if rnd() < 0.02 { (rnd() - 0.5) * 3.0 } else { 0.0 };
-                x += step * a.cos();
-                y += step * a.sin();
+                x += step * det::cos(a);
+                y += step * det::sin(a);
                 // Feeds follow the load a little: within the 5 % class.
                 moves.push(Move::Feed { to: v(x, y, -1.0), feed: 1000.0 * (1.0 + 0.04 * rnd()) });
             }
@@ -694,15 +695,26 @@ mod tests {
             assert!(t.after <= t.before, "case {case}");
             assert!(hausdorff(&moves, &t.moves, start) <= tol + 1e-6, "case {case}: {}", hausdorff(&moves, &t.moves, start));
             assert_eq!(t.moves.last().and_then(Move::target), moves.last().and_then(Move::target));
-            let slowest = moves.iter().filter_map(|m| if let Move::Feed { feed, .. } = m { Some(*feed) } else { None }).fold(f64::INFINITY, f64::min);
-            assert!(t.moves.iter().all(|m| matches!(m, Move::Feed { feed, .. } | Move::Arc { feed, .. } if *feed >= slowest)));
+            // Never faster than planned: a piece runs at most at the slowest feed of the moves it replaces.
+            let ends: Vec<(f64, f64)> = moves.iter().filter_map(Move::target).map(|p| (p.x, p.y)).collect();
+            let feed_of = |m: &Move| match *m {
+                Move::Feed { feed, .. } | Move::Arc { feed, .. } => feed,
+                _ => f64::NAN,
+            };
+            let mut prev = 0usize;
+            for m in &t.moves {
+                let end = m.target().map(|p| (p.x, p.y)).and_then(|e| ends.iter().position(|&o| o == e)).expect("a piece ends at an original point");
+                let parts = moves[prev..=end].iter().map(feed_of).fold(f64::INFINITY, f64::min);
+                assert!(feed_of(m) <= parts + 1e-9, "case {case}: piece {} faster than its parts {parts}", feed_of(m));
+                prev = end + 1;
+            }
         }
     }
 
     #[test]
     fn block_rate_sets_a_least_segment_length_within_the_tolerance() {
         // 21200 mm/min = 353.3 mm/s at 1000 blocks/s: 0.353 mm. A wave of 0.012 mm amplitude, 0.02 mm steps.
-        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
+        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * det::sin(i as f64 * 0.02 * 0.5), 0.0);
         let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
         let free = ThinLimits { lookahead: 200, acceleration: 0.0, block_rate: 0.0, feed: 21200.0, tolerance: 0.02 };
         let rated = ThinLimits { block_rate: 1000.0, ..free };
@@ -727,7 +739,7 @@ mod tests {
     #[test]
     fn block_rate_alone_thins_without_a_lookahead() {
         // Haas: 1000 blocks/s at 21200 mm/min -> least length 0.353 mm; Mach3: 300 blocks/s.
-        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
+        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * det::sin(i as f64 * 0.02 * 0.5), 0.0);
         let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
         let base = ThinLimits { lookahead: 0, acceleration: 0.0, block_rate: 1000.0, feed: 21200.0, tolerance: 0.02 };
         let t = thin_path(&moves, pt(0), &base);
@@ -739,7 +751,7 @@ mod tests {
         let mut short = 0;
         for m in &t.moves {
             if let Some(to) = m.target() {
-                if (at.x - to.x).hypot(at.y - to.y) < 0.35 {
+                if det::hypot(at.x - to.x, at.y - to.y) < 0.35 {
                     short += 1;
                 }
                 at = to;
@@ -752,6 +764,77 @@ mod tests {
         // Neither given: nothing is asked, only the smooth step runs (and never more moves).
         let none = thin_path(&moves, pt(0), &ThinLimits { block_rate: 0.0, ..base });
         assert!(none.after <= moves.len());
+    }
+
+    /// Length of every piece: a line's chord, an arc's length.
+    fn piece_lengths(moves: &[Move], start: Vec3) -> Vec<f64> {
+        let mut at = start;
+        let mut out = Vec::new();
+        for m in moves {
+            match *m {
+                Move::Feed { to, .. } => out.push(det::hypot(to.x - at.x, to.y - at.y)),
+                Move::Arc { to, center, ccw, .. } => {
+                    let r = det::hypot(at.x - center.x, at.y - center.y);
+                    out.push((r * crate::path::arc_sweep(at, to, center, ccw)).abs());
+                }
+                _ => {}
+            }
+            if let Some(to) = m.target() {
+                at = to;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn step_two_makes_every_piece_at_least_the_least_length_within_the_tolerance() {
+        // A zigzag of 0.006 mm either side of the line, one corner per sample (0.02 mm): within the
+        // tolerance as a whole, but a line through two of its corners misses the others by 0.012 mm,
+        // more than the half tolerance of step 1 and less than the full tolerance. On top of it a slow
+        // wave (20 mm period, 0.03 mm amplitude) that the tolerance cannot span in one line.
+        let pt = |i: usize| {
+            let x = i as f64 * 0.02;
+            v(x, if i % 2 == 0 { 0.006 } else { -0.006 } + 0.03 * det::sin(TAU * x / 20.0), 0.0)
+        };
+        let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
+        let tol = 0.02;
+        // 21200 mm/min at 1000 blocks/s: 0.353 mm; 6600 mm/min: 0.11 mm.
+        for (feed, least) in [(21200.0, 0.353), (6600.0, 0.11)] {
+            let moves: Vec<Move> = moves.iter().map(|m| if let Move::Feed { to, .. } = *m { Move::Feed { to, feed } } else { *m }).collect();
+            // Without a least length the whole tolerance goes into step 1 and would smooth the ripple;
+            // the baseline is what step 1 alone leaves: half the tolerance.
+            let free = ThinLimits { lookahead: 0, acceleration: 0.0, block_rate: 0.0, feed, tolerance: tol * 0.5 };
+            let rated = ThinLimits { block_rate: 1000.0, tolerance: tol, ..free };
+            let (a, b) = (thin_path(&moves, pt(0), &free), thin_path(&moves, pt(0), &rated));
+            let short = |t: &Thinned| piece_lengths(&t.moves, pt(0)).iter().rev().skip(1).filter(|l| **l < least - 1e-9).count();
+            // Without a least length step 1 leaves many short pieces: the test sees the difference.
+            assert!(short(&a) >= 5, "feed {feed}: only {} short pieces without a rate", short(&a));
+            assert_eq!(short(&b), 0, "feed {feed}: {:?}", piece_lengths(&b.moves, pt(0)));
+            assert!(b.after < a.after, "feed {feed}: {} vs {}", b.after, a.after);
+            assert!(hausdorff(&moves, &b.moves, pt(0)) <= tol + 1e-9, "feed {feed}");
+            assert!(b.max_deviation <= tol, "feed {feed}");
+            assert_eq!(b.moves.last().and_then(Move::target), moves.last().and_then(Move::target));
+        }
+    }
+
+    #[test]
+    fn a_nan_point_in_the_middle_is_kept_and_nothing_panics() {
+        let n = 100;
+        for nan_in_x in [true, false] {
+            let moves: Vec<Move> = (1..=n)
+                .map(|i| {
+                    let (x, y) = if i == 50 { if nan_in_x { (f64::NAN, 0.0) } else { (50.0 * 0.1, f64::NAN) } } else { (i as f64 * 0.1, 0.0) };
+                    Move::Feed { to: v(x, y, 0.0), feed: 1000.0 }
+                })
+                .collect();
+            for limits in [limits(0.03), ThinLimits { lookahead: 0, acceleration: 0.0, block_rate: 1000.0, feed: 1000.0, tolerance: 0.03 }] {
+                let t = thin_path(&moves, v(0.0, 0.0, 0.0), &limits);
+                let has_nan = t.moves.iter().filter_map(Move::target).any(|p| p.x.is_nan() || p.y.is_nan());
+                assert!(has_nan, "the NaN point vanished (x: {nan_in_x})");
+                // The straight parts either side still thin.
+                assert!(t.after < t.before, "{} moves", t.after);
+            }
+        }
     }
 
     #[test]
