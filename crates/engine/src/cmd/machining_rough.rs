@@ -117,7 +117,11 @@ pub(super) fn lookahead(setup: &CamSetup) -> Option<(u32, f64, f64)> {
         return forced;
     }
     let m = setup.machine.as_deref().and_then(super::machining_machines::find)?;
-    Some((m.lookahead?, m.acceleration.unwrap_or(0.0), m.block_rate.unwrap_or(0.0)))
+    // Thinned when the lookahead or the block rate is known (one is enough); neither: not at all.
+    if m.lookahead.is_none() && m.block_rate.is_none() {
+        return None;
+    }
+    Some((m.lookahead.unwrap_or(0), m.acceleration.unwrap_or(0.0), m.block_rate.unwrap_or(0.0)))
 }
 
 fn angle(s: &Session, e: &Expr, key: &str) -> Found<f64> {
@@ -516,7 +520,13 @@ mod tests {
         FORCED.with(|f| f.set(Some(Some((200, 2.0, 0.0)))));
         let thin = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Oben"}));
+        // Only a block rate (Haas: 1000 lines/s, no lookahead): thinned as well.
+        FORCED.with(|f| f.set(Some(Some((0, 0.0, 1000.0)))));
+        let rated = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
         FORCED.with(|f| f.set(None));
+        assert!(cut_lines(rated["code"].as_str().unwrap_or_default()) < cut_lines(plain["code"].as_str().unwrap_or_default()), "{}", rated["thinning"]);
+        assert_eq!(rated["readback"]["within"], true);
+        assert!(rated["thinning"][0].get("warning").is_none());
         let (before, after) = (cut_lines(plain["code"].as_str().unwrap_or_default()), cut_lines(thin["code"].as_str().unwrap_or_default()));
         println!("lines {before} -> {after}: {}", thin["thinning"]);
         assert!(after < before, "{after} not fewer than {before}");

@@ -29,6 +29,7 @@ use crate::path::Move;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThinLimits {
     /// Blocks the control reads ahead.
+    /// Blocks the control reads ahead; zero: not known, the braking distance asks nothing.
     pub lookahead: u32,
     /// How fast the axes speed up (m/s²); zero or less: not known, only step 1 runs.
     pub acceleration: f64,
@@ -305,9 +306,10 @@ fn thin_run(start: Vec3, orig: &[Move], limits: &ThinLimits, tol: f64) -> (Vec<M
     let fit_tol = tol * 0.9;
     let v = (if feed > 0.0 { feed } else { limits.feed }).max(0.0) / 60.0;
     let braking = if limits.acceleration > 0.0 { v * v / (2.0 * limits.acceleration * 1000.0) } else { 0.0 };
-    let lookahead = limits.lookahead.max(1) as usize;
     let by_rate = if limits.block_rate > 0.0 && limits.block_rate.is_finite() { v / limits.block_rate } else { 0.0 };
-    let min_len = (braking / lookahead as f64).max(by_rate);
+    // No lookahead given (zero): the braking distance asks nothing.
+    let by_window = if limits.lookahead > 0 { braking / f64::from(limits.lookahead) } else { 0.0 };
+    let min_len = by_window.max(by_rate);
     let min_len = if min_len.is_finite() { min_len } else { 0.0 };
     // Step 1: smooth, half of the usable tolerance when step 2 can still use the rest.
     let tol1 = if min_len > 0.0 { fit_tol * 0.5 } else { fit_tol };
@@ -386,7 +388,10 @@ fn short_windows(moves: &[Move], start: Vec3, limits: &ThinLimits) -> usize {
     if limits.acceleration <= 0.0 || !limits.acceleration.is_finite() {
         return 0;
     }
-    let n = limits.lookahead.max(1) as usize;
+    if limits.lookahead == 0 {
+        return 0;
+    }
+    let n = limits.lookahead as usize;
     let mut count = 0;
     let mut pos = start;
     // (length, feed) of the blocks of the current stretch of cutting moves.
@@ -717,6 +722,36 @@ mod tests {
         for bad in [f64::NAN, f64::INFINITY, 1e-300, 1e300] {
             let _ = thin_path(&moves, pt(0), &ThinLimits { block_rate: bad, ..rated });
         }
+    }
+
+    #[test]
+    fn block_rate_alone_thins_without_a_lookahead() {
+        // Haas: 1000 blocks/s at 21200 mm/min -> least length 0.353 mm; Mach3: 300 blocks/s.
+        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
+        let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
+        let base = ThinLimits { lookahead: 0, acceleration: 0.0, block_rate: 1000.0, feed: 21200.0, tolerance: 0.02 };
+        let t = thin_path(&moves, pt(0), &base);
+        assert!(t.after < moves.len() / 10, "{}", t.after);
+        assert_eq!(t.short_of_lookahead, 0);
+        assert!(hausdorff(&moves, &t.moves, pt(0)) <= 0.02 + 1e-9);
+        // Pieces are at least 0.353 mm except where a corner stops the merging; here the wave is smooth.
+        let mut at = pt(0);
+        let mut short = 0;
+        for m in &t.moves {
+            if let Some(to) = m.target() {
+                if (at.x - to.x).hypot(at.y - to.y) < 0.35 {
+                    short += 1;
+                }
+                at = to;
+            }
+        }
+        assert!(short <= 1, "{short} pieces under 0.353 mm");
+        // A slower control (300 blocks/s) asks for less.
+        let slow = thin_path(&moves, pt(0), &ThinLimits { block_rate: 300.0, ..base });
+        assert!(slow.after >= t.after);
+        // Neither given: nothing is asked, only the smooth step runs (and never more moves).
+        let none = thin_path(&moves, pt(0), &ThinLimits { block_rate: 0.0, ..base });
+        assert!(none.after <= moves.len());
     }
 
     #[test]
