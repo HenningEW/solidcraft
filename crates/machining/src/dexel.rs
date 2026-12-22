@@ -1,0 +1,1144 @@
+//! Material removal by dexels: the stock minus the volume the cutter sweeps, discretized.
+//!
+//! The stock is a grid of vertical columns (local +Z). Each column holds a sorted list of
+//! disjoint material intervals, so undercuts (a T-slot cutter leaving a ceiling, a dovetail)
+//! are represented exactly where a one-height-per-cell field cannot. The cutter is a solid of
+//! revolution about the local Z axis ([`ToolShape`]); cutting subtracts its swept occupancy
+//! from every column it touches.
+//!
+//! Everything works in a *local* frame: the column direction is local +Z and nothing here
+//! knows the machine axes. A caller that simulates a setup in another orientation (or, later,
+//! turning about a rotation axis) transforms its points into this frame first.
+//!
+//! The math is CAM-local on purpose (a discretized sweep, no B-rep decision); the exact
+//! geometry stays in solidcore.
+//!
+//! Precision: z values are `f32` relative to the grid's lowest z. That keeps a 4 million
+//! column grid small, and the resolution is below 1e-5 mm for stock up to 100 mm tall (about
+//! 1e-4 mm at 1 m), far under any cell size. Volumes are summed in `f64`.
+//!
+//! Accuracy of a sweep: the cutter's radius is looked up in a table with a step of 1/32 of a
+//! cell, and the path is sampled every half cell (plus the closest approach to each column).
+//! A column is cut when its center lies inside the swept tool, so the surface follows the true
+//! envelope within about half a cell horizontally and far less vertically.
+
+use std::f64::consts::{FRAC_PI_2, PI};
+#[cfg(test)]
+use std::f64::consts::TAU;
+
+use cad_geom::det;
+
+use crate::path::{Move, Toolpath, arc_sweep};
+use crate::tool::{Tool, ToolKind};
+
+/// Most columns a grid may have.
+pub const MAX_COLUMNS: usize = 4_000_000;
+/// Most collisions a report lists (the rest are counted).
+pub const MAX_LISTED_COLLISIONS: usize = 50;
+/// Coordinates beyond this (mm) are treated as hostile input and skipped.
+const MAX_COORD: f64 = 1.0e9;
+/// A rapid only collides when the tool overlaps material by more than this (mm), so that a
+/// tool that stops at the stock's top face or runs along a wall is not a crash.
+const COLLISION_TOLERANCE: f64 = 1.0e-3;
+/// Most bands in a tool shape.
+const MAX_BANDS: usize = 4096;
+/// Most samples along one column's chord of one segment.
+const MAX_SAMPLES: usize = 4096;
+/// Most chords one arc is split into.
+const MAX_ARC_CHORDS: usize = 100_000;
+/// Slivers of material shorter than this (mm) are dropped.
+const MIN_SLIVER: f64 = 1.0e-6;
+
+type Iv = (f32, f32);
+
+/// Why a dexel grid or a tool shape could not be made.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum DexelError {
+    /// A number was not finite or out of range.
+    #[error("invalid value: {0}")]
+    Invalid(String),
+    /// The grid would have more than [`MAX_COLUMNS`] columns.
+    #[error("the grid would have {0} columns; the most is {MAX_COLUMNS}")]
+    TooLarge(f64),
+}
+
+fn invalid<T>(why: impl Into<String>) -> Result<T, DexelError> {
+    Err(DexelError::Invalid(why.into()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cutter
+// ---------------------------------------------------------------------------------------------
+
+/// One conical band of a cutter: the radius runs linearly from `r0` at height `z0` to `r1` at
+/// `z1` (a cylinder has `r0 == r1`). Heights are measured from the tool tip along its axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    /// Radius at the lower edge (mm).
+    pub r0: f64,
+    /// Height of the lower edge above the tip (mm).
+    pub z0: f64,
+    /// Radius at the upper edge (mm).
+    pub r1: f64,
+    /// Height of the upper edge above the tip (mm).
+    pub z1: f64,
+}
+
+/// A cutter as a solid of revolution about the local Z axis, tip at z = 0, built from bands
+/// stacked upward. Flutes and shank are both part of the shape, so a collision of the shank
+/// is found too.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolShape {
+    bands: Vec<Band>,
+    rmax: f64,
+    height: f64,
+}
+
+impl ToolShape {
+    /// A shape from bands ordered upward (each starts at or above the previous one's top).
+    /// Bands of zero height are steps in the radius and are allowed.
+    pub fn new(bands: Vec<Band>) -> Result<ToolShape, DexelError> {
+        if bands.is_empty() || bands.len() > MAX_BANDS {
+            return invalid(format!("a tool shape has 1 to {MAX_BANDS} bands"));
+        }
+        let mut top = 0.0_f64;
+        let mut rmax = 0.0_f64;
+        for b in &bands {
+            let ok = [b.r0, b.z0, b.r1, b.z1].iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD);
+            if !ok || b.r0 < 0.0 || b.r1 < 0.0 || b.z0 < -1e-9 || b.z1 < b.z0 || b.z0 < top - 1e-9 {
+                return invalid("tool bands must be finite, non-negative and ordered upward");
+            }
+            top = b.z1;
+            rmax = rmax.max(b.r0).max(b.r1);
+        }
+        if !(rmax > 0.0) || !(top > 0.0) {
+            return invalid("a tool shape needs a positive radius and height");
+        }
+        Ok(ToolShape { bands, rmax, height: top })
+    }
+
+    /// A shape from a profile polyline `(radius, height)` going upward from the tip. Two points
+    /// at the same height make a step.
+    pub fn from_profile(points: &[(f64, f64)]) -> Result<ToolShape, DexelError> {
+        let bands = points.windows(2).map(|w| Band { r0: w[0].0, z0: w[0].1, r1: w[1].0, z1: w[1].1 }).collect();
+        ToolShape::new(bands)
+    }
+
+    /// A T-slot cutter: a head cylinder of `head_diameter` and `head_height` at the tip, a
+    /// neck of `neck_diameter` above it up to `total_length`.
+    pub fn t_slot(head_diameter: f64, head_height: f64, neck_diameter: f64, total_length: f64) -> Result<ToolShape, DexelError> {
+        let (rh, rn) = (head_diameter * 0.5, neck_diameter * 0.5);
+        if !(head_height > 0.0) || !(total_length > head_height) || !(rn > 0.0) {
+            return invalid("a T-slot cutter needs head height > 0, neck > 0 and total length above the head");
+        }
+        ToolShape::from_profile(&[(rh, 0.0), (rh, head_height), (rn, head_height), (rn, total_length)])
+    }
+
+    /// The shape of a library tool. Above the flutes the neck (when it has a neck diameter and
+    /// length) and the shank (its shank diameter, else the cutting diameter) follow up to the
+    /// overall length; without an overall length the tool ends with its flutes.
+    pub fn of(tool: &Tool) -> Result<ToolShape, DexelError> {
+        let r = tool.radius();
+        if !(r > 0.0) || !r.is_finite() || !(tool.flute_length > 0.0) || !tool.flute_length.is_finite() {
+            return invalid("the tool needs a positive diameter and flute length");
+        }
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        let mut flutes_top = tool.flute_length;
+        match tool.kind {
+            ToolKind::FlatEndmill | ToolKind::FaceMill | ToolKind::Tap | ToolKind::ThreadMill => {
+                pts.extend([(r, 0.0), (r, flutes_top)]);
+            }
+            ToolKind::BallEndmill => {
+                flutes_top = flutes_top.max(r);
+                corner_arc(&mut pts, 0.0, r);
+                pts.push((r, flutes_top));
+            }
+            ToolKind::BullEndmill => {
+                let cr = tool.corner_radius.unwrap_or(0.0).clamp(0.0, r);
+                flutes_top = flutes_top.max(cr);
+                corner_arc(&mut pts, r - cr, cr);
+                pts.push((r, flutes_top));
+            }
+            ToolKind::ChamferMill => {
+                let flat = (tool.tip_diameter.unwrap_or(0.0) * 0.5).clamp(0.0, r * 0.999);
+                let half = (tool.tip_angle.unwrap_or(90.0).clamp(1.0, 179.0) * 0.5).to_radians();
+                let cone = (r - flat) / det::tan(half);
+                flutes_top = flutes_top.max(cone);
+                pts.extend([(flat, 0.0), (r, cone), (r, flutes_top)]);
+            }
+            ToolKind::Drill | ToolKind::SpotDrill => {
+                let default = if tool.kind == ToolKind::Drill { 118.0 } else { 90.0 };
+                let half = (tool.tip_angle.unwrap_or(default).clamp(1.0, 179.0) * 0.5).to_radians();
+                let cone = r / det::tan(half);
+                flutes_top = flutes_top.max(cone);
+                pts.extend([(0.0, 0.0), (r, cone), (r, flutes_top)]);
+            }
+        }
+        let total = tool.overall_length.unwrap_or(flutes_top);
+        if total > flutes_top + 1e-9 {
+            let shank = tool.shank_diameter.map_or(r, |d| d * 0.5);
+            let mut at = flutes_top;
+            if let (Some(nd), Some(nl)) = (tool.neck_diameter, tool.neck_length)
+                && nl > at
+            {
+                let top = nl.min(total);
+                pts.extend([(nd * 0.5, at), (nd * 0.5, top)]);
+                at = top;
+            }
+            if total > at + 1e-9 {
+                pts.extend([(shank, at), (shank, total)]);
+            }
+        }
+        ToolShape::from_profile(&pts)
+    }
+
+    /// The bands, upward from the tip.
+    pub fn bands(&self) -> &[Band] {
+        &self.bands
+    }
+
+    /// The largest radius (mm).
+    pub fn max_radius(&self) -> f64 {
+        self.rmax
+    }
+
+    /// The height of the whole shape above the tip (mm).
+    pub fn height(&self) -> f64 {
+        self.height
+    }
+}
+
+/// Points of a quarter circle of radius `cr` (center at radius `cx`, height `cr`) from the tip
+/// side up to its horizontal tangent: enough points for 0.005 mm of chord error.
+fn corner_arc(pts: &mut Vec<(f64, f64)>, cx: f64, cr: f64) {
+    if cr <= 1e-9 {
+        pts.push((cx, 0.0));
+        return;
+    }
+    let step = 2.0 * det::acos((1.0 - 0.005 / cr).max(0.0));
+    let n = ((FRAC_PI_2 / step.max(1e-3)).ceil() as usize).clamp(8, 64);
+    for i in 0..=n {
+        let th = FRAC_PI_2 * i as f64 / n as f64;
+        pts.push((cx + cr * det::sin(th), cr * (1.0 - det::cos(th))));
+    }
+}
+
+/// The occupancy of a [`ToolShape`] by radial distance `d`, tabulated: the z intervals (relative
+/// to the tip) the tool fills at that distance from its axis.
+struct Profile {
+    inv_dd: f64,
+    rmax: f64,
+    height: f64,
+    starts: Vec<u32>,
+    ivs: Vec<Iv>,
+}
+
+impl Profile {
+    fn new(shape: &ToolShape, cell: f64) -> Profile {
+        let bins = ((shape.rmax / (cell / 32.0)).ceil() as usize).clamp(1, 16384);
+        let dd = shape.rmax / bins as f64;
+        let (mut starts, mut ivs) = (Vec::with_capacity(bins + 1), Vec::new());
+        let mut scratch: Vec<(f64, f64)> = Vec::new();
+        for i in 0..bins {
+            starts.push(ivs.len() as u32);
+            occupancy_at(&shape.bands, (i as f64 + 0.5) * dd, &mut scratch);
+            ivs.extend(scratch.iter().map(|&(a, b)| (a as f32, b as f32)));
+        }
+        starts.push(ivs.len() as u32);
+        Profile { inv_dd: 1.0 / dd, rmax: shape.rmax, height: shape.height, starts, ivs }
+    }
+
+    fn at(&self, d: f64) -> &[Iv] {
+        if !(d <= self.rmax) {
+            return &[];
+        }
+        let bins = self.starts.len() - 1;
+        let i = ((d * self.inv_dd) as usize).min(bins - 1);
+        &self.ivs[self.starts[i] as usize..self.starts[i + 1] as usize]
+    }
+}
+
+/// The z intervals where the bands' radius is at least `d`, merged and ordered.
+fn occupancy_at(bands: &[Band], d: f64, out: &mut Vec<(f64, f64)>) {
+    out.clear();
+    for b in bands {
+        if b.z1 - b.z0 <= 1e-12 {
+            continue;
+        }
+        let iv = match (b.r0 >= d, b.r1 >= d) {
+            (true, true) => (b.z0, b.z1),
+            (false, false) => continue,
+            (lower_in, _) => {
+                let zc = b.z0 + (d - b.r0) / (b.r1 - b.r0) * (b.z1 - b.z0);
+                if lower_in { (b.z0, zc) } else { (zc, b.z1) }
+            }
+        };
+        match out.last_mut() {
+            Some(last) if iv.0 <= last.1 + 1e-9 => last.1 = last.1.max(iv.1),
+            _ => out.push(iv),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The sweep of one straight move
+// ---------------------------------------------------------------------------------------------
+
+/// A straight tip move in the grid's local z (relative to the grid floor).
+struct Seg {
+    a: [f64; 3],
+    d: [f64; 3],
+    lxy2: f64,
+    lxy: f64,
+}
+
+impl Seg {
+    fn new(a: [f64; 3], b: [f64; 3]) -> Seg {
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let lxy2 = d[0] * d[0] + d[1] * d[1];
+        Seg { a, d, lxy2, lxy: lxy2.sqrt() }
+    }
+
+    fn at(&self, u: f64) -> [f64; 3] {
+        [self.a[0] + self.d[0] * u, self.a[1] + self.d[1] * u, self.a[2] + self.d[2] * u]
+    }
+
+    fn zrange(&self) -> (f64, f64) {
+        let (z0, z1) = (self.a[2], self.a[2] + self.d[2]);
+        (z0.min(z1), z0.max(z1))
+    }
+}
+
+/// Calls `f(lo, hi, u)` for the z intervals (grid-local) the tool occupies over the column at
+/// `(cx, cy)` while the tip runs along `seg`. `u` is the path parameter of the sample the
+/// interval belongs to. Samples lie at most half a cell apart along the path and one lies at
+/// the closest approach; the interval of each sample is extended over the tip's height change to
+/// the next, so a steep ramp leaves no gaps. `shrink` reduces the tool's radius (collision test).
+fn sweep_column(prof: &Profile, seg: &Seg, cx: f64, cy: f64, cell: f64, shrink: f64, pts: &mut Vec<f64>, f: &mut impl FnMut(f64, f64, f64)) {
+    let rr = prof.rmax - shrink;
+    if !(rr > 0.0) {
+        return;
+    }
+    let (wx, wy) = (seg.a[0] - cx, seg.a[1] - cy);
+    let (lo, hi, ustar) = if seg.lxy2 < 1e-18 {
+        if wx * wx + wy * wy > rr * rr {
+            return;
+        }
+        (0.0, 1.0, 0.0)
+    } else {
+        let b = 2.0 * (wx * seg.d[0] + wy * seg.d[1]);
+        let c = wx * wx + wy * wy - rr * rr;
+        let disc = b * b - 4.0 * seg.lxy2 * c;
+        if disc < 0.0 {
+            return;
+        }
+        let sq = disc.sqrt();
+        let (u1, u2) = ((-b - sq) / (2.0 * seg.lxy2), (-b + sq) / (2.0 * seg.lxy2));
+        let (lo, hi) = (u1.max(0.0), u2.min(1.0));
+        if lo > hi {
+            return;
+        }
+        (lo, hi, (-b / (2.0 * seg.lxy2)).clamp(0.0, 1.0))
+    };
+    pts.clear();
+    pts.push(lo);
+    let mut spans = [(lo, hi), (hi, hi)];
+    if ustar > lo + 1e-12 && ustar < hi - 1e-12 {
+        spans = [(lo, ustar), (ustar, hi)];
+    }
+    for &(ua, ub) in &spans {
+        if ub <= ua && pts.len() > 1 {
+            continue;
+        }
+        let span = ub - ua;
+        let n = ((span * seg.lxy / (cell * 0.5)).ceil().max((span * seg.d[2].abs() / cell).ceil()).max(1.0) as usize).min(MAX_SAMPLES);
+        for k in 1..=n {
+            pts.push(ua + span * k as f64 / n as f64);
+        }
+    }
+    let dist = |u: f64| ((wx + seg.d[0] * u).powi(2) + (wy + seg.d[1] * u).powi(2)).sqrt() + shrink;
+    for w in pts.windows(2) {
+        let (za, zb) = (seg.a[2] + seg.d[2] * w[0], seg.a[2] + seg.d[2] * w[1]);
+        let (zlo, zhi) = (za.min(zb), za.max(zb));
+        for u in w {
+            for &(a, b) in prof.at(dist(*u)) {
+                f(zlo + f64::from(a), zhi + f64::from(b), w[0]);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The grid
+// ---------------------------------------------------------------------------------------------
+
+/// A collision of a rapid move with material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Collision {
+    /// Index of the move in the toolpath.
+    pub move_index: usize,
+    /// Where the tool tip is when it first hits material (grid coordinates).
+    pub at: [f64; 3],
+}
+
+/// What a simulated path did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SimReport {
+    /// The rapid moves that run through material (at most [`MAX_LISTED_COLLISIONS`] listed).
+    pub rapid_collisions: Vec<Collision>,
+    /// How many rapid moves collide in all (listed or not).
+    pub rapid_collision_count: usize,
+    /// Distance travelled at feed (mm).
+    pub cut_length: f64,
+    /// Part of `cut_length` that removed no material (mm).
+    pub feed_in_air_length: f64,
+    /// Material removed (mm³).
+    pub removed_volume: f64,
+    /// Moves skipped because a coordinate was not finite or absurdly large.
+    pub skipped_moves: usize,
+}
+
+/// The stock as a grid of dexel columns.
+#[derive(Clone, Debug)]
+pub struct Dexels {
+    min: [f64; 3],
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    cols: Vec<Vec<Iv>>,
+}
+
+impl Dexels {
+    /// A solid box `min..max` cut into square columns of `cell` mm. Errors when a number is not
+    /// finite, the box is empty, or the grid would exceed [`MAX_COLUMNS`] columns.
+    pub fn from_box(min: [f64; 3], max: [f64; 3], cell: f64) -> Result<Dexels, DexelError> {
+        let all: Vec<f64> = min.iter().chain(max.iter()).copied().chain([cell]).collect();
+        if all.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORD) {
+            return invalid("the stock box and cell size must be finite numbers");
+        }
+        if !(cell > 0.0) || (0..3).any(|i| !(max[i] > min[i])) {
+            return invalid("the stock must have a positive size and the cell a positive width");
+        }
+        let (fx, fy) = (((max[0] - min[0]) / cell).ceil().max(1.0), ((max[1] - min[1]) / cell).ceil().max(1.0));
+        if fx * fy > MAX_COLUMNS as f64 {
+            return Err(DexelError::TooLarge(fx * fy));
+        }
+        let (nx, ny) = (fx as usize, fy as usize);
+        let height = (max[2] - min[2]) as f32;
+        Ok(Dexels { min, cell, nx, ny, cols: vec![vec![(0.0, height)]; nx * ny] })
+    }
+
+    /// Columns along x and y.
+    pub fn size(&self) -> (usize, usize) {
+        (self.nx, self.ny)
+    }
+
+    /// The column width (mm).
+    pub fn cell(&self) -> f64 {
+        self.cell
+    }
+
+    /// The column containing `(x, y)`, if inside the grid.
+    fn index_of(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        let (fx, fy) = ((x - self.min[0]) / self.cell, (y - self.min[1]) / self.cell);
+        if !(fx >= 0.0) || !(fy >= 0.0) || fx >= self.nx as f64 || fy >= self.ny as f64 {
+            return None;
+        }
+        Some((fx as usize, fy as usize))
+    }
+
+    /// The center of the column containing `(x, y)`.
+    pub fn cell_center(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        self.index_of(x, y).map(|(ix, iy)| self.center(ix, iy))
+    }
+
+    fn center(&self, ix: usize, iy: usize) -> (f64, f64) {
+        (self.min[0] + (ix as f64 + 0.5) * self.cell, self.min[1] + (iy as f64 + 0.5) * self.cell)
+    }
+
+    /// The material intervals `(z_lo, z_hi)` of the column at `(x, y)`, bottom to top; empty
+    /// outside the grid.
+    pub fn intervals_at(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
+        self.index_of(x, y).map_or_else(Vec::new, |(ix, iy)| {
+            self.cols[iy * self.nx + ix].iter().map(|&(a, b)| (self.min[2] + f64::from(a), self.min[2] + f64::from(b))).collect()
+        })
+    }
+
+    /// The highest material at `(x, y)`.
+    pub fn top_at(&self, x: f64, y: f64) -> Option<f64> {
+        let (ix, iy) = self.index_of(x, y)?;
+        self.cols[iy * self.nx + ix].last().map(|&(_, b)| self.min[2] + f64::from(b))
+    }
+
+    /// The material's volume (mm³).
+    pub fn volume(&self) -> f64 {
+        let len: f64 = self.cols.iter().flatten().map(|&(a, b)| f64::from(b) - f64::from(a)).sum();
+        len * self.cell * self.cell
+    }
+
+    /// The box around the remaining material (`None` when nothing is left).
+    pub fn bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let mut any = false;
+        for (i, col) in self.cols.iter().enumerate() {
+            let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+            any = true;
+            let (ix, iy) = (i % self.nx, i / self.nx);
+            let (x0, y0) = (self.min[0] + ix as f64 * self.cell, self.min[1] + iy as f64 * self.cell);
+            lo = [lo[0].min(x0), lo[1].min(y0), lo[2].min(self.min[2] + f64::from(first.0))];
+            hi = [hi[0].max(x0 + self.cell), hi[1].max(y0 + self.cell), hi[2].max(self.min[2] + f64::from(last.1))];
+        }
+        any.then_some((lo, hi))
+    }
+
+    /// Columns `(ix0, ix1, iy0, iy1)` (inclusive) within `reach` of the segment's xy box.
+    fn column_box(&self, a: [f64; 3], b: [f64; 3], reach: f64) -> Option<(usize, usize, usize, usize)> {
+        let range = |lo: f64, hi: f64, origin: f64, n: usize| -> Option<(usize, usize)> {
+            let (i0, i1) = (((lo - reach - origin) / self.cell).floor(), ((hi + reach - origin) / self.cell).floor());
+            if i1 < 0.0 || i0 >= n as f64 {
+                return None;
+            }
+            Some((i0.max(0.0) as usize, (i1.min(n as f64 - 1.0)) as usize))
+        };
+        let (x0, x1) = range(a[0].min(b[0]), a[0].max(b[0]), self.min[0], self.nx)?;
+        let (y0, y1) = range(a[1].min(b[1]), a[1].max(b[1]), self.min[1], self.ny)?;
+        Some((x0, x1, y0, y1))
+    }
+
+    fn local(&self, p: [f64; 3]) -> [f64; 3] {
+        [p[0], p[1], p[2] - self.min[2]]
+    }
+
+    /// Removes everything the cutter occupies while its tip moves straight from `a` to `b`
+    /// (tool axis along local +Z). Returns the removed volume (mm³); a segment with a
+    /// non-finite or absurd coordinate does nothing. The tool's radius table is built on each
+    /// call; [`Dexels::apply_path`] builds it once per path.
+    pub fn cut_segment(&mut self, tool: &ToolShape, a: [f64; 3], b: [f64; 3]) -> f64 {
+        if !usable(a) || !usable(b) {
+            return 0.0;
+        }
+        let prof = Profile::new(tool, self.cell);
+        self.cut_with(&prof, a, b)
+    }
+
+    /// The tip position where the tool, moving straight from `a` to `b` without cutting, first
+    /// overlaps material by more than 0.001 mm; `None` when the way is free.
+    pub fn first_hit(&self, tool: &ToolShape, a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+        if !usable(a) || !usable(b) {
+            return None;
+        }
+        let prof = Profile::new(tool, self.cell);
+        self.hit_with(&prof, a, b)
+    }
+
+    fn cut_with(&mut self, prof: &Profile, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let seg = Seg::new(self.local(a), self.local(b));
+        let Some((x0, x1, y0, y1)) = self.column_box(a, b, prof.rmax) else { return 0.0 };
+        let (zmin, zmax) = seg.zrange();
+        let (mut pts, mut cuts, mut scratch) = (Vec::new(), Vec::<(f64, f64)>::new(), Vec::<Iv>::new());
+        let mut removed = 0.0;
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let col = &mut self.cols[iy * self.nx + ix];
+                let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+                if f64::from(last.1) <= zmin || f64::from(first.0) >= zmax + prof.height {
+                    continue;
+                }
+                let (cx, cy) = (self.min[0] + (ix as f64 + 0.5) * self.cell, self.min[1] + (iy as f64 + 0.5) * self.cell);
+                cuts.clear();
+                sweep_column(prof, &seg, cx, cy, self.cell, 0.0, &mut pts, &mut |lo, hi, _| cuts.push((lo, hi)));
+                if cuts.is_empty() {
+                    continue;
+                }
+                merge_cuts(&mut cuts);
+                removed += subtract(col, &cuts, &mut scratch);
+            }
+        }
+        removed * self.cell * self.cell
+    }
+
+    fn hit_with(&self, prof: &Profile, a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+        let seg = Seg::new(self.local(a), self.local(b));
+        let (x0, x1, y0, y1) = self.column_box(a, b, prof.rmax)?;
+        let (zmin, zmax) = seg.zrange();
+        let (mut pts, mut best) = (Vec::new(), f64::INFINITY);
+        for iy in y0..=y1 {
+            for ix in x0..=x1 {
+                let col = &self.cols[iy * self.nx + ix];
+                let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+                if f64::from(last.1) <= zmin + COLLISION_TOLERANCE || f64::from(first.0) >= zmax + prof.height - COLLISION_TOLERANCE {
+                    continue;
+                }
+                let (cx, cy) = self.center(ix, iy);
+                sweep_column(prof, &seg, cx, cy, self.cell, COLLISION_TOLERANCE, &mut pts, &mut |lo, hi, u| {
+                    if u < best && col.iter().any(|m| hi.min(f64::from(m.1)) - lo.max(f64::from(m.0)) > COLLISION_TOLERANCE) {
+                        best = u;
+                    }
+                });
+            }
+        }
+        if !best.is_finite() {
+            return None;
+        }
+        let p = seg.at(best);
+        Some([p[0], p[1], p[2] + self.min[2]])
+    }
+
+    /// Simulates a toolpath with `tool`: feed moves and arcs cut (arcs and helices are split
+    /// into chords within a quarter cell), rapid moves only check for collisions with the
+    /// material as it stands at that moment. The path's coordinates are the grid's. Moves with
+    /// a non-finite coordinate are skipped and counted.
+    pub fn apply_path(&mut self, path: &Toolpath, tool: &Tool) -> SimReport {
+        let mut report = SimReport::default();
+        let Ok(shape) = ToolShape::of(tool) else {
+            report.skipped_moves = path.moves.len();
+            return report;
+        };
+        let prof = Profile::new(&shape, self.cell);
+        let mut pos: Option<[f64; 3]> = None;
+        for (index, mv) in path.moves.iter().enumerate() {
+            let Some(to) = mv.target() else { continue };
+            let to = [to.x, to.y, to.z];
+            if !usable(to) {
+                report.skipped_moves += 1;
+                continue;
+            }
+            let from = pos.replace(to);
+            let Some(from) = from else { continue };
+            match *mv {
+                Move::Rapid { .. } => {
+                    if let Some(at) = self.hit_with(&prof, from, to) {
+                        report.rapid_collision_count += 1;
+                        if report.rapid_collisions.len() < MAX_LISTED_COLLISIONS {
+                            report.rapid_collisions.push(Collision { move_index: index, at });
+                        }
+                    }
+                }
+                Move::Feed { .. } => self.feed(&prof, from, to, &mut report),
+                Move::Arc { center, ccw, .. } => {
+                    let c = [center.x, center.y];
+                    if !(c[0].is_finite() && c[1].is_finite() && c[0].abs() <= MAX_COORD && c[1].abs() <= MAX_COORD) {
+                        report.skipped_moves += 1;
+                        continue;
+                    }
+                    let mut prev = from;
+                    for p in arc_points(from, to, c, ccw, self.cell * 0.25) {
+                        self.feed(&prof, prev, p, &mut report);
+                        prev = p;
+                    }
+                }
+                Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => {}
+            }
+        }
+        report
+    }
+
+    fn feed(&mut self, prof: &Profile, a: [f64; 3], b: [f64; 3], report: &mut SimReport) {
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+        let removed = self.cut_with(prof, a, b);
+        report.cut_length += len;
+        report.removed_volume += removed;
+        if removed <= 1e-12 {
+            report.feed_in_air_length += len;
+        }
+    }
+}
+
+fn usable(p: [f64; 3]) -> bool {
+    p.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD)
+}
+
+/// Points after `from` along an arc or helix to `to`, chords within `tol` of the circle; the
+/// last point is `to` itself.
+fn arc_points(from: [f64; 3], to: [f64; 3], center: [f64; 2], ccw: bool, tol: f64) -> Vec<[f64; 3]> {
+    use cad_values::{Vec2, Vec3};
+    let (p, q, c) = (Vec3::new(from[0], from[1], from[2]), Vec3::new(to[0], to[1], to[2]), Vec2::new(center[0], center[1]));
+    let sweep = arc_sweep(p, q, c, ccw);
+    let (rx, ry) = (from[0] - center[0], from[1] - center[1]);
+    let r = (rx * rx + ry * ry).sqrt();
+    if sweep == 0.0 || r < 1e-9 {
+        return vec![to];
+    }
+    let step = if tol < r { 2.0 * det::acos(1.0 - tol / r) } else { PI / 2.0 };
+    let n = ((sweep.abs() / step.max(1e-4)).ceil() as usize).clamp(1, MAX_ARC_CHORDS);
+    let a0 = det::atan2(ry, rx);
+    let mut out: Vec<[f64; 3]> = (1..n)
+        .map(|i| {
+            let t = i as f64 / n as f64;
+            let ang = a0 + sweep * t;
+            [center[0] + r * det::cos(ang), center[1] + r * det::sin(ang), from[2] + (to[2] - from[2]) * t]
+        })
+        .collect();
+    out.push(to);
+    out
+}
+
+/// Sorts and merges the cut intervals; ends are rounded to `f32` first so that cutting the same
+/// thing twice finds nothing left (the stored boundaries are those very floats).
+fn merge_cuts(cuts: &mut Vec<(f64, f64)>) {
+    for c in cuts.iter_mut() {
+        *c = (f64::from(c.0 as f32), f64::from(c.1 as f32));
+    }
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(cuts.len());
+    for &(lo, hi) in cuts.iter() {
+        match out.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => out.push((lo, hi)),
+        }
+    }
+    *cuts = out;
+}
+
+/// Takes the (merged, ordered) `cuts` out of a column; returns the removed length.
+fn subtract(col: &mut Vec<Iv>, cuts: &[(f64, f64)], scratch: &mut Vec<Iv>) -> f64 {
+    scratch.clear();
+    let mut removed = 0.0;
+    for &(m0, m1) in col.iter() {
+        let (mut lo, hi) = (f64::from(m0), f64::from(m1));
+        for &(c0, c1) in cuts {
+            if c1 <= lo || c0 >= hi {
+                continue;
+            }
+            if c0 > lo {
+                push_piece(scratch, lo, c0);
+            }
+            removed += c1.min(hi) - c0.max(lo);
+            lo = lo.max(c1);
+            if lo >= hi {
+                break;
+            }
+        }
+        if lo < hi {
+            push_piece(scratch, lo, hi);
+        }
+    }
+    if removed > 0.0 {
+        std::mem::swap(col, scratch);
+    }
+    removed
+}
+
+fn push_piece(out: &mut Vec<Iv>, lo: f64, hi: f64) {
+    if hi - lo >= MIN_SLIVER {
+        out.push((lo as f32, hi as f32));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The surface
+// ---------------------------------------------------------------------------------------------
+
+/// A triangle mesh of the material's boundary, flat shaded: four vertices and two triangles per
+/// quad, counter-clockwise seen from outside.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceMesh {
+    /// Vertex positions (grid coordinates).
+    pub positions: Vec<[f32; 3]>,
+    /// One unit normal per vertex.
+    pub normals: Vec<[f32; 3]>,
+    /// Triangle corner indices.
+    pub indices: Vec<u32>,
+    /// True when `surface_mesh_clipped` stopped at its quad limit.
+    pub truncated: bool,
+}
+
+impl SurfaceMesh {
+    /// Number of quads (two triangles each).
+    pub fn quad_count(&self) -> usize {
+        self.indices.len() / 6
+    }
+}
+
+struct MeshBuilder {
+    mesh: SurfaceMesh,
+    limit: usize,
+}
+
+impl MeshBuilder {
+    fn quad(&mut self, p: [[f64; 3]; 4], n: [f32; 3]) {
+        if self.mesh.quad_count() >= self.limit {
+            self.mesh.truncated = true;
+            return;
+        }
+        let base = self.mesh.positions.len() as u32;
+        let mut order = [0usize, 1, 2, 3];
+        let (u, v) = ([p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]], [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]]);
+        let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        if cr[0] * f64::from(n[0]) + cr[1] * f64::from(n[1]) + cr[2] * f64::from(n[2]) < 0.0 {
+            order = [0, 3, 2, 1];
+        }
+        for i in order {
+            self.mesh.positions.push([p[i][0] as f32, p[i][1] as f32, p[i][2] as f32]);
+            self.mesh.normals.push(n);
+        }
+        self.mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// Walks `m` positions along a line of columns; `pieces_at(p, out)` fills the z pieces at `p`,
+/// and runs of equal pieces over neighbouring positions become one `emit(lo, hi, start, end)`.
+fn merge_runs(m: usize, mut pieces_at: impl FnMut(usize, &mut Vec<Iv>), mut emit: impl FnMut(f32, f32, usize, usize)) {
+    let mut open: Vec<(f32, f32, usize)> = Vec::new();
+    let (mut cur, mut keep): (Vec<Iv>, Vec<(f32, f32, usize)>) = (Vec::new(), Vec::new());
+    for p in 0..=m {
+        cur.clear();
+        if p < m {
+            pieces_at(p, &mut cur);
+        }
+        keep.clear();
+        for o in open.drain(..) {
+            if cur.contains(&(o.0, o.1)) {
+                keep.push(o);
+            } else {
+                emit(o.0, o.1, o.2, p);
+            }
+        }
+        for c in &cur {
+            if !keep.iter().any(|o| (o.0, o.1) == *c) {
+                keep.push((c.0, c.1, p));
+            }
+        }
+        std::mem::swap(&mut open, &mut keep);
+    }
+}
+
+/// The parts of `a` not covered by `b`.
+fn difference(a: &[Iv], b: &[Iv], out: &mut Vec<Iv>) {
+    for &(a0, a1) in a {
+        let mut lo = a0;
+        for &(b0, b1) in b {
+            if b1 <= lo || b0 >= a1 {
+                continue;
+            }
+            if b0 > lo {
+                out.push((lo, b0));
+            }
+            lo = lo.max(b1);
+            if lo >= a1 {
+                break;
+            }
+        }
+        if lo < a1 {
+            out.push((lo, a1));
+        }
+    }
+}
+
+impl Dexels {
+    /// The boundary of the material as a mesh: a top and a bottom face per interval and side
+    /// walls where a column has material and its neighbour (or the outside) has not. Runs of
+    /// equal faces along a row become one quad. A grid with `n` columns can produce several
+    /// quads per column; use [`Dexels::surface_mesh_clipped`] to bound the size.
+    pub fn surface_mesh(&self) -> SurfaceMesh {
+        self.surface_mesh_clipped(usize::MAX)
+    }
+
+    /// Like [`Dexels::surface_mesh`] but stops after `max_quads` quads; the mesh then has
+    /// `truncated` set (it is open, for display only).
+    pub fn surface_mesh_clipped(&self, max_quads: usize) -> SurfaceMesh {
+        let mut mb = MeshBuilder { mesh: SurfaceMesh::default(), limit: max_quads };
+        let (nx, ny, cell, min) = (self.nx, self.ny, self.cell, self.min);
+        let xs = |i: usize| min[0] + i as f64 * cell;
+        let ys = |i: usize| min[1] + i as f64 * cell;
+        let zv = |z: f32| min[2] + f64::from(z);
+        let empty: &[Iv] = &[];
+        let col = |ix: isize, iy: isize| -> &[Iv] {
+            if ix < 0 || iy < 0 || ix as usize >= nx || iy as usize >= ny { empty } else { &self.cols[iy as usize * nx + ix as usize] }
+        };
+        // Top and bottom faces, runs along x.
+        for iy in 0..ny {
+            let (y0, y1) = (ys(iy), ys(iy + 1));
+            merge_runs(
+                nx,
+                |ix, out| out.extend_from_slice(col(ix as isize, iy as isize)),
+                |lo, hi, s, e| {
+                    let (x0, x1) = (xs(s), xs(e));
+                    mb.quad([[x0, y0, zv(hi)], [x1, y0, zv(hi)], [x1, y1, zv(hi)], [x0, y1, zv(hi)]], [0.0, 0.0, 1.0]);
+                    mb.quad([[x0, y0, zv(lo)], [x1, y0, zv(lo)], [x1, y1, zv(lo)], [x0, y1, zv(lo)]], [0.0, 0.0, -1.0]);
+                },
+            );
+        }
+        // Walls facing +x / -x at the boundary between column ix-1 and ix, runs along y.
+        for b in 0..=nx {
+            for sign in [1.0_f32, -1.0] {
+                let x = xs(b);
+                merge_runs(
+                    ny,
+                    |iy, out| {
+                        let (l, r) = (col(b as isize - 1, iy as isize), col(b as isize, iy as isize));
+                        if sign > 0.0 { difference(l, r, out) } else { difference(r, l, out) }
+                    },
+                    |lo, hi, s, e| {
+                        let (y0, y1) = (ys(s), ys(e));
+                        mb.quad([[x, y0, zv(lo)], [x, y1, zv(lo)], [x, y1, zv(hi)], [x, y0, zv(hi)]], [sign, 0.0, 0.0]);
+                    },
+                );
+            }
+        }
+        // Walls facing +y / -y, runs along x.
+        for b in 0..=ny {
+            for sign in [1.0_f32, -1.0] {
+                let y = ys(b);
+                merge_runs(
+                    nx,
+                    |ix, out| {
+                        let (l, r) = (col(ix as isize, b as isize - 1), col(ix as isize, b as isize));
+                        if sign > 0.0 { difference(l, r, out) } else { difference(r, l, out) }
+                    },
+                    |lo, hi, s, e| {
+                        let (x0, x1) = (xs(s), xs(e));
+                        mb.quad([[x0, y, zv(lo)], [x1, y, zv(lo)], [x1, y, zv(hi)], [x0, y, zv(hi)]], [0.0, sign, 0.0]);
+                    },
+                );
+            }
+        }
+        mb.mesh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cad_values::{Vec2, Vec3};
+
+    fn block(cell: f64) -> Dexels {
+        Dexels::from_box([0.0, 0.0, 0.0], [20.0, 20.0, 10.0], cell).unwrap()
+    }
+
+    fn flat(r: f64) -> ToolShape {
+        ToolShape::from_profile(&[(r, 0.0), (r, 20.0)]).unwrap()
+    }
+
+    #[test]
+    fn flat_endmill_pass_removes_slot_volume() {
+        // Slot from x=5 to 15 (length 10), width 2r=6, depth 4 (tip z 6..10), plus the half
+        // discs at both ends: (2r*L + pi r^2) * depth = (60 + 28.274) * 4.
+        let mut d = block(0.1);
+        let before = d.volume();
+        d.cut_segment(&flat(3.0), [5.0, 10.0, 6.0], [15.0, 10.0, 6.0]);
+        let expected = (2.0 * 3.0 * 10.0 + PI * 9.0) * 4.0;
+        let got = before - d.volume();
+        assert!((got - expected).abs() / expected < 0.01, "removed {got}, expected {expected}");
+    }
+
+    #[test]
+    fn ball_endmill_groove_is_a_circle() {
+        // Ball radius 3, tip at z=7: the center is at z=10, so the surface at offset y is
+        // 10 - sqrt(9 - y^2).
+        let mut d = block(0.05);
+        let ball = ToolShape::from_profile(&{
+            let mut p = Vec::new();
+            corner_arc(&mut p, 0.0, 3.0);
+            p.push((3.0, 20.0));
+            p
+        })
+        .unwrap();
+        d.cut_segment(&ball, [2.0, 10.0, 7.0], [18.0, 10.0, 7.0]);
+        for y in [10.0, 11.5, 12.0, 8.5] {
+            let (cx, cy) = d.cell_center(10.0, y).unwrap();
+            let dy = cy - 10.0;
+            let expected = 10.0 - (9.0 - dy * dy).sqrt();
+            let got = d.top_at(cx, cy).unwrap();
+            assert!((got - expected).abs() < 0.01, "y={y}: {got} vs {expected}");
+        }
+    }
+
+    fn t_slotted() -> (Dexels, ToolShape) {
+        let mut d = Dexels::from_box([-20.0, -10.0, 0.0], [20.0, 10.0, 10.0], 0.25).unwrap();
+        let t = ToolShape::t_slot(10.0, 2.0, 4.0, 20.0).unwrap();
+        d.cut_segment(&t, [-10.0, 0.0, 4.0], [10.0, 0.0, 4.0]);
+        (d, t)
+    }
+
+    #[test]
+    fn t_slot_leaves_a_ceiling() {
+        let (d, _) = t_slotted();
+        // Head (r 5) removes z 4..6 for |y|<5; the neck (r 2) removes 6..10 for |y|<2.
+        let at35 = d.intervals_at(0.0, 3.5);
+        assert_eq!(at35.len(), 2, "{at35:?}");
+        assert!((at35[0].1 - 4.0).abs() < 1e-3 && (at35[1].0 - 6.0).abs() < 1e-3 && (at35[1].1 - 10.0).abs() < 1e-3);
+        let at1 = d.intervals_at(0.0, 1.0);
+        assert_eq!(at1.len(), 1);
+        assert!((at1[0].1 - 4.0).abs() < 1e-3);
+        assert_eq!(d.intervals_at(0.0, 7.0).len(), 1);
+    }
+
+    #[test]
+    fn full_circle_with_arcs_is_a_ring() {
+        let mut d = block(0.1);
+        let mut tool = Tool::new(1, ToolKind::FlatEndmill, 2.0, 10.0);
+        tool.overall_length = Some(30.0);
+        let c = Vec2::new(10.0, 10.0);
+        let at = |x: f64, y: f64| Vec3::new(x, y, 8.0);
+        let path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: Vec3::new(15.0, 10.0, 12.0) },
+                Move::Feed { to: at(15.0, 10.0), feed: 500.0 },
+                Move::Arc { to: at(5.0, 10.0), center: c, ccw: true, feed: 500.0 },
+                Move::Arc { to: at(15.0, 10.0), center: c, ccw: true, feed: 500.0 },
+            ],
+        };
+        let before = d.volume();
+        let rep = d.apply_path(&path, &tool);
+        // Ring between radius 4 and 6, depth 2.
+        let expected = PI * (36.0 - 16.0) * 2.0;
+        let got = before - d.volume();
+        assert!((got - expected).abs() / expected < 0.015, "{got} vs {expected}");
+        assert!(rep.rapid_collisions.is_empty());
+        assert!((rep.removed_volume - got).abs() < 1e-6 * got);
+    }
+
+    #[test]
+    fn rapid_collisions() {
+        let mut d = block(0.25);
+        let tool = Tool::new(1, ToolKind::FlatEndmill, 6.0, 10.0);
+        let rapid = |a: [f64; 3], b: [f64; 3]| Toolpath {
+            moves: vec![Move::Rapid { to: Vec3::new(a[0], a[1], a[2]) }, Move::Rapid { to: Vec3::new(b[0], b[1], b[2]) }],
+        };
+        let down = d.apply_path(&rapid([10.0, 10.0, 20.0], [10.0, 10.0, 5.0]), &tool);
+        assert_eq!(down.rapid_collision_count, 1);
+        assert_eq!(down.rapid_collisions[0].move_index, 1);
+        let at = down.rapid_collisions[0].at;
+        assert!(at[2] <= 10.0 + 1e-9 && at[2] > 9.0, "first contact at the stock top, got {at:?}");
+        let above = d.apply_path(&rapid([-10.0, 10.0, 12.0], [30.0, 10.0, 12.0]), &tool);
+        assert_eq!(above.rapid_collision_count, 0);
+        // Down to exactly the top face is no crash.
+        assert_eq!(d.apply_path(&rapid([10.0, 10.0, 20.0], [10.0, 10.0, 10.0]), &tool).rapid_collision_count, 0);
+        // Beside the stock, below its top.
+        assert_eq!(d.apply_path(&rapid([-10.0, 10.0, 5.0], [-5.0, 10.0, 5.0]), &tool).rapid_collision_count, 0);
+
+        // T-slot: the cutter runs along its own slot, and cannot plunge through the neck opening.
+        let (d, t) = t_slotted();
+        assert!(d.first_hit(&t, [-10.0, 0.0, 4.0], [10.0, 0.0, 4.0]).is_none());
+        // The head (r 5) cannot come down through the neck opening (r 2): it hits the ceiling.
+        assert!(d.first_hit(&t, [0.0, 0.0, 30.0], [0.0, 0.0, 4.0]).is_some());
+        // Over the top of the stock the way is free.
+        assert!(d.first_hit(&t, [-10.0, 0.0, 10.0], [10.0, 0.0, 10.0]).is_none());
+        // Shifted 1.5 in y the head (r 5) reaches y=6.5 > 5 at z 4..6: hits the slot wall.
+        assert!(d.first_hit(&t, [-10.0, 1.5, 4.0], [10.0, 1.5, 4.0]).is_some());
+        // Neck at the ceiling height (z 5 puts the head's top at 7, inside the ceiling 6..10).
+        assert!(d.first_hit(&t, [-10.0, 0.0, 5.0], [10.0, 0.0, 5.0]).is_some());
+    }
+
+    #[test]
+    fn untouched_and_repeated_cuts_change_nothing() {
+        let mut d = block(0.25);
+        let before = d.volume();
+        let far = d.cut_segment(&flat(3.0), [30.0, 30.0, 0.0], [40.0, 30.0, 0.0]);
+        assert_eq!(far, 0.0);
+        let above = d.cut_segment(&flat(3.0), [5.0, 10.0, 12.0], [15.0, 10.0, 12.0]);
+        assert_eq!(above, 0.0);
+        assert_eq!(d.volume(), before);
+        let first = d.cut_segment(&flat(3.0), [5.0, 5.0, 4.0], [15.0, 12.0, 6.0]);
+        assert!(first > 0.0);
+        let v = d.volume();
+        assert_eq!(d.cut_segment(&flat(3.0), [5.0, 5.0, 4.0], [15.0, 12.0, 6.0]), 0.0);
+        assert_eq!(d.volume(), v);
+    }
+
+    fn area_and_volume(m: &SurfaceMesh) -> (f64, f64) {
+        let p = |i: u32| m.positions[i as usize].map(f64::from);
+        let (mut area, mut vol) = (0.0, 0.0);
+        for t in m.indices.chunks(3) {
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+            let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            area += 0.5 * (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+            vol += (a[0] * cr[0] + a[1] * cr[1] + a[2] * cr[2]) / 6.0;
+        }
+        (area, vol)
+    }
+
+    #[test]
+    fn mesh_of_box_and_after_a_cut() {
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [10.0, 6.0, 4.0], 1.0).unwrap();
+        let m = d.surface_mesh();
+        // Box surface: 2*(10*6) + 2*(10*4) + 2*(6*4) = 248, one quad per face after merging.
+        let (area, vol) = area_and_volume(&m);
+        // Top and bottom: one quad per row (6 rows) each = 12; four side walls: one quad each.
+        assert_eq!(m.quad_count(), 16);
+        assert!((area - 248.0).abs() < 1e-6, "{area}");
+        assert!((vol - 240.0).abs() < 1e-6, "outward-oriented closed mesh, volume {vol}");
+
+        // Slot along the whole x, r=2 at y=3 (centers 1.5..4.5 -> 4 columns), depth 3 of 4.
+        let mut d2 = Dexels::from_box([0.0, 0.0, 0.0], [20.0, 20.0, 10.0], 1.0).unwrap();
+        let base = area_and_volume(&d2.surface_mesh()).0;
+        d2.cut_segment(&flat(2.0), [-5.0, 10.0, 7.0], [25.0, 10.0, 7.0]);
+        let (after, vol2) = area_and_volume(&d2.surface_mesh());
+        // Bottom adds 4*20, top loses 4*20; two side walls add 2*20*3; both ends remove 2*4*3.
+        assert!((after - base - 96.0).abs() < 1e-4, "{}", after - base);
+        assert!((vol2 - d2.volume()).abs() < 1e-3);
+        let (clipped, _) = (d2.surface_mesh_clipped(5), ());
+        assert!(clipped.truncated && clipped.quad_count() == 5);
+        d.cut_segment(&flat(1.0), [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn hostile_input_never_panics() {
+        assert!(Dexels::from_box([0.0; 3], [1.0; 3], 0.0).is_err());
+        assert!(Dexels::from_box([f64::NAN, 0.0, 0.0], [1.0; 3], 0.1).is_err());
+        assert!(Dexels::from_box([0.0; 3], [f64::INFINITY, 1.0, 1.0], 0.1).is_err());
+        assert!(Dexels::from_box([0.0; 3], [1000.0, 1000.0, 10.0], 0.1).is_err());
+        assert!(Dexels::from_box([1.0, 0.0, 0.0], [0.0, 1.0, 1.0], 0.1).is_err());
+        assert!(ToolShape::new(vec![]).is_err());
+        assert!(ToolShape::from_profile(&[(f64::NAN, 0.0), (1.0, 1.0)]).is_err());
+        let mut d = block(0.5);
+        let v = d.volume();
+        let t = flat(2.0);
+        for bad in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
+            assert_eq!(d.cut_segment(&t, [bad, 1.0, 1.0], [2.0, 2.0, 2.0]), 0.0);
+            assert!(d.first_hit(&t, [0.0, 0.0, bad], [2.0, 2.0, 2.0]).is_none());
+        }
+        let tool = Tool::new(1, ToolKind::FlatEndmill, 4.0, 10.0);
+        let p = |x: f64| Vec3::new(x, 5.0, 5.0);
+        let path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: p(1.0) },
+                Move::Feed { to: p(f64::NAN), feed: 1.0 },
+                Move::Arc { to: p(3.0), center: Vec2::new(f64::INFINITY, 0.0), ccw: true, feed: 1.0 },
+                Move::Feed { to: p(1.0), feed: 1.0 },
+                Move::Arc { to: p(1.0), center: Vec2::new(1.0, 5.0), ccw: true, feed: 1.0 },
+                Move::Dwell { seconds: f64::NAN },
+            ],
+        };
+        let rep = d.apply_path(&path, &tool);
+        assert_eq!(rep.skipped_moves, 2);
+        assert!(d.volume() <= v);
+        assert_eq!(d.apply_path(&Toolpath::default(), &tool), SimReport::default());
+        let mut bad = tool.clone();
+        bad.diameter = f64::NAN;
+        let _ = d.apply_path(&path, &bad);
+    }
+
+    #[test]
+    fn tool_shapes_from_library_tools() {
+        let mut t = Tool::new(1, ToolKind::BallEndmill, 6.0, 12.0);
+        t.overall_length = Some(40.0);
+        t.shank_diameter = Some(6.0);
+        let s = ToolShape::of(&t).unwrap();
+        assert!((s.height() - 40.0).abs() < 1e-9 && (s.max_radius() - 3.0).abs() < 1e-9);
+        let drill = ToolShape::of(&Tool::new(2, ToolKind::Drill, 6.0, 20.0)).unwrap();
+        // 118 degree point: cone height r / tan(59 deg) = 1.8026.
+        assert!((drill.bands()[0].z1 - 3.0 / det::tan(59f64.to_radians())).abs() < 1e-9);
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_roughing_path() {
+        // 2000 trochoidal circles (r 3) of 25 chords each: 50 000 feed moves, tool r 6, cell 0.4.
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [100.0, 60.0, 10.0], 0.4).unwrap();
+        let tool = Tool::new(1, ToolKind::FlatEndmill, 12.0, 20.0);
+        let mut moves = vec![Move::Rapid { to: Vec3::new(10.0, 30.0, 12.0) }];
+        for k in 0..2000 {
+            let cx = 10.0 + 80.0 * f64::from(k) / 2000.0;
+            for i in 0..=25 {
+                let a = TAU * f64::from(i) / 25.0;
+                moves.push(Move::Feed { to: Vec3::new(cx + 3.0 * det::cos(a), 30.0 + 3.0 * det::sin(a), 6.0), feed: 1000.0 });
+            }
+        }
+        let start = std::time::Instant::now();
+        let rep = d.apply_path(&Toolpath { moves }, &tool);
+        println!("dexel benchmark: {:?}, removed {:.0} mm3", start.elapsed(), rep.removed_volume);
+    }
+}
