@@ -13,9 +13,12 @@
 //! The math is CAM-local on purpose (a discretized sweep, no B-rep decision); the exact
 //! geometry stays in solidcore.
 //!
-//! Precision: z values are `f32` relative to the grid's lowest z. That keeps a 4 million
-//! column grid small, and the resolution is below 1e-5 mm for stock up to 100 mm tall (about
-//! 1e-4 mm at 1 m), far under any cell size. Volumes are summed in `f64`.
+//! Memory: every column is its own `Vec` of intervals, so a grid of [`MAX_COLUMNS`] (4 million)
+//! columns takes roughly 200 to 300 MB; that is not small, keep the grid as coarse as the part allows.
+//!
+//! Precision: z values are `f32` relative to the grid's lowest z. The resolution is below 1e-5 mm
+//! for stock up to 100 mm tall (about 1e-4 mm at 1 m), far under any cell size. Volumes are
+//! summed in `f64`.
 //!
 //! Accuracy of a sweep: the cutter's radius is looked up in a table with a step of 1/32 of a
 //! cell, and the path is sampled every half cell (plus the closest approach to each column).
@@ -85,13 +88,17 @@ pub struct Band {
 }
 
 /// A cutter as a solid of revolution about the local Z axis, tip at z = 0, built from bands
-/// stacked upward. Flutes and shank are both part of the shape, so a collision of the shank
-/// is found too.
+/// stacked upward. Flutes, neck and shank are all part of the shape. Rapids check the whole
+/// shape against the material. At feed only the part up to [`ToolShape::cutting_height`] (the
+/// flutes) removes material; when the neck or shank above it touches material at feed, that is
+/// reported as a feed collision of the shank and removes nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolShape {
     bands: Vec<Band>,
     rmax: f64,
     height: f64,
+    /// Height up to which the bands cut (the flutes); above it neck and shank.
+    cutting: f64,
 }
 
 impl ToolShape {
@@ -114,7 +121,7 @@ impl ToolShape {
         if !(rmax > 0.0) || !(top > 0.0) {
             return invalid("a tool shape needs a positive radius and height");
         }
-        Ok(ToolShape { bands, rmax, height: top })
+        Ok(ToolShape { bands, rmax, height: top, cutting: top })
     }
 
     /// A shape from a profile polyline `(radius, height)` going upward from the tip. Two points
@@ -189,7 +196,25 @@ impl ToolShape {
                 pts.extend([(shank, at), (shank, total)]);
             }
         }
-        ToolShape::from_profile(&pts)
+        let mut shape = ToolShape::from_profile(&pts)?;
+        shape.cutting = flutes_top.min(shape.height);
+        Ok(shape)
+    }
+
+    /// The height up to which the shape cuts (the flutes of a library tool; the whole height for
+    /// shapes built from bands or a profile). Above it are neck and shank.
+    pub fn cutting_height(&self) -> f64 {
+        self.cutting
+    }
+
+    /// The parts of the shape that cut and that do not (neck and shank), each `None` when empty.
+    fn split(&self) -> (Option<ToolShape>, Option<ToolShape>) {
+        if self.cutting >= self.height - 1e-9 {
+            return (None, None);
+        }
+        let (low, high): (Vec<Band>, Vec<Band>) = self.bands.iter().copied().partition(|b| b.z1 <= self.cutting + 1e-9);
+        let part = |bands: Vec<Band>| ToolShape::new(bands).ok();
+        (part(low), part(high))
     }
 
     /// The bands, upward from the tip.
@@ -356,7 +381,7 @@ fn sweep_column(prof: &Profile, seg: &Seg, cx: f64, cy: f64, cell: f64, shrink: 
             pts.push(ua + span * k as f64 / n as f64);
         }
     }
-    let dist = |u: f64| ((wx + seg.d[0] * u).powi(2) + (wy + seg.d[1] * u).powi(2)).sqrt() + shrink;
+    let dist = |u: f64| det::hypot(wx + seg.d[0] * u, wy + seg.d[1] * u) + shrink;
     for w in pts.windows(2) {
         let (za, zb) = (seg.a[2] + seg.d[2] * w[0], seg.a[2] + seg.d[2] * w[1]);
         let (zlo, zhi) = (za.min(zb), za.max(zb));
@@ -388,6 +413,11 @@ pub struct SimReport {
     pub rapid_collisions: Vec<Collision>,
     /// How many rapid moves collide in all (listed or not).
     pub rapid_collision_count: usize,
+    /// The feed moves where the neck or shank (above the flutes) touches material, which a real
+    /// tool cannot cut (at most [`MAX_LISTED_COLLISIONS`] listed; one per move, the first contact).
+    pub shank_collisions: Vec<Collision>,
+    /// How many feed moves touch material with the neck or shank in all (listed or not).
+    pub shank_collision_count: usize,
     /// Distance travelled at feed (mm).
     pub cut_length: f64,
     /// Part of `cut_length` that removed no material (mm).
@@ -586,8 +616,11 @@ impl Dexels {
 
     /// Simulates a toolpath with `tool`: feed moves and arcs cut (arcs and helices are split
     /// into chords within a quarter cell), rapid moves only check for collisions with the
-    /// material as it stands at that moment. The path's coordinates are the grid's. Moves with
-    /// a non-finite coordinate are skipped and counted.
+    /// material as it stands at that moment. A rapid is checked the way the posts write it: when
+    /// it rises, first straight up and then across; otherwise first across and then down, never
+    /// diagonally. Only the flutes cut; a neck or shank that touches material at feed is
+    /// reported in `shank_collisions` and removes nothing. The path's coordinates are the grid's.
+    /// Moves with a non-finite coordinate are skipped and counted.
     pub fn apply_path(&mut self, path: &Toolpath, tool: &Tool) -> SimReport {
         let mut report = SimReport::default();
         let Ok(shape) = ToolShape::of(tool) else {
@@ -595,6 +628,10 @@ impl Dexels {
             return report;
         };
         let prof = Profile::new(&shape, self.cell);
+        let (cutter, shank) = match shape.split() {
+            (Some(low), Some(high)) => (Profile::new(&low, self.cell), Some(Profile::new(&high, self.cell))),
+            _ => (Profile::new(&shape, self.cell), None),
+        };
         let mut pos: Option<[f64; 3]> = None;
         for (index, mv) in path.moves.iter().enumerate() {
             let Some(to) = mv.target() else { continue };
@@ -607,14 +644,20 @@ impl Dexels {
             let Some(from) = from else { continue };
             match *mv {
                 Move::Rapid { .. } => {
-                    if let Some(at) = self.hit_with(&prof, from, to) {
+                    // Up first when rising, across first otherwise (as the posts write it).
+                    let corner = if to[2] > from[2] { [from[0], from[1], to[2]] } else { [to[0], to[1], from[2]] };
+                    let hit = self.hit_with(&prof, from, corner).or_else(|| self.hit_with(&prof, corner, to));
+                    if let Some(at) = hit {
                         report.rapid_collision_count += 1;
                         if report.rapid_collisions.len() < MAX_LISTED_COLLISIONS {
                             report.rapid_collisions.push(Collision { move_index: index, at });
                         }
                     }
                 }
-                Move::Feed { .. } => self.feed(&prof, from, to, &mut report),
+                Move::Feed { .. } => {
+                    let hit = self.feed(&cutter, shank.as_ref(), from, to, &mut report);
+                    note_shank(&mut report, index, hit);
+                }
                 Move::Arc { center, ccw, .. } => {
                     let c = [center.x, center.y];
                     if !(c[0].is_finite() && c[1].is_finite() && c[0].abs() <= MAX_COORD && c[1].abs() <= MAX_COORD) {
@@ -622,10 +665,13 @@ impl Dexels {
                         continue;
                     }
                     let mut prev = from;
+                    let mut first_hit = None;
                     for p in arc_points(from, to, c, ccw, self.cell * 0.25) {
-                        self.feed(&prof, prev, p, &mut report);
+                        let hit = self.feed(&cutter, shank.as_ref(), prev, p, &mut report);
+                        first_hit = first_hit.or(hit);
                         prev = p;
                     }
+                    note_shank(&mut report, index, first_hit);
                 }
                 Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
@@ -633,13 +679,28 @@ impl Dexels {
         report
     }
 
-    fn feed(&mut self, prof: &Profile, a: [f64; 3], b: [f64; 3], report: &mut SimReport) {
-        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-        let removed = self.cut_with(prof, a, b);
+    /// One straight feed piece: the flutes (`cutter`) cut; where the neck or shank (`shank`)
+    /// touches material first, that point is returned and the piece is a collision.
+    fn feed(&mut self, cutter: &Profile, shank: Option<&Profile>, a: [f64; 3], b: [f64; 3], report: &mut SimReport) -> Option<[f64; 3]> {
+        let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
+        // Checked before the flutes cut, against the material as it stands.
+        let hit = shank.and_then(|s| self.hit_with(s, a, b));
+        let removed = self.cut_with(cutter, a, b);
         report.cut_length += len;
         report.removed_volume += removed;
         if removed <= 1e-12 {
             report.feed_in_air_length += len;
+        }
+        hit
+    }
+}
+
+/// Counts a feed move whose neck or shank touched material at `hit`.
+fn note_shank(report: &mut SimReport, move_index: usize, hit: Option<[f64; 3]>) {
+    if let Some(at) = hit {
+        report.shank_collision_count += 1;
+        if report.shank_collisions.len() < MAX_LISTED_COLLISIONS {
+            report.shank_collisions.push(Collision { move_index, at });
         }
     }
 }
@@ -829,7 +890,9 @@ impl Dexels {
     /// The boundary of the material as a mesh: a top and a bottom face per interval and side
     /// walls where a column has material and its neighbour (or the outside) has not. Runs of
     /// equal faces along a row become one quad. A grid with `n` columns can produce several
-    /// quads per column; use [`Dexels::surface_mesh_clipped`] to bound the size.
+    /// quads per column, so the mesh of a big grid is huge (and an undercut grid more so): the UI
+    /// must call [`Dexels::surface_mesh_clipped`] with a quad limit instead; this one is for
+    /// small grids and tests.
     pub fn surface_mesh(&self) -> SurfaceMesh {
         self.surface_mesh_clipped(usize::MAX)
     }
@@ -1022,6 +1085,52 @@ mod tests {
     }
 
     #[test]
+    fn rapids_are_checked_the_way_the_posts_write_them() {
+        let mut d = block(0.25);
+        let tool = Tool::new(1, ToolKind::FlatEndmill, 6.0, 10.0);
+        let rapid = |a: [f64; 3], b: [f64; 3]| Toolpath {
+            moves: vec![Move::Rapid { to: Vec3::new(a[0], a[1], a[2]) }, Move::Rapid { to: Vec3::new(b[0], b[1], b[2]) }],
+        };
+        // Rising: straight up beside the stock, then across above it. A diagonal would cut the corner.
+        assert_eq!(d.apply_path(&rapid([-4.0, 10.0, 5.0], [14.0, 10.0, 20.0]), &tool).rapid_collision_count, 0);
+        // Descending: across first above the stock, then down at the end; a diagonal would cut the edge.
+        assert_eq!(d.apply_path(&rapid([14.0, 10.0, 12.0], [-4.0, 10.0, 5.0]), &tool).rapid_collision_count, 0);
+        // Descending onto the stock: the final plunge hits it.
+        let hit = d.apply_path(&rapid([-4.0, 10.0, 12.0], [14.0, 10.0, 5.0]), &tool);
+        assert_eq!(hit.rapid_collision_count, 1);
+        assert!(hit.rapid_collisions[0].at[2] > 9.0);
+        // Rising from above the stock: up, then across, no contact.
+        assert_eq!(d.apply_path(&rapid([14.0, 10.0, 12.0], [-4.0, 10.0, 20.0]), &tool).rapid_collision_count, 0);
+    }
+
+    #[test]
+    fn shank_touching_material_at_feed_is_a_collision_and_does_not_cut() {
+        let mut tool = Tool::new(1, ToolKind::FlatEndmill, 4.0, 5.0);
+        tool.overall_length = Some(30.0);
+        tool.shank_diameter = Some(8.0);
+        assert!((ToolShape::of(&tool).unwrap().cutting_height() - 5.0).abs() < 1e-12);
+        let run = |z: f64| Toolpath {
+            moves: vec![
+                Move::Rapid { to: Vec3::new(-6.0, 10.0, 15.0) },
+                Move::Feed { to: Vec3::new(-6.0, 10.0, z), feed: 500.0 },
+                Move::Feed { to: Vec3::new(26.0, 10.0, z), feed: 500.0 },
+            ],
+        };
+        // Tip at 3: flutes 3..8 cut a tunnel 4 wide; the shank (r 4) from 8 up meets the material above it.
+        let mut d = block(0.25);
+        let rep = d.apply_path(&run(3.0), &tool);
+        assert!(rep.shank_collision_count >= 1, "{rep:?}");
+        assert!(rep.shank_collisions.iter().all(|c| c.move_index == 2 || c.move_index == 1));
+        let expected = 4.0 * 5.0 * 20.0;
+        assert!((rep.removed_volume - expected).abs() / expected < 0.05, "only the flutes cut: {} vs {expected}", rep.removed_volume);
+        // Tip at 8: flutes 8..10 in the stock, the shank is above it: no collision.
+        let mut d = block(0.25);
+        let rep = d.apply_path(&run(8.0), &tool);
+        assert_eq!(rep.shank_collision_count, 0, "{rep:?}");
+        assert!(rep.removed_volume > 0.0);
+    }
+
+    #[test]
     fn untouched_and_repeated_cuts_change_nothing() {
         let mut d = block(0.25);
         let before = d.volume();
@@ -1069,7 +1178,7 @@ mod tests {
         // Bottom adds 4*20, top loses 4*20; two side walls add 2*20*3; both ends remove 2*4*3.
         assert!((after - base - 96.0).abs() < 1e-4, "{}", after - base);
         assert!((vol2 - d2.volume()).abs() < 1e-3);
-        let (clipped, _) = (d2.surface_mesh_clipped(5), ());
+        let clipped = d2.surface_mesh_clipped(5);
         assert!(clipped.truncated && clipped.quad_count() == 5);
         d.cut_segment(&flat(1.0), [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
     }
