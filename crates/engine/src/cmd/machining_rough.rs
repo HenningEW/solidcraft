@@ -110,7 +110,7 @@ pub(super) fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f
     (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
 }
 
-/// The setup's machine lookahead (lines), acceleration (m/s², 0 when not known) and block rate (lines/s, 0 when not known), when it has a lookahead.
+/// The setup's machine lookahead (lines), acceleration (m/s², 0 when not known) and block rate (lines/s, 0 when not known), when it has a lookahead or a block rate.
 pub(super) fn lookahead(setup: &CamSetup) -> Option<(u32, f64, f64)> {
     #[cfg(test)]
     if let Some(forced) = tests::FORCED.with(std::cell::Cell::get) {

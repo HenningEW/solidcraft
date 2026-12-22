@@ -18,7 +18,7 @@
     "manufacture.sim_class_normal": "Cutting feed",
     "manufacture.sim_class_rapid": "Rapid",
     "manufacture.sim_class_reduced": "Reduced feed",
-    "manufacture.sim_every": "Every {n}th point shown",
+    "manufacture.sim_every": "1 of every {n} points shown",
     "manufacture.sim_line_at": "Line {line} of {count}: X{x} Y{y} Z{z}",
     "manufacture.sim_op_lines": "{number} {name}: {count} lines",
     "manufacture.sim_other": "other",

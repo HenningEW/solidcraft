@@ -236,13 +236,13 @@ pub struct PostResult {
     pub work_offset: u8,
     /// The written code held against the toolpaths it was written from.
     pub readback: PostReadback,
-    /// One note per roughing operation that was thinned for the machine's lookahead; absent when
-    /// the machine has no lookahead.
+    /// One note per roughing operation that was thinned for the machine's lookahead or block rate;
+    /// absent when the machine has neither.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinning: Vec<ThinNote>,
 }
 
-/// What thinning a roughing path for the machine's lookahead did to one operation.
+/// What thinning a roughing path for the machine's lookahead or block rate did to one operation.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ThinNote {
     /// The operation's name.
@@ -250,7 +250,7 @@ pub struct ThinNote {
     /// Moves (G-code lines of cutting) before and after.
     pub before: u64,
     pub after: u64,
-    /// How far the thinned path may be from the planned one (mm): a tenth of the sideways stock to leave, at least 0.01.
+    /// How far the thinned path may be from the planned one (mm): the larger of 0.01 and a tenth of the sideways stock to leave.
     pub tolerance: f64,
     /// The largest distance of a replacement from the planned path (mm).
     pub max_deviation: f64,

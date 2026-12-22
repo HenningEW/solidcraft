@@ -145,13 +145,13 @@ pub static COMMANDS: &[CommandSpec] = &[
             "setup; post?: linuxcnc | grbl (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
              source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
              post's `post.properties` defaults; program?: name (default the setup's) → \
-             {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead is thinned (see Machine); the code is always read back \
+             {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead or a block rate is thinned (see Machine); the code is always read back \
              and checked against the toolpaths (the thinned ones).",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
         "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, thinning?: {before, after, tolerance, max_deviation, warning?}, sim?: [[x,y,z,feed],…]}]} \
          in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid, and `marks`: [indices into `sim` of the points that end a program line \
-         (an arc is one line, its chords are not marked)], `lines`: the number of program lines of motion (G0/G1/G2/G3) of the whole operation",
+         (an arc is one line, its chords are not marked; approximate: counted as the standard post writes it; drilling cycles and other posts are not modelled, points are in model coordinates)], `lines`: the number of program lines of motion (G0/G1/G2/G3) of the whole operation",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
 ];
@@ -1295,13 +1295,15 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(result).map_err(|e| bad(cmd, e.to_string()))
 }
 
-/// Thins a roughing operation's path for the machine's lookahead and says what it did. Only
-/// roughing, only when the setup's machine has a lookahead; every other operation and machine is
-/// left exactly as planned.
+/// Thins a roughing operation's path for the machine's lookahead or block rate and says what it
+/// did. Only roughing, only when the setup's machine has a lookahead or a block rate; every other
+/// operation and machine is left exactly as planned.
 ///
-/// The tolerance is a tenth of the sideways stock to leave (at least 0.01 mm). With the usual
-/// 0.3 mm allowance, 0.03 mm is fine, and the allowance never drops below 90 %, so no direction
-/// logic (inside or outside the contour) is needed.
+/// The tolerance is the larger of 0.01 mm and a tenth of the sideways stock to leave. With the
+/// usual 0.3 mm allowance that is 0.03 mm and the allowance stays at 90 % or more, so no direction
+/// logic (inside or outside the contour) is needed. With an allowance under 0.1 mm the 0.01 mm
+/// floor wins and can be more than a tenth of the allowance (0.01 mm of 0.05 mm is 20 %); that is
+/// the owner's rule: 0.01 mm is enough.
 pub(super) fn thin_rough(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Built) -> Option<crate::schema::machining::ThinNote> {
     let CamOperation::Rough { params, cut, name, .. } = op else { return None };
     let (lookahead, acceleration, block_rate) = super::machining_rough::lookahead(setup)?;
@@ -2119,6 +2121,8 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
     kinds
 }
 
+/// Approximation: this models the standard post (three decimals, millimeters, arcs on); other posts round, convert or
+/// split differently.
 /// The axis words the post wrote last, in thousandths of a millimeter: the built-in posts write an axis only when
 /// its value changed and write nothing for a move that changes none, so this decides which moves are program lines.
 #[derive(Clone, Copy, Debug, Default)]
@@ -2152,7 +2156,15 @@ impl WrittenAxes {
 }
 
 /// The toolpath in order as points `[x, y, z, feed]` in model coordinates for the simulation: `feed` is 0 for a
-/// rapid move. Arcs are short chords; at most `budget` points. The second list holds the indices of the points that
+/// rapid move. Arcs are short chords; at most `budget` points.
+///
+/// Known approximations of the line marks (not fixed yet): drilling cycles are one line per hole with the
+/// standard post, the marks count the expanded moves; a post with other rounding, inch output or
+/// `arcs: false` writes other lines than counted here (arcs would be many lines); the feed class uses the
+/// model's Z, not the work coordinate's. The shown "Line n: X Y Z" is in model coordinates, not the
+/// written work coordinates.
+///
+/// The second list holds the indices of the points that
 /// end a program line, as the built-in posts write them: a straight cut is one line, an arc one line (its chords are
 /// not marked), a rapid up to two (they never go diagonally: up first when rising, else across first; a move that
 /// changes no written value is no line). A point can be marked twice (the first move of an operation, written as
