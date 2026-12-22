@@ -145,11 +145,11 @@ pub static COMMANDS: &[CommandSpec] = &[
             "setup; post?: linuxcnc | grbl (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
              source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
              post's `post.properties` defaults; program?: name (default the setup's) → \
-             {format, extension, code, post, operations, work_offset, readback}. The code is always read back \
-             and checked against the toolpaths.",
+             {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead is thinned (see Machine); the code is always read back \
+             and checked against the toolpaths (the thinned ones).",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
-        "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, sim?: [[x,y,z,feed],…]}]} \
+        "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, thinning?: {before, after, tolerance, max_deviation, warning?}, sim?: [[x,y,z,feed],…]}]} \
          in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
@@ -1234,12 +1234,20 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let comment = str_(p, "comment").unwrap_or(setup.post_opts.program_comment.as_str()).trim().to_string();
     let mut program = Program { name: program_name, comment, operations: Vec::new(), work_offset: Some(setup.work_offset) };
     let mut done = Done::default();
+    let mut notes: Vec<crate::schema::machining::ThinNote> = Vec::new();
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     for (i, op) in setup.operations.iter().enumerate() {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
-        let built = build_path(s, &setup, op, &done).map_err(|e| bad(cmd, e))?;
+        let mut built = build_path(s, &setup, op, &done).map_err(|e| bad(cmd, e))?;
         if i < last_rough {
             built.keep(s, op, &mut done);
+        }
+        // Thinned after `keep`: later operations see the planned path, the code gets the thinned one.
+        // Readback below compares the code with `program`, i.e. with the thinned path, so its
+        // `allowed` stays the post's own precision (never loosened); the thinning's distance from
+        // the planned path is bounded and reported separately (`thinning`).
+        if let Some(note) = thin_rough(s, &setup, op, &mut built) {
+            notes.push(note);
         }
         let coolant = match op {
             CamOperation::Contour { coolant, .. }
@@ -1281,8 +1289,44 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             cut_minutes: rb.cut_minutes,
             within: rb.within(),
         },
+        thinning: notes,
     };
     serde_json::to_value(result).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// Thins a roughing operation's path for the machine's lookahead and says what it did. Only
+/// roughing, only when the setup's machine has a lookahead; every other operation and machine is
+/// left exactly as planned.
+///
+/// The tolerance is a tenth of the sideways stock to leave (at least 0.01 mm). With the usual
+/// 0.3 mm allowance, 0.03 mm is fine, and the allowance never drops below 90 %, so no direction
+/// logic (inside or outside the contour) is needed.
+pub(super) fn thin_rough(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Built) -> Option<crate::schema::machining::ThinNote> {
+    let CamOperation::Rough { params, cut, name, .. } = op else { return None };
+    let (lookahead, acceleration, block_rate) = super::machining_rough::lookahead(setup)?;
+    let allowance = eval_len(s, &params.stock_to_leave, "stock_to_leave").unwrap_or(0.0);
+    let tolerance = (allowance * 0.1).max(0.01);
+    let feed = eval_len(s, &cut.feed, "feed").unwrap_or(0.0);
+    let start = built.path.moves.iter().find_map(solidcraft_machining::Move::target)?;
+    let limits = solidcraft_machining::ThinLimits { lookahead, acceleration, block_rate, feed, tolerance };
+    let thinned = solidcraft_machining::thin_path(&built.path.moves, start, &limits);
+    let warning = (thinned.short_of_lookahead > 0).then(|| {
+        format!(
+            "{} windows of {lookahead} lines are still shorter than the braking distance within {tolerance:.3} mm: the machine may run slower than the programmed feed",
+            thinned.short_of_lookahead
+        )
+    });
+    let note = crate::schema::machining::ThinNote {
+        operation: name.clone(),
+        before: thinned.before as u64,
+        after: thinned.after as u64,
+        tolerance,
+        max_deviation: thinned.max_deviation,
+        warning: warning.clone(),
+    };
+    built.path.moves = thinned.moves;
+    built.warnings.extend(warning);
+    Some(note)
 }
 
 /// The post `machining.post` writes with when none is named.
@@ -1836,8 +1880,8 @@ pub(super) fn picked_holes(s: &Session, setup: &CamSetup, geometry: &CamGeometry
 /// What an operation makes: its toolpath, the canned cycles in it (drilling) and, for roughing, the
 /// spindle speed worked out for it and what it asks of the tool.
 #[derive(Default)]
-struct Built {
-    path: solidcraft_machining::Toolpath,
+pub(super) struct Built {
+    pub(super) path: solidcraft_machining::Toolpath,
     cycles: Vec<Cycle>,
     warnings: Vec<String>,
     rpm: Option<f64>,
@@ -1855,7 +1899,7 @@ impl Built {
 
 /// Plans one operation; `done` holds the ones before it (only roughing looks at them).
 /// Every path ends at the clearance height it starts from.
-fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
+pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
     let mut built = build_cuts(s, setup, op, done)?;
     if let Some(clearance) = built.path.start_height() {
         built.path.rise_to(clearance);
@@ -2131,6 +2175,8 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 if i < last_rough {
                     built.keep(s, op, &mut done);
                 }
+                let mut built = built;
+                let note = thin_rough(s, &setup, op, &mut built);
                 let Built { path, cycles, warnings, rough, .. } = built;
                 let stats = path.stats();
                 // The whole time of the operation: feeds and dwells, and the rapids at the machine's rate.
@@ -2149,6 +2195,9 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                     "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
                     "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "total_minutes": total_minutes, "holes": holes, "warnings": warnings, "rough": rough,
                 });
+                if let Some(note) = note {
+                    shown["thinning"] = json!(note);
+                }
                 if bool_(p, "sim").unwrap_or(false) {
                     shown["sim"] = json!(sim_path(&frame, &path, MAX_SHOWN_POINTS));
                 }

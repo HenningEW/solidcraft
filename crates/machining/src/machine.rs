@@ -77,6 +77,9 @@ pub struct Machine {
     /// field loads as `None`.
     #[serde(default)]
     pub lookahead: Option<u32>,
+    /// How many lines per second the control gets through (1 to 100000); `None` when not known.
+    #[serde(default)]
+    pub block_rate: Option<f64>,
     /// Places in the tool changer; 0 changes tools by hand.
     pub tool_positions: u32,
     pub coolants: Coolants,
@@ -145,6 +148,11 @@ impl Machine {
             && !(1..=100_000).contains(&n)
         {
             return invalid("the lookahead is 1 to 100000 lines");
+        }
+        if let Some(r) = self.block_rate
+            && !(r.is_finite() && (1.0..=100_000.0).contains(&r))
+        {
+            return invalid("the block rate is 1 to 100000 lines per second");
         }
         if self.technologies == (Technologies { milling: false, turning: false, cutting: false, printing: false }) {
             return invalid("a machine supports at least one technology");
@@ -253,6 +261,16 @@ mod tests {
             m.lookahead = Some(bad);
             assert!(m.validate().is_err(), "{bad}");
         }
+        m.lookahead = None;
+        for ok in [1.0, 1000.0, 100_000.0] {
+            m.block_rate = Some(ok);
+            m.validate().unwrap();
+        }
+        for bad in [0.0, 0.5, 100_001.0, f64::NAN, f64::INFINITY, -5.0] {
+            m.block_rate = Some(bad);
+            assert!(m.validate().is_err(), "{bad}");
+        }
+        m.block_rate = None;
         m.lookahead = Some(250);
         let again: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(again.lookahead, Some(250));

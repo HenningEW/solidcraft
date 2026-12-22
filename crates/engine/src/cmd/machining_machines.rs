@@ -32,7 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MachinesResult>)
         .params(
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
-             controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); \
+             controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
              tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool}; technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.machines.remove", "Remove Machine", crate::checked!("machining.machines.remove", remove_cmd))
@@ -93,6 +93,8 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     machine.max_rapid = params.max_rapid;
     machine.spindle_power = params.spindle_power;
     machine.acceleration = params.acceleration;
+    machine.lookahead = params.lookahead;
+    machine.block_rate = params.block_rate;
     machine.tool_positions = params.tool_positions.unwrap_or(0);
     if let Some(c) = params.coolants {
         machine.coolants = Coolants { flood: c.flood, mist: c.mist, air: c.air, through_tool: c.through_tool };
@@ -174,6 +176,19 @@ mod tests {
         let laser = laser["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "ender-router-2")).unwrap().clone();
         assert_eq!(laser["technologies"], json!({"milling": false, "turning": false, "cutting": true, "printing": false}));
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "rotary_axes": ["Q"]})).is_err());
+        // The lookahead is saved, listed, and 1 to 100000; a machine without it has none.
+        let seen = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "lookahead": 300}));
+        let by_id = |v: &Value, id: &str| v["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == id)).cloned().unwrap_or_default();
+        assert_eq!(by_id(&seen, "ender-router-2")["lookahead"], 300);
+        assert!(by_id(&run(&mut s, "machining.machines.list", json!({"path": at})), "ender-router")["lookahead"].is_null());
+        for bad in [0, 100_001] {
+            assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "lookahead": bad})).is_err(), "{bad}");
+        }
+        let rated = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "block_rate": 1000}));
+        assert_eq!(by_id(&rated, "ender-router-2")["block_rate"], 1000.0);
+        for bad in [0, 100_001] {
+            assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "block_rate": bad})).is_err(), "{bad}");
+        }
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "id": "../x"})).is_err());
         assert!(s.execute("machining.machines.save", &json!({"path": "machines.txt", "name": "x"})).is_err());
         let removed = run(&mut s, "machining.machines.remove", json!({"path": at, "id": "ender-router"}));

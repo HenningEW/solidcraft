@@ -32,6 +32,9 @@ pub struct ThinLimits {
     pub lookahead: u32,
     /// How fast the axes speed up (m/s²); zero or less: not known, only step 1 runs.
     pub acceleration: f64,
+    /// Blocks per second the control gets through; zero or less: not known, nothing is forced.
+    /// Segments are then at least the feed (mm/s) over this long.
+    pub block_rate: f64,
     /// The cutting feed (mm/min); no run is assumed faster.
     pub feed: f64,
     /// How far the result may be from the original path (mm).
@@ -300,16 +303,14 @@ fn thin_run(start: Vec3, orig: &[Move], limits: &ThinLimits, tol: f64) -> (Vec<M
     }
     let n = orig.len();
     let fit_tol = tol * 0.9;
-    let braking = if limits.acceleration > 0.0 {
-        let v = (if feed > 0.0 { feed } else { limits.feed }).max(0.0) / 60.0;
-        v * v / (2.0 * limits.acceleration * 1000.0)
-    } else {
-        0.0
-    };
+    let v = (if feed > 0.0 { feed } else { limits.feed }).max(0.0) / 60.0;
+    let braking = if limits.acceleration > 0.0 { v * v / (2.0 * limits.acceleration * 1000.0) } else { 0.0 };
     let lookahead = limits.lookahead.max(1) as usize;
-    let min_len = braking / lookahead as f64;
+    let by_rate = if limits.block_rate > 0.0 && limits.block_rate.is_finite() { v / limits.block_rate } else { 0.0 };
+    let min_len = (braking / lookahead as f64).max(by_rate);
+    let min_len = if min_len.is_finite() { min_len } else { 0.0 };
     // Step 1: smooth, half of the usable tolerance when step 2 can still use the rest.
-    let tol1 = if braking > 0.0 { fit_tol * 0.5 } else { fit_tol };
+    let tol1 = if min_len > 0.0 { fit_tol * 0.5 } else { fit_tol };
     let all: Vec<usize> = (1..=n).collect();
     let mut worst = 0.0f64;
     let mut pieces: Vec<Piece> = Vec::new();
@@ -528,7 +529,7 @@ mod tests {
     }
 
     fn limits(tol: f64) -> ThinLimits {
-        ThinLimits { lookahead: 200, acceleration: 2.0, feed: 3000.0, tolerance: tol }
+        ThinLimits { lookahead: 200, acceleration: 2.0, block_rate: 0.0, feed: 3000.0, tolerance: tol }
     }
 
     fn circle_chords(r: f64, turns: f64, n: usize, z: f64, feed: f64) -> (Vec3, Vec<Move>) {
@@ -637,7 +638,7 @@ mod tests {
         let n = 400;
         let pt = |i: usize| v(i as f64 * 0.05, if i % 2 == 0 { 0.04 } else { 0.0 }, 0.0);
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: pt(i), feed: 6000.0 }).collect();
-        let l = ThinLimits { lookahead: 100, acceleration: 0.5, feed: 6000.0, tolerance: 0.01 };
+        let l = ThinLimits { lookahead: 100, acceleration: 0.5, block_rate: 0.0, feed: 6000.0, tolerance: 0.01 };
         let t = thin_path(&moves, pt(0), &l);
         assert_eq!(t.after, t.before);
         assert_eq!(t.short_of_lookahead, 4);
@@ -653,7 +654,7 @@ mod tests {
         let n = 2000;
         let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: pt(i), feed: 6000.0 }).collect();
-        let relaxed = ThinLimits { lookahead: 100, acceleration: 1000.0, feed: 6000.0, tolerance: 0.02 };
+        let relaxed = ThinLimits { lookahead: 100, acceleration: 1000.0, block_rate: 0.0, feed: 6000.0, tolerance: 0.02 };
         let tight = ThinLimits { acceleration: 0.5, ..relaxed };
         let a = thin_path(&moves, pt(0), &relaxed);
         let b = thin_path(&moves, pt(0), &tight);
@@ -694,10 +695,35 @@ mod tests {
     }
 
     #[test]
+    fn block_rate_sets_a_least_segment_length_within_the_tolerance() {
+        // 21200 mm/min = 353.3 mm/s at 1000 blocks/s: 0.353 mm. A wave of 0.012 mm amplitude, 0.02 mm steps.
+        let pt = |i: usize| v(i as f64 * 0.02, 0.012 * (i as f64 * 0.02 * 0.5).sin(), 0.0);
+        let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
+        let free = ThinLimits { lookahead: 200, acceleration: 0.0, block_rate: 0.0, feed: 21200.0, tolerance: 0.02 };
+        let rated = ThinLimits { block_rate: 1000.0, ..free };
+        let (a, b) = (thin_path(&moves, pt(0), &free), thin_path(&moves, pt(0), &rated));
+        assert!(a.after < 300 && b.after < 300, "{} {}", a.after, b.after);
+        assert!(hausdorff(&moves, &b.moves, pt(0)) <= 0.02 + 1e-9);
+        // Straight lines far longer than the least length are untouched by the rate.
+        let line: Vec<Move> = (1..=200).map(|i| Move::Feed { to: v(i as f64, 0.0, 0.0), feed: 21200.0 }).collect();
+        let t = thin_path(&line, v(0.0, 0.0, 0.0), &rated);
+        assert_eq!(t.after, 1);
+        // Corners 0.1 mm apart cannot merge within the tolerance: the least length is not reached, nothing deviates.
+        let zig: Vec<Move> = (1..=100).map(|i| Move::Feed { to: v(i as f64 * 0.1, if i % 2 == 0 { 0.1 } else { 0.0 }, 0.0), feed: 21200.0 }).collect();
+        let z = thin_path(&zig, v(0.0, 0.0, 0.0), &rated);
+        assert_eq!(z.moves, zig);
+        // Without a rate nothing is forced: same as before.
+        assert_eq!(thin_path(&moves, pt(0), &ThinLimits { block_rate: -1.0, ..free }).moves, a.moves);
+        for bad in [f64::NAN, f64::INFINITY, 1e-300, 1e300] {
+            let _ = thin_path(&moves, pt(0), &ThinLimits { block_rate: bad, ..rated });
+        }
+    }
+
+    #[test]
     fn hostile_numbers_do_not_panic() {
         let moves = vec![Move::Feed { to: v(f64::NAN, 0.0, 0.0), feed: 100.0 }, Move::Feed { to: v(1.0, f64::INFINITY, 0.0), feed: 100.0 }];
         for tol in [f64::NAN, -1.0, 0.0, 1e300] {
-            let _ = thin_path(&moves, v(0.0, 0.0, 0.0), &ThinLimits { lookahead: 0, acceleration: f64::NAN, feed: f64::NAN, tolerance: tol });
+            let _ = thin_path(&moves, v(0.0, 0.0, 0.0), &ThinLimits { lookahead: 0, acceleration: f64::NAN, block_rate: 0.0, feed: f64::NAN, tolerance: tol });
         }
     }
 }
