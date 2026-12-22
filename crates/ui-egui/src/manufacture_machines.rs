@@ -26,6 +26,8 @@ pub(crate) struct Draft {
     rapid: String,
     power: String,
     acceleration: String,
+    lookahead: String,
+    block_rate: String,
     tool_positions: String,
     /// Flood, mist, air, through the tool.
     coolant: [bool; 4],
@@ -58,6 +60,8 @@ impl Draft {
             rapid: text(machine, "max_rapid"),
             power: text(machine, "spindle_power"),
             acceleration: text(machine, "acceleration"),
+            lookahead: machine["lookahead"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            block_rate: text(machine, "block_rate"),
             tool_positions: machine["tool_positions"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
             coolant: ["flood", "mist", "air", "through_tool"].map(|k| c[k].as_bool().unwrap_or(false)),
             // Absent means milling only.
@@ -85,13 +89,15 @@ impl Draft {
             ("max_rapid", &self.rapid, "manufacture.max_rapid"),
             ("spindle_power", &self.power, "manufacture.spindle_power"),
             ("acceleration", &self.acceleration, "manufacture.acceleration"),
+            ("lookahead", &self.lookahead, "manufacture.lookahead"),
+            ("block_rate", &self.block_rate, "manufacture.block_rate"),
             ("tool_positions", &self.tool_positions, "manufacture.tool_positions"),
         ] {
             if value.trim().is_empty() {
                 continue;
             }
             let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
-            params[key] = if key == "tool_positions" { json!(parsed as u64) } else { json!(parsed) };
+            params[key] = if key == "tool_positions" || key == "lookahead" { json!(parsed as u64) } else { json!(parsed) };
         }
         Ok(params)
     }
@@ -387,6 +393,10 @@ fn spindle_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
     ui_kit::text_row(ui, tr!(app, "manufacture.max_feed"), &mut d.feed, "mm/min");
     ui_kit::text_row(ui, tr!(app, "manufacture.max_rapid"), &mut d.rapid, "mm/min");
     ui_kit::text_row(ui, tr!(app, "manufacture.acceleration"), &mut d.acceleration, "m/s²");
+    ui_kit::text_row(ui, tr!(app, "manufacture.lookahead"), &mut d.lookahead, tr!(app, "manufacture.lookahead_unit"));
+    ui.weak(tr!(app, "manufacture.lookahead_help"));
+    ui_kit::text_row(ui, tr!(app, "manufacture.block_rate"), &mut d.block_rate, tr!(app, "manufacture.block_rate_unit"));
+    ui.weak(tr!(app, "manufacture.block_rate_help"));
 }
 
 fn changer_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
