@@ -150,7 +150,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
         "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, sim?: [[x,y,z,feed],…]}]} \
-         in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid",
+         in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid, and `marks`: [indices into `sim` of the points that end a program line \
+         (an arc is one line, its chords are not marked)], `lines`: the number of program lines of motion (G0/G1/G2/G3) of the whole operation",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
 ];
@@ -2074,46 +2075,129 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
     kinds
 }
 
+/// The axis words the post wrote last, in thousandths of a millimeter: the built-in posts write an axis only when
+/// its value changed and write nothing for a move that changes none, so this decides which moves are program lines.
+#[derive(Clone, Copy, Debug, Default)]
+struct WrittenAxes {
+    x: Option<i64>,
+    y: Option<i64>,
+    z: Option<i64>,
+}
+
+impl WrittenAxes {
+    /// The post writes the given axes of `to`: whether that makes a line (some value differs from the last one written).
+    fn write(&mut self, to: Vec3, xy: bool, z: bool) -> bool {
+        let word = |v: f64| (v * 1000.0).round() as i64;
+        let mut line = false;
+        let mut put = |slot: &mut Option<i64>, v: f64| {
+            let w = Some(word(v));
+            if *slot != w {
+                *slot = w;
+                line = true;
+            }
+        };
+        if xy {
+            put(&mut self.x, to.x);
+            put(&mut self.y, to.y);
+        }
+        if z {
+            put(&mut self.z, to.z);
+        }
+        line
+    }
+}
+
 /// The toolpath in order as points `[x, y, z, feed]` in model coordinates for the simulation: `feed` is 0 for a
-/// rapid move. Arcs are short chords; at most `budget` points.
-fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: usize) -> Vec<[f64; 4]> {
+/// rapid move. Arcs are short chords; at most `budget` points. The second list holds the indices of the points that
+/// end a program line, as the built-in posts write them: a straight cut is one line, an arc one line (its chords are
+/// not marked), a rapid up to two (they never go diagonally: up first when rising, else across first; a move that
+/// changes no written value is no line). A point can be marked twice (the first move of an operation, written as
+/// two lines). The third is the number of lines in the whole path, also past the budget. Every operation starts
+/// with no axis value written (the posts forget them when an operation begins).
+fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: usize) -> (Vec<[f64; 4]>, Vec<usize>, usize) {
+    use solidcraft_machining::Move;
     let world = |p: Vec3, feed: f64| {
         let w = frame.o + frame.x * p.x + frame.y * p.y + frame.z * p.z;
         [w.x, w.y, w.z, feed]
     };
+    let mut written = WrittenAxes::default();
     let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut marks: Vec<usize> = Vec::new();
+    let mut lines = 0usize;
     let mut at: Option<Vec3> = None;
     for mv in &path.moves {
-        if out.len() >= budget {
-            break;
-        }
         let Some(to) = mv.target() else { continue };
+        let drawing = out.len() < budget;
         let feed = match mv {
-            solidcraft_machining::Move::Rapid { .. } => 0.0,
-            solidcraft_machining::Move::Feed { feed, .. } | solidcraft_machining::Move::Arc { feed, .. } => feed.max(1.0),
+            Move::Rapid { .. } => 0.0,
+            Move::Feed { feed, .. } | Move::Arc { feed, .. } => feed.max(1.0),
             _ => 1.0,
         };
+        // Marks the last point of `out` as the end of a line, when the post writes one.
+        let mut line = |wrote: bool, out: &Vec<[f64; 4]>, marks: &mut Vec<usize>| {
+            if wrote {
+                lines += 1;
+                if drawing {
+                    marks.push(out.len().saturating_sub(1));
+                }
+            }
+        };
         let Some(from) = at else {
-            out.push(world(to, 0.0));
+            if drawing {
+                out.push(world(to, 0.0));
+            }
+            let (first, second) = (written.write(to, true, false), written.write(to, false, true));
+            line(first, &out, &mut marks);
+            line(second, &out, &mut marks);
             at = Some(to);
             continue;
         };
-        if let solidcraft_machining::Move::Arc { center, ccw, .. } = *mv {
-            let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
-            let radius = (from.x - center.x).hypot(from.y - center.y);
-            let start = (from.y - center.y).atan2(from.x - center.x);
-            let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
-            for i in 1..=steps {
-                let t = i as f64 / steps as f64;
-                let a = start + sweep * t;
-                out.push(world(Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t), feed));
+        match *mv {
+            Move::Rapid { .. } => {
+                let rising = to.z > from.z;
+                let across = Vec3::new(from.x, from.y, to.z);
+                let level = Vec3::new(to.x, to.y, from.z);
+                let (mid, first_xy) = if rising { (across, false) } else { (level, true) };
+                let wrote_first = written.write(to, first_xy, !first_xy);
+                if drawing && wrote_first {
+                    out.push(world(mid, 0.0));
+                }
+                line(wrote_first, &out, &mut marks);
+                let wrote_second = written.write(to, !first_xy, first_xy);
+                if drawing {
+                    out.push(world(to, 0.0));
+                }
+                line(wrote_second, &out, &mut marks);
             }
-        } else {
-            out.push(world(to, feed));
+            Move::Arc { center, ccw, .. } => {
+                // An arc that ends where it starts in X and Y is written as a line.
+                let word = |v: f64| (v * 1000.0).round() as i64;
+                let moved = written.write(to, true, true);
+                let wrote = moved || word(to.x) != word(from.x) || word(to.y) != word(from.y);
+                if drawing {
+                    let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
+                    let radius = (from.x - center.x).hypot(from.y - center.y);
+                    let start = (from.y - center.y).atan2(from.x - center.x);
+                    let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
+                    for i in 1..=steps {
+                        let t = i as f64 / steps as f64;
+                        let a = start + sweep * t;
+                        out.push(world(Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t), feed));
+                    }
+                }
+                line(wrote, &out, &mut marks);
+            }
+            _ => {
+                let wrote = written.write(to, true, true);
+                if drawing {
+                    out.push(world(to, feed));
+                }
+                line(wrote, &out, &mut marks);
+            }
         }
         at = Some(to);
     }
-    out
+    (out, marks, lines)
 }
 
 fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2125,6 +2209,8 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut operations = Vec::new();
     let mut done = Done::default();
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
+    let want_sim = bool_(p, "sim").unwrap_or(false);
+    let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath)> = Vec::new();
     for (i, op) in setup.operations.iter().enumerate() {
         match build_path(s, &setup, op, &done) {
             Ok(built) => {
@@ -2145,16 +2231,29 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                         [w.x, w.y, w.z]
                     })
                     .collect();
-                let mut shown = json!({
+                let shown = json!({
                     "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
                     "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "total_minutes": total_minutes, "holes": holes, "warnings": warnings, "rough": rough,
                 });
-                if bool_(p, "sim").unwrap_or(false) {
-                    shown["sim"] = json!(sim_path(&frame, &path, MAX_SHOWN_POINTS));
+                if want_sim {
+                    sim_paths.push((operations.len(), path));
                 }
                 operations.push(shown);
             }
             Err(error) => operations.push(json!({"name": op.name(), "tool": op.tool(), "error": error, "rapid": [], "feed": [], "plunge": []})),
+        }
+    }
+    // The simulation follows the program as posted: each operation rises to the next one's clearance first.
+    let heights: Vec<Option<f64>> = sim_paths.iter().map(|(_, path)| path.start_height()).collect();
+    for (k, (at, path)) in sim_paths.iter_mut().enumerate() {
+        if let Some(Some(height)) = heights.get(k + 1) {
+            path.rise_to(*height);
+        }
+        let (points, marks, lines) = sim_path(&frame, path, MAX_SHOWN_POINTS);
+        if let Some(shown) = operations.get_mut(*at) {
+            shown["sim"] = json!(points);
+            shown["marks"] = json!(marks);
+            shown["lines"] = json!(lines);
         }
     }
     Ok(json!({"setup": setup.name, "operations": operations}))
@@ -2282,6 +2381,48 @@ mod tests {
         assert!(cold.doc.format_pending.iter().any(|n| n == "machining-milling"));
         let again = run(&mut Session::new(cold.doc.as_ref().clone()), "machining.post", json!({"setup": "Top"}));
         assert!(again["readback"]["within"].as_bool().unwrap());
+    }
+
+    /// The marks of the simulation are the program lines: the count of motion lines (G0..G3) the linuxcnc post writes
+    /// for each operation equals the operation's marks, arcs counting once.
+    #[test]
+    fn simulation_marks_match_the_posted_motion_lines() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 12, "flutes": 3, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 10], "stock": {"min": [-3, -3, 0], "max": [43, 33, 11]}}));
+        run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0, 0], [40, 0], [40, 30], [0, 30]], "side": "outside", "bottom": -6, "stepdown": 3}));
+        run(&mut s, "machining.op.pocket", json!({"setup": "Top", "name": "Pocket", "tool": 1, "outer": [[5, 5], [35, 5], [35, 25], [5, 25]], "stepover": 2.5, "bottom": -3, "stepdown": 3}));
+        run(&mut s, "machining.op.rough", json!({"setup": "Top", "name": "Rough", "tool": 1, "stepdown": 5, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0}));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top", "sim": true}));
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "linuxcnc"}));
+        let code = posted["code"].as_str().unwrap();
+        // Motion lines of each operation: the lines with an axis word, after its `(name: T…)` comment.
+        let is_motion = |line: &str| {
+            let rest = line.strip_prefix('G').and_then(|r| r.split_once(' ')).filter(|(g, _)| matches!(*g, "0" | "1" | "2" | "3")).map_or(line, |(_, r)| r);
+            rest.starts_with(['X', 'Y', 'Z'])
+        };
+        let mut written: Vec<(String, usize)> = Vec::new();
+        for line in code.lines() {
+            if let Some(name) = line.strip_prefix('(').and_then(|l| l.split_once(": T")).map(|(n, _)| n) {
+                written.push((name.to_string(), 0));
+            } else if is_motion(line)
+                && let Some(last) = written.last_mut()
+            {
+                last.1 += 1;
+            }
+        }
+        let shown = shown["operations"].as_array().unwrap();
+        assert_eq!(written.len(), 3, "{code}");
+        for (op, (name, count)) in shown.iter().zip(&written) {
+            assert_eq!(op["name"].as_str().unwrap(), name);
+            let marks = op["marks"].as_array().unwrap();
+            assert!(marks.len() > 20, "{name}");
+            assert_eq!(marks.len(), *count, "{name}: marks against the motion lines of the program");
+            assert_eq!(op["lines"].as_u64().unwrap() as usize, *count, "{name}");
+            let sim = op["sim"].as_array().unwrap();
+            assert!(marks.iter().all(|m| m.as_u64().unwrap() < sim.len() as u64));
+        }
     }
 
     #[test]

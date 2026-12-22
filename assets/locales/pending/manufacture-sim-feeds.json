@@ -1,0 +1,28 @@
+{
+  "de": {
+    "manufacture.sim_class_entry": "Eintauchen / Einfahren",
+    "manufacture.sim_class_link": "Verbindungsvorschub",
+    "manufacture.sim_class_normal": "Schnittvorschub",
+    "manufacture.sim_class_rapid": "Eilgang",
+    "manufacture.sim_class_reduced": "Reduzierter Vorschub",
+    "manufacture.sim_every": "Jeder {n}. Punkt wird gezeigt",
+    "manufacture.sim_line_at": "Zeile {line} von {count}: X{x} Y{y} Z{z}",
+    "manufacture.sim_op_lines": "{number} {name}: {count} Zeilen",
+    "manufacture.sim_other": "weitere",
+    "manufacture.sim_points": "Punkte",
+    "manufacture.sim_points_tip": "Jeden Punkt markieren, der eine Zeile Programmcode ist"
+  },
+  "en": {
+    "manufacture.sim_class_entry": "Plunge / entry",
+    "manufacture.sim_class_link": "Link feed",
+    "manufacture.sim_class_normal": "Cutting feed",
+    "manufacture.sim_class_rapid": "Rapid",
+    "manufacture.sim_class_reduced": "Reduced feed",
+    "manufacture.sim_every": "Every {n}th point shown",
+    "manufacture.sim_line_at": "Line {line} of {count}: X{x} Y{y} Z{z}",
+    "manufacture.sim_op_lines": "{number} {name}: {count} lines",
+    "manufacture.sim_other": "other",
+    "manufacture.sim_points": "Points",
+    "manufacture.sim_points_tip": "Mark each point that is one line of program code"
+  }
+}

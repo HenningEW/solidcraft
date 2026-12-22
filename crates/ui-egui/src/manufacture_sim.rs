@@ -1,5 +1,6 @@
 //! The simulation of the toolpaths of a setup, played on the part in the 3D view: the cutter runs along the
 //! path, the ground it has swept is shown under it, and the colour tells how far the feed has been taken down.
+//! The path is coloured by feed class (see [`FeedClass`]) and can show the points that are one program line each.
 //! It reads the ordered points `machining.toolpaths` gives with `sim: true`; started by the ribbon's Simulate button; no window of its own, only a bar
 //! at the bottom of the view while it runs.
 
@@ -15,6 +16,67 @@ const TRAIL: usize = 250;
 /// Most cells across the ground the cutter has swept.
 const MOST_CELLS: f64 = 360.0;
 
+/// Most point markers drawn in one frame; above it only every n-th is drawn and the bar says so.
+const MOST_MARKS: usize = 20_000;
+/// A feed within this share below the usual cutting feed still counts as the usual one (and as much above it).
+const FEED_BAND: f64 = 0.1;
+/// Most feed values the legend lists; the rest are summed up as "other".
+const MOST_LEGEND_FEEDS: usize = 6;
+
+/// What a drawn move is, told from its feed `f` against the operation's usual cutting feed `u`:
+/// a rapid has no feed; a move that goes down and is slower than `0.9 u` is entry (plunge, ramp, helix);
+/// any other move slower than `0.9 u` is reduced (full slot, corner slow-down, retract at feed);
+/// `0.9 u` to `1.1 u` is the normal cutting feed; faster than `1.1 u` is a link at connection feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FeedClass {
+    Rapid,
+    Entry,
+    Reduced,
+    Normal,
+    Link,
+}
+
+impl FeedClass {
+    const ALL: [FeedClass; 5] = [FeedClass::Rapid, FeedClass::Entry, FeedClass::Reduced, FeedClass::Normal, FeedClass::Link];
+
+    /// The class of the move from `a` to `b` (points `[x, y, z, feed]`) in an operation whose usual feed is `usual`.
+    pub(crate) fn of(a: &[f64; 4], b: &[f64; 4], usual: f64) -> FeedClass {
+        if b[3] <= 0.0 {
+            return FeedClass::Rapid;
+        }
+        let u = usual.max(1.0);
+        if b[3] < u * (1.0 - FEED_BAND) {
+            if b[2] < a[2] - 1e-6 { FeedClass::Entry } else { FeedClass::Reduced }
+        } else if b[3] > u * (1.0 + FEED_BAND) {
+            FeedClass::Link
+        } else {
+            FeedClass::Normal
+        }
+    }
+
+    /// The colours come from theme tokens and differ in hue and lightness, so they stay apart for the common
+    /// kinds of colour blindness: blue, orange, magenta and a neutral ink; rapids are grey and dashed.
+    fn colour(self, t: &solidcraft_theme::Tokens) -> Color32 {
+        match self {
+            FeedClass::Rapid => t.text_dim,
+            FeedClass::Entry => t.principal_axis_1,
+            FeedClass::Reduced => t.warning,
+            FeedClass::Normal => t.accent,
+            FeedClass::Link => t.text,
+        }
+    }
+
+    fn label_id(self) -> &'static str {
+        match self {
+            FeedClass::Rapid => "manufacture.sim_class_rapid",
+            FeedClass::Entry => "manufacture.sim_class_entry",
+            FeedClass::Reduced => "manufacture.sim_class_reduced",
+            FeedClass::Normal => "manufacture.sim_class_normal",
+            FeedClass::Link => "manufacture.sim_class_link",
+        }
+    }
+}
+
 /// One operation as the simulation plays it.
 #[derive(Clone, Debug)]
 pub(crate) struct SimOp {
@@ -29,6 +91,10 @@ pub(crate) struct SimOp {
     pub at: Vec<f64>,
     /// The usual cutting feed of the operation (mm/min), the colours' scale: faster moves count as full.
     pub usual: f64,
+    /// Indices into `points` of the points that end a program line (an arc is one line, its chords are not marked).
+    pub marks: Vec<usize>,
+    /// The program lines of motion of the whole operation (also those past the points the view was given).
+    pub lines: usize,
 }
 
 /// A running or paused simulation.
@@ -43,6 +109,12 @@ pub(crate) struct Sim {
     pub speed: f64,
     /// What has been swept so far, seen from above; `None` where the tool's axis is not the model's Z.
     pub ground: Option<Ground>,
+    /// Whether the points that are one program line each are drawn.
+    pub points: bool,
+    /// Per feed class, the distinct feeds (mm/min, rounded) of the shown operations that the legend lists.
+    pub legend: Vec<(FeedClass, Vec<i64>)>,
+    /// How many feed values did not fit into the legend.
+    pub legend_other: usize,
 }
 
 /// The height the cutter has cleared each cell of the ground down to.
@@ -136,14 +208,18 @@ impl Sim {
                 at.push(clock);
             }
             let usual = usual_feed(&points);
-            ops.push(SimOp { name: op["name"].as_str().unwrap_or_default().to_owned(), radius, length, points, at, usual });
+            let marks: Vec<usize> = serde_json::from_value(op["marks"].clone()).unwrap_or_default();
+            let marks: Vec<usize> = marks.into_iter().filter(|&i| i < points.len()).collect();
+            let lines = op["lines"].as_u64().map_or(marks.len(), |n| n as usize);
+            ops.push(SimOp { name: op["name"].as_str().unwrap_or_default().to_owned(), radius, length, points, at, usual, marks, lines });
         }
         if ops.is_empty() {
             return Err("no toolpath".into());
         }
         let upright = crate::manufacture::upright(app);
         let ground = if upright { Ground::new(&ops) } else { None };
-        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground })
+        let (legend, legend_other) = legend_of(&ops);
+        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other })
     }
 
     /// How many points of `op` have been reached, and where the cutter stands between the last of them and the next.
@@ -185,6 +261,22 @@ impl Sim {
         }
     }
 
+    /// The program line nearest to the cutter: its number in the operation (1-based), the operation's lines and the
+    /// point `[x, y, z]`. Of the last line reached and the next one, the one closer to the cutter.
+    fn nearest_line(&self) -> Option<(usize, usize, [f64; 3])> {
+        let (op, at) = self.cutter()?;
+        let k = marks_reached(self, op);
+        let dist = |m: usize| op.points.get(m).map_or(f64::INFINITY, |p| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2));
+        let pick = match (k.checked_sub(1), op.marks.get(k)) {
+            (Some(before), Some(&after)) => if dist(op.marks[before]) <= dist(after) { before } else { k },
+            (Some(before), None) => before,
+            (None, Some(_)) => k,
+            (None, None) => return None,
+        };
+        let p = op.points.get(*op.marks.get(pick)?)?;
+        Some((pick + 1, op.lines, [p[0], p[1], p[2]]))
+    }
+
     /// Where the cutter stands now, and the operation it is in.
     fn cutter(&self) -> Option<(&SimOp, [f64; 3])> {
         let op = self.ops.iter().rev().find(|op| op.at.first().is_some_and(|t| *t <= self.time)).or(self.ops.first())?;
@@ -212,6 +304,61 @@ fn usual_feed(points: &[[f64; 4]]) -> f64 {
     1.0
 }
 
+/// The classes present in the operations with their distinct feeds, at most [`MOST_LEGEND_FEEDS`] values in all
+/// (slowest first, class by class); the number of values left out.
+fn legend_of(ops: &[SimOp]) -> (Vec<(FeedClass, Vec<i64>)>, usize) {
+    let mut seen: std::collections::BTreeMap<FeedClass, std::collections::BTreeSet<i64>> = std::collections::BTreeMap::new();
+    for op in ops {
+        for w in op.points.windows(2) {
+            let class = FeedClass::of(&w[0], &w[1], op.usual);
+            let feeds = seen.entry(class).or_default();
+            if class != FeedClass::Rapid {
+                feeds.insert(w[1][3].round() as i64);
+            }
+        }
+    }
+    let (mut room, mut other) = (MOST_LEGEND_FEEDS, 0);
+    let mut out = Vec::new();
+    for class in FeedClass::ALL {
+        let Some(feeds) = seen.get(&class) else { continue };
+        let mut shown = Vec::new();
+        for &f in feeds {
+            if room > 0 {
+                shown.push(f);
+                room -= 1;
+            } else {
+                other += 1;
+            }
+        }
+        out.push((class, shown));
+    }
+    (out, other)
+}
+
+/// Every how many marks one is drawn, so that at most [`MOST_MARKS`] are.
+fn mark_stride(count: usize) -> usize {
+    count.div_ceil(MOST_MARKS).max(1)
+}
+
+/// How many of the marks of `op` the cutter has reached.
+fn marks_reached(sim: &Sim, op: &SimOp) -> usize {
+    let reached = op.at.partition_point(|time| *time <= sim.time);
+    op.marks.partition_point(|&m| m < reached)
+}
+
+/// `12345` as `12 345` (no-break space).
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn clock_text(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -231,6 +378,93 @@ pub(crate) fn toggle(app: &mut SolveApp) {
     }
 }
 
+/// The texts of the legend under the bar, made before the bar is drawn (they need the language).
+struct LegendTexts {
+    /// Per class: its label and the feeds in mm/min.
+    classes: Vec<(FeedClass, String, String)>,
+    /// `1 Name: 4 312 lines` per operation, and whether it is the one the cutter is in.
+    ops: Vec<(String, bool)>,
+    /// The program line nearest to the cutter, while paused.
+    near: Option<String>,
+    /// Said when the markers are thinned out.
+    thinned: Option<String>,
+}
+
+fn legend_texts(app: &SolveApp) -> LegendTexts {
+    let Some(sim) = &app.manufacture.sim else { return LegendTexts { classes: Vec::new(), ops: Vec::new(), near: None, thinned: None } };
+    let mut classes: Vec<(FeedClass, String, String)> = sim
+        .legend
+        .iter()
+        .map(|(class, feeds)| (*class, app.tr_by_id(class.label_id()).to_owned(), feeds.iter().map(|f| grouped((*f).max(0) as usize)).collect::<Vec<_>>().join(" · ")))
+        .collect();
+    if sim.legend_other > 0
+        && let Some(last) = classes.last_mut()
+    {
+        let other = format!("+{} {}", sim.legend_other, app.tr_by_id("manufacture.sim_other"));
+        last.2 = if last.2.is_empty() { other } else { format!("{} · {other}", last.2) };
+    }
+    let current = sim.cutter().map(|(op, _)| op as *const SimOp);
+    let ops = sim
+        .ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (app.fill(msg!("manufacture.sim_op_lines", number = &(i + 1).to_string(), name = &op.name, count = &grouped(op.lines))), current == Some(op as *const SimOp)))
+        .collect();
+    let near = if sim.playing {
+        None
+    } else {
+        sim.nearest_line().map(|(line, of, p)| {
+            app.fill(msg!(
+                "manufacture.sim_line_at",
+                line = &grouped(line),
+                count = &grouped(of),
+                x = &format!("{:.3}", p[0]),
+                y = &format!("{:.3}", p[1]),
+                z = &format!("{:.3}", p[2])
+            ))
+        })
+    };
+    let thinned = sim.cutter().and_then(|(op, _)| {
+        let stride = mark_stride(marks_reached(sim, op));
+        (sim.points && stride > 1).then(|| app.fill(msg!("manufacture.sim_every", n = &stride.to_string())))
+    });
+    LegendTexts { classes, ops, near, thinned }
+}
+
+/// The legend under the controls: a swatch per feed class with its feeds, the operations with their program
+/// lines, the line nearest to the paused cutter.
+fn paint_legend(ui: &mut egui::Ui, info: &LegendTexts, t: &solidcraft_theme::Tokens) {
+    ui.horizontal_wrapped(|ui| {
+        for (class, label, feeds) in &info.classes {
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 10.0), egui::Sense::hover());
+            let stroke = Stroke::new(2.5, class.colour(t));
+            if *class == FeedClass::Rapid {
+                ui.painter().extend(egui::Shape::dashed_line(&[rect.left_center(), rect.right_center()], stroke, 5.0, 3.0));
+            } else {
+                ui.painter().line_segment([rect.left_center(), rect.right_center()], stroke);
+            }
+            let text = if feeds.is_empty() { label.clone() } else { format!("{label}: {feeds} mm/min") };
+            ui.label(text);
+            ui.add_space(6.0);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (text, current) in &info.ops {
+            if *current {
+                ui.strong(text);
+            } else {
+                ui.label(text);
+            }
+        }
+    });
+    if let Some(near) = &info.near {
+        ui.label(near);
+    }
+    if let Some(thinned) = &info.thinned {
+        ui.label(thinned);
+    }
+}
+
 /// The bar at the bottom of the view while a simulation is on: play/pause, the position and the speed.
 pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     if app.manufacture.sim.is_none() {
@@ -245,25 +479,32 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
         tr(app, "manufacture.sim_speed"),
     );
     let mut close = false;
+    let points_text = tr(app, "manufacture.sim_points");
+    let points_tip = tr(app, "manufacture.sim_points_tip");
+    let info = legend_texts(app);
     egui::Area::new(egui::Id::new("manufacture_sim_bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let Some(sim) = &mut app.manufacture.sim else { return };
-                if ui.button(if sim.playing { &pause_text } else { &play_text }).clicked() {
-                    if !sim.playing && sim.time >= sim.total {
-                        sim.time = 0.0;
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let Some(sim) = &mut app.manufacture.sim else { return };
+                    if ui.button(if sim.playing { &pause_text } else { &play_text }).clicked() {
+                        if !sim.playing && sim.time >= sim.total {
+                            sim.time = 0.0;
+                        }
+                        sim.playing = !sim.playing;
                     }
-                    sim.playing = !sim.playing;
-                }
-                ui.add(egui::Slider::new(&mut sim.time, 0.0..=sim.total).show_value(false).trailing_fill(true));
-                ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
-                ui.add(egui::DragValue::new(&mut sim.speed).range(1.0..=2000.0).speed(1.0).prefix(format!("{speed_text} ")).suffix("×"));
-                if let Some((op, _)) = sim.cutter() {
-                    ui.colored_label(t.form_ink, op.name.clone());
-                }
-                if ui.button(&close_text).clicked() {
-                    close = true;
-                }
+                    ui.add(egui::Slider::new(&mut sim.time, 0.0..=sim.total).show_value(false).trailing_fill(true));
+                    ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
+                    ui.add(egui::DragValue::new(&mut sim.speed).range(1.0..=2000.0).speed(1.0).prefix(format!("{speed_text} ")).suffix("×"));
+                    ui.toggle_value(&mut sim.points, &points_text).on_hover_text(&points_tip);
+                    if let Some((op, _)) = sim.cutter() {
+                        ui.colored_label(t.form_ink, op.name.clone());
+                    }
+                    if ui.button(&close_text).clicked() {
+                        close = true;
+                    }
+                });
+                paint_legend(ui, &info, &t);
             });
         });
     });
@@ -294,29 +535,56 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         paint_ground(ground, painter, proj, t.accent, t.principal_axis_1);
     }
     let cutter = sim.cutter();
+    paint_path(sim, cutter.map(|(op, _)| op), painter, proj, &t);
+    if sim.points
+        && let Some((op, _)) = cutter
+    {
+        paint_marks(sim, op, painter, proj, &t);
+    }
+    if let Some((op, at)) = cutter {
+        paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge);
+    }
+}
+
+/// The path so far, each move in the colour of its feed class: rapids dashed and only while recent, the newest
+/// [`TRAIL`] moves of the current operation bright, older ones faint.
+fn paint_path(sim: &Sim, current: Option<&SimOp>, painter: &egui::Painter, proj: &crate::viewport::Proj, t: &solidcraft_theme::Tokens) {
     for op in &sim.ops {
         let (n, _) = sim.reached(op);
-        let current = cutter.is_some_and(|(c, _)| std::ptr::eq(c, op));
-        let newest = if current { n.saturating_sub(TRAIL) } else { n };
+        let is_current = current.is_some_and(|c| std::ptr::eq(c, op));
+        let newest = if is_current { n.saturating_sub(TRAIL) } else { n };
         for i in 1..n {
             let (Some(a), Some(b)) = (op.points.get(i - 1), op.points.get(i)) else { continue };
             let (Some(p), Some(q)) = (proj.on_screen_at([a[0], a[1], a[2]]), proj.on_screen_at([b[0], b[1], b[2]])) else { continue };
             let new = i >= newest;
-            if b[3] <= 0.0 {
+            let class = FeedClass::of(a, b, op.usual);
+            let colour = class.colour(t);
+            if class == FeedClass::Rapid {
                 // Rapids only while they are recent, dashed so they never read as cutting.
                 if new {
-                    painter.extend(egui::Shape::dashed_line(&[p, q], Stroke::new(1.2, t.warning), 5.0, 4.0));
+                    painter.extend(egui::Shape::dashed_line(&[p, q], Stroke::new(1.2, colour), 5.0, 4.0));
                 }
                 continue;
             }
-            let slow = (1.0 - b[3] / op.usual).clamp(0.0, 1.0) as f32;
-            let colour = lerp(t.form_ink, t.warning, slow);
             let stroke = if new { Stroke::new(2.0, colour) } else { Stroke::new(0.6, colour.gamma_multiply(0.35)) };
             painter.line_segment([p, q], stroke);
         }
     }
-    if let Some((op, at)) = cutter {
-        paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge);
+}
+
+/// A small dot at each point of the current operation that ends a program line, as far as it has been reached;
+/// above [`MOST_MARKS`] only every n-th (the bar says so).
+fn paint_marks(sim: &Sim, op: &SimOp, painter: &egui::Painter, proj: &crate::viewport::Proj, t: &solidcraft_theme::Tokens) {
+    let shown = marks_reached(sim, op);
+    let stride = mark_stride(shown);
+    let clip = painter.clip_rect();
+    for &m in op.marks.iter().take(shown).step_by(stride) {
+        let Some(p) = op.points.get(m) else { continue };
+        let Some(at) = proj.on_screen_at([p[0], p[1], p[2]]) else { continue };
+        if clip.contains(at) {
+            painter.circle_filled(at, 2.5, t.text);
+            painter.circle_stroke(at, 2.5, Stroke::new(0.8, t.viewport_top));
+        }
     }
 }
 
@@ -433,5 +701,52 @@ mod tests {
     fn manufacture_simulation_colours_against_the_cutting_feed() {
         let points = [[0.0, 0.0, 0.0, 0.0], [100.0, 0.0, 0.0, 600.0], [120.0, 0.0, 0.0, 1800.0], [120.0, 0.0, -5.0, 100.0]];
         assert_eq!(usual_feed(&points), 600.0);
+    }
+    /// The feed classes: rapid, entry (down and slow), reduced (slow), normal (within 10 % of the usual feed), link (faster).
+    #[test]
+    fn manufacture_simulation_feed_classes() {
+        let up = [0.0, 0.0, 0.0, 0.0];
+        let level = |f: f64| [1.0, 0.0, 0.0, f];
+        assert_eq!(FeedClass::of(&up, &level(0.0), 600.0), FeedClass::Rapid);
+        assert_eq!(FeedClass::of(&up, &[0.0, 0.0, -2.0, 200.0], 600.0), FeedClass::Entry);
+        assert_eq!(FeedClass::of(&[0.0, 0.0, -2.0, 0.0], &[0.0, 0.0, 0.0, 200.0], 600.0), FeedClass::Reduced);
+        assert_eq!(FeedClass::of(&up, &level(300.0), 600.0), FeedClass::Reduced);
+        assert_eq!(FeedClass::of(&up, &level(560.0), 600.0), FeedClass::Normal);
+        assert_eq!(FeedClass::of(&up, &level(640.0), 600.0), FeedClass::Normal);
+        assert_eq!(FeedClass::of(&up, &level(1800.0), 600.0), FeedClass::Link);
+        // A fast plunge is no entry.
+        assert_eq!(FeedClass::of(&up, &[0.0, 0.0, -2.0, 600.0], 600.0), FeedClass::Normal);
+    }
+
+    /// The legend lists at most six feeds and counts the rest; the markers are thinned above the limit.
+    #[test]
+    fn manufacture_simulation_legend_and_marker_limit() {
+        let points: Vec<[f64; 4]> = (0..12).map(|i| [f64::from(i), 0.0, 0.0, if i == 0 { 0.0 } else { 100.0 * f64::from(i) }]).collect();
+        let n = points.len();
+        let op = SimOp { name: "R".into(), radius: 3.0, length: 10.0, points, at: (0..n).map(|i| i as f64).collect(), usual: 600.0, marks: (0..n).collect(), lines: n };
+        let (legend, other) = legend_of(&[op]);
+        let listed: usize = legend.iter().filter(|(c, _)| *c != FeedClass::Rapid).map(|(_, f)| f.len()).sum();
+        assert_eq!((listed, other), (MOST_LEGEND_FEEDS, 11 - MOST_LEGEND_FEEDS));
+        assert_eq!((mark_stride(10), mark_stride(MOST_MARKS), mark_stride(MOST_MARKS + 1), mark_stride(100_000)), (1, 1, 2, 5));
+        assert_eq!(grouped(4312), "4\u{a0}312");
+    }
+
+    /// With the points on, the simulation of a roughing operation knows its program lines, and the nearest one to a paused cutter.
+    #[test]
+    fn manufacture_simulation_knows_program_lines() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
+        h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
+        let mut sim = Sim::build(&mut h.app, "Top").unwrap();
+        let op = &sim.ops[0];
+        assert!(!op.marks.is_empty() && op.marks.len() <= op.points.len() && op.lines >= op.marks.len());
+        assert!(op.marks.windows(2).all(|w| w[0] <= w[1]));
+        assert!(!sim.legend.is_empty());
+        sim.playing = false;
+        sim.time = 0.5 * sim.total;
+        let (line, of, _) = sim.nearest_line().unwrap();
+        assert!(line >= 1 && line <= of);
     }
 }
