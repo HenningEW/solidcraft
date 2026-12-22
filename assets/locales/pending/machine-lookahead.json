@@ -1,0 +1,12 @@
+{
+  "en": {
+    "manufacture.lookahead": "Lookahead",
+    "manufacture.lookahead_help": "How many lines the control reads ahead. A rough path is thinned so the machine can keep its feed.",
+    "manufacture.lookahead_unit": "lines"
+  },
+  "de": {
+    "manufacture.lookahead": "Lookahead",
+    "manufacture.lookahead_help": "Wie viele Zeilen die Steuerung vorausliest. Die Schruppbahn wird ausgedünnt, damit die Maschine ihren Vorschub halten kann.",
+    "manufacture.lookahead_unit": "Zeilen"
+  }
+}

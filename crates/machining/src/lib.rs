@@ -47,6 +47,7 @@ mod readback;
 mod rough;
 pub mod silhouette;
 mod skeleton;
+mod thin;
 mod thread;
 mod tool;
 mod trochoid;
@@ -76,6 +77,7 @@ pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep};
 pub use post::{CommentStyle, LineNumbers, Post, Units};
 pub use program::{MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback};
+pub use thin::{ThinLimits, Thinned, thin_path};
 pub use tool::{CuttingPreset, MAX_PRESETS, Tool, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
