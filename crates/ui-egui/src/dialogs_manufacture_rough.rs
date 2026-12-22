@@ -67,7 +67,7 @@ impl RoughUi {
             entry_feed_per_tooth: String::new(),
             link_feed: String::new(),
             link_distance: String::new(),
-            stay_down: 30.0,
+            stay_down: 80.0,
             asked: None,
             data: None,
         }
@@ -91,7 +91,7 @@ impl RoughUi {
             entry_feed_per_tooth: plain(p.entry_feed_per_tooth),
             link_feed: plain(p.link_feed),
             link_distance: p.link_distance.as_ref().map(|e| shown_expr(e, ValueKind::Length)).unwrap_or_default(),
-            stay_down: (p.stay_down.unwrap_or(0.3) * 100.0).round(),
+            stay_down: (p.stay_down.unwrap_or(0.8) * 100.0).round(),
             asked: None,
             data: None,
         }

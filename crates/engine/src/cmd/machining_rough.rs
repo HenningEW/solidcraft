@@ -198,7 +198,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
         acceleration,
         rapid,
         link_feed: p.link_feed,
-        stay_down: p.stay_down.unwrap_or(0.3),
+        stay_down: p.stay_down.unwrap_or(0.8),
         link_distance: p.link_distance.as_ref().map(|e| eval_len(s, e, "link_distance")).transpose()?,
         area_by_area: p.area_by_area,
         ..ClearParams::default()
