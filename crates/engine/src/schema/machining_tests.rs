@@ -44,7 +44,7 @@ fn posts_and_machines_reply_with_their_schemas() {
     assert_keys(
         input_schema_for::<MachinesSaveParams>(),
         &[
-            "acceleration", "controller", "coolants", "description", "id", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "technologies", "tool_positions",
+            "acceleration", "block_rate", "controller", "coolants", "description", "id", "lookahead", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "technologies", "tool_positions",
             "travel_x", "travel_y", "travel_z",
         ],
     );

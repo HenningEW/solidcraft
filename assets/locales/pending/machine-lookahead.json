@@ -1,0 +1,18 @@
+{
+  "en": {
+    "manufacture.block_rate": "Block rate",
+    "manufacture.block_rate_help": "How many lines per second the control processes. Independent of the lookahead: one of the two is enough. A rough path gets segments of at least the feed over this rate, within the tolerance.",
+    "manufacture.block_rate_unit": "lines/s",
+    "manufacture.lookahead": "Lookahead",
+    "manufacture.lookahead_help": "How many lines the control reads ahead. Independent of the block rate: one of the two is enough, and a rough path is then thinned so the machine can keep its feed.",
+    "manufacture.lookahead_unit": "lines"
+  },
+  "de": {
+    "manufacture.block_rate": "Blockrate",
+    "manufacture.block_rate_help": "Wie viele Zeilen pro Sekunde die Steuerung verarbeitet. Unabhängig vom Lookahead: eines der beiden genügt. Die Schruppbahn bekommt Segmente von mindestens Vorschub geteilt durch diese Rate, innerhalb der Toleranz.",
+    "manufacture.block_rate_unit": "Zeilen/s",
+    "manufacture.lookahead": "Lookahead",
+    "manufacture.lookahead_help": "Wie viele Zeilen die Steuerung vorausliest. Unabhängig von der Blockrate: eines der beiden genügt, dann wird die Schruppbahn ausgedünnt, damit die Maschine ihren Vorschub halten kann.",
+    "manufacture.lookahead_unit": "Zeilen"
+  }
+}

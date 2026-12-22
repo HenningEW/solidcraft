@@ -165,6 +165,12 @@ pub struct MachinesSaveParams {
     /// How fast the axes speed up (m/s²).
     #[serde(default)]
     pub acceleration: Option<f64>,
+    /// Lines (blocks) the control reads ahead, 1 to 100000.
+    #[serde(default)]
+    pub lookahead: Option<u32>,
+    /// Lines per second the control gets through, 1 to 100000: roughing segments are at least the feed over this long.
+    #[serde(default)]
+    pub block_rate: Option<f64>,
     /// Places in the tool changer; 0 changes tools by hand.
     #[serde(default)]
     pub tool_positions: Option<u32>,
@@ -230,6 +236,27 @@ pub struct PostResult {
     pub work_offset: u8,
     /// The written code held against the toolpaths it was written from.
     pub readback: PostReadback,
+    /// One note per roughing operation that was thinned for the machine's lookahead; absent when
+    /// the machine has no lookahead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinning: Vec<ThinNote>,
+}
+
+/// What thinning a roughing path for the machine's lookahead did to one operation.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ThinNote {
+    /// The operation's name.
+    pub operation: String,
+    /// Moves (G-code lines of cutting) before and after.
+    pub before: u64,
+    pub after: u64,
+    /// How far the thinned path may be from the planned one (mm): a tenth of the sideways stock to leave, at least 0.01.
+    pub tolerance: f64,
+    /// The largest distance of a replacement from the planned path (mm).
+    pub max_deviation: f64,
+    /// Set when windows of the machine's lookahead still span less than the braking distance: the machine may run slower than the feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Where the tool library file is: `path`, else `machining-tools.json` in the user's settings

@@ -110,6 +110,20 @@ pub(super) fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f
     (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
 }
 
+/// The setup's machine lookahead (lines), acceleration (m/s², 0 when not known) and block rate (lines/s, 0 when not known), when it has a lookahead.
+pub(super) fn lookahead(setup: &CamSetup) -> Option<(u32, f64, f64)> {
+    #[cfg(test)]
+    if let Some(forced) = tests::FORCED.with(std::cell::Cell::get) {
+        return forced;
+    }
+    let m = setup.machine.as_deref().and_then(super::machining_machines::find)?;
+    // Thinned when the lookahead or the block rate is known (one is enough); neither: not at all.
+    if m.lookahead.is_none() && m.block_rate.is_none() {
+        return None;
+    }
+    Some((m.lookahead.unwrap_or(0), m.acceleration.unwrap_or(0.0), m.block_rate.unwrap_or(0.0)))
+}
+
 fn angle(s: &Session, e: &Expr, key: &str) -> Found<f64> {
     s.doc.eval(e.as_str(), Kind::Angle).map_err(|err| format!("{key}: {err}"))
 }
@@ -474,6 +488,69 @@ mod tests {
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    thread_local! {
+        /// Tests: the machine's lookahead and acceleration, without a machine file (outer `None`: ask the machine list).
+        pub(super) static FORCED: std::cell::Cell<Option<Option<(u32, f64, f64)>>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn rough_part(s: &mut Session) {
+        run(s, "machining.op.rough", json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": "5 mm", "stock_to_leave_axial": "0.2 mm", "stock_to_leave": "0.3 mm"}));
+    }
+
+    fn cut_lines(code: &str) -> usize {
+        code.lines().filter(|l| !l.starts_with('(') && (l.contains('X') || l.contains('Y'))).count()
+    }
+
+    #[test]
+    fn a_machine_with_lookahead_gets_a_thinner_roughing_path_within_the_allowance() {
+        let mut s = part();
+        rough_part(&mut s);
+        FORCED.with(|f| f.set(Some(None)));
+        let plain = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
+        assert!(plain.get("thinning").is_none(), "{plain}");
+        // A machine without a lookahead: the path is exactly the planned one, so is the code.
+        let setup = super::super::machining::live_setup(&s, "Oben").unwrap();
+        let op = &setup.operations[0];
+        let planned = super::super::machining::build_path(&s, &setup, op, &Done::default()).unwrap();
+        let mut copy = super::super::machining::build_path(&s, &setup, op, &Done::default()).unwrap();
+        assert!(super::super::machining::thin_rough(&s, &setup, op, &mut copy).is_none());
+        assert_eq!(copy.path, planned.path);
+        FORCED.with(|f| f.set(Some(Some((200, 2.0, 0.0)))));
+        let thin = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Oben"}));
+        // Only a block rate (Haas: 1000 lines/s, no lookahead): thinned as well.
+        FORCED.with(|f| f.set(Some(Some((0, 0.0, 1000.0)))));
+        let rated = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
+        FORCED.with(|f| f.set(None));
+        assert!(cut_lines(rated["code"].as_str().unwrap_or_default()) < cut_lines(plain["code"].as_str().unwrap_or_default()), "{}", rated["thinning"]);
+        assert_eq!(rated["readback"]["within"], true);
+        assert!(rated["thinning"][0].get("warning").is_none());
+        let (before, after) = (cut_lines(plain["code"].as_str().unwrap_or_default()), cut_lines(thin["code"].as_str().unwrap_or_default()));
+        println!("lines {before} -> {after}: {}", thin["thinning"]);
+        assert!(after < before, "{after} not fewer than {before}");
+        assert_eq!(thin["readback"]["within"], true, "{}", thin["readback"]);
+        assert_eq!(thin["readback"]["allowed"], plain["readback"]["allowed"], "the readback limit is not loosened");
+        let note = &thin["thinning"][0];
+        assert_eq!(note["operation"], "Grob");
+        assert!(note["after"].as_u64() < note["before"].as_u64());
+        assert!((note["tolerance"].as_f64().unwrap_or(0.0) - 0.03).abs() < 1e-9, "{note}");
+        assert!(note["max_deviation"].as_f64().unwrap_or(1.0) <= 0.03);
+        assert_eq!(shown["operations"][0]["thinning"]["after"], note["after"]);
+    }
+
+    #[test]
+    fn a_window_that_cannot_reach_the_braking_distance_is_warned_about() {
+        let mut s = part();
+        rough_part(&mut s);
+        // A lookahead of one line and a feeble machine: one line must span the whole braking distance.
+        FORCED.with(|f| f.set(Some(Some((1, 0.01, 0.0)))));
+        let thin = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
+        FORCED.with(|f| f.set(None));
+        assert_eq!(thin["readback"]["within"], true);
+        let warning = thin["thinning"][0]["warning"].as_str().unwrap_or_default();
+        assert!(warning.contains("braking distance"), "{thin}");
     }
 
     /// A 60 x 40 x 20 block with a stepped pocket (12 and 6 mm deep) and a boss in it, in stock with 2 mm

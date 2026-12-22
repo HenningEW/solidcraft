@@ -73,6 +73,13 @@ pub struct Machine {
     pub spindle_power: Option<f64>,
     /// How fast the axes speed up (m/s²).
     pub acceleration: Option<f64>,
+    /// How many lines (blocks) the control reads ahead; `None` when not known. A file without the
+    /// field loads as `None`.
+    #[serde(default)]
+    pub lookahead: Option<u32>,
+    /// How many lines per second the control gets through (1 to 100000); `None` when not known.
+    #[serde(default)]
+    pub block_rate: Option<f64>,
     /// Places in the tool changer; 0 changes tools by hand.
     pub tool_positions: u32,
     pub coolants: Coolants,
@@ -136,6 +143,16 @@ impl Machine {
             {
                 return invalid(format!("{what} must be a positive number"));
             }
+        }
+        if let Some(n) = self.lookahead
+            && !(1..=100_000).contains(&n)
+        {
+            return invalid("the lookahead is 1 to 100000 lines");
+        }
+        if let Some(r) = self.block_rate
+            && !(r.is_finite() && (1.0..=100_000.0).contains(&r))
+        {
+            return invalid("the block rate is 1 to 100000 lines per second");
         }
         if self.technologies == (Technologies { milling: false, turning: false, cutting: false, printing: false }) {
             return invalid("a machine supports at least one technology");
@@ -228,6 +245,35 @@ mod tests {
         assert_eq!(list.machine("b").map(Machine::axes_label).as_deref(), Some("3+1 (A)"));
         assert!(list.remove("a") && !list.remove("a"));
         list.validate().unwrap();
+    }
+
+    #[test]
+    fn lookahead_is_optional_and_one_to_a_hundred_thousand() {
+        let list: MachineLibrary = serde_json::from_str(r#"{"format":1,"machines":[{"id":"a","name":"Mill","acceleration":2}]}"#).unwrap();
+        list.validate().unwrap();
+        assert_eq!(list.machines[0].lookahead, None);
+        let mut m = Machine::new("a", "x");
+        for ok in [1, 400, 100_000] {
+            m.lookahead = Some(ok);
+            m.validate().unwrap();
+        }
+        for bad in [0, 100_001] {
+            m.lookahead = Some(bad);
+            assert!(m.validate().is_err(), "{bad}");
+        }
+        m.lookahead = None;
+        for ok in [1.0, 1000.0, 100_000.0] {
+            m.block_rate = Some(ok);
+            m.validate().unwrap();
+        }
+        for bad in [0.0, 0.5, 100_001.0, f64::NAN, f64::INFINITY, -5.0] {
+            m.block_rate = Some(bad);
+            assert!(m.validate().is_err(), "{bad}");
+        }
+        m.block_rate = None;
+        m.lookahead = Some(250);
+        let again: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again.lookahead, Some(250));
     }
 
     #[test]
