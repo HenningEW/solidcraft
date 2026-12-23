@@ -12,7 +12,7 @@ use crate::clear::ClearParams;
 use crate::cutting::{feed_rate, spindle_speed};
 use crate::load::{engagement_for, mean_chip};
 use crate::material::{Material, MaterialGroup};
-use crate::stiffness::{MAX_DEFLECTION, deflection};
+use crate::stiffness::{MAX_DEFLECTION, bending_length, deflection};
 use crate::tool::{CuttingPreset, Tool};
 use crate::{CamError, Result, invalid};
 
@@ -205,7 +205,8 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     };
     // The cutter bends sideways under the cutting force: first a smaller engagement, then a thinner chip.
     let limit = typed.max_deflection.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(MAX_DEFLECTION);
-    let (tool_material, length) = (tool.tool_material.unwrap_or_default(), tool.free_length());
+    // The bend counts where the force acts: in the middle of the cut, which is at most as deep as the flutes.
+    let (tool_material, length) = (tool.tool_material.unwrap_or_default(), bending_length(tool.free_length(), depth.min(tool.flute_length), d));
     let bends = |chip: f64, angle: f64| force_at(chip, angle).and_then(|f| deflection(tool_material, d, length, f));
     if bends(chip, angle).is_some_and(|b| b > limit) {
         if typed.angle.is_none() {
@@ -306,6 +307,7 @@ mod tests {
     use super::*;
     use crate::material::MaterialLibrary;
     use crate::stiffness::ToolMaterial;
+    use cad_geom::det;
     use crate::tool::ToolKind;
 
     fn tool() -> Tool {
@@ -352,39 +354,49 @@ mod tests {
         assert!(rough_data(&bare, c45, None, 0.5, 10.0, &Typed::default(), &free).unwrap().notes.contains(&AutoNote::FromMaterial));
     }
 
-    /// The force that bends Ø10 carbide at 30 mm by 0.01 mm is 0.01·3·600000·64π/30³ = 134.04 N (see
-    /// `stiffness`): a fast pace asks for more, so the engagement is made smaller until the force is
-    /// that; a longer reach, steel or a tighter limit allow less; a typed limit or angle is kept.
+    /// The cutter bends where the force acts, in the middle of the cut: the bar is `L - ap/2` long there. With
+    /// `E·I·3 = 3·600000·64π = 3.619115e8 N·mm²` the force for 0.01 mm is `0.01·3.619115e8 / (L - ap/2)³`:
+    /// L=30, ap=5: 27.5 mm, 174.02 N; L=40, ap=15: 32.5 mm, 105.43 N; L=60, ap=2: 59 mm, 17.62 N.
     #[test]
     fn the_cutter_is_held_to_the_allowed_bend() {
         let library = MaterialLibrary::default();
         let c45 = library.find("C45");
         let free = MachineLimits::default();
-        let run = |tool: &Tool, typed: &Typed| rough_data(tool, c45, None, 1.0, 5.0, typed, &free).unwrap();
-        let wide = run(&tool(), &Typed { max_deflection: Some(1.0), ..Default::default() });
-        assert!(wide.force.unwrap() > 134.04 && !wide.notes.contains(&AutoNote::DeflectionAngle), "{wide:?}");
-        let held = run(&tool(), &Typed::default());
+        let hold = |reach: f64, limit: f64| limit * 3.0 * 600_000.0 * 64.0 * std::f64::consts::PI / det::powi(reach, 3);
+        assert!((hold(27.5, 0.01) - 174.02).abs() < 0.01 && (hold(32.5, 0.01) - 105.43).abs() < 0.01 && (hold(59.0, 0.01) - 17.62).abs() < 0.01);
+        let run = |tool: &Tool, depth: f64, typed: &Typed| rough_data(tool, c45, None, 1.0, depth, typed, &free).unwrap();
+        // Free: the force the pace asks for; the limit is set to half of its bend, so the engagement must shrink.
+        let wide = run(&tool(), 5.0, &Typed { max_deflection: Some(1.0), ..Default::default() });
+        let half = wide.deflection.unwrap() * 0.5;
+        let held = run(&tool(), 5.0, &Typed { max_deflection: Some(half), ..Default::default() });
         assert!(held.notes.contains(&AutoNote::DeflectionAngle) && !held.notes.contains(&AutoNote::DeflectionFeed), "{held:?}");
-        assert!((held.force.unwrap() - 134.04).abs() < 0.1 && (held.deflection.unwrap() - 0.01).abs() < 1e-5 && held.angle < wide.angle, "{held:?}");
-        assert!((held.deflection_limit - 0.01).abs() < 1e-12);
-        // A reach of 60 mm is 8 times as soft (k = 13404/8 = 1675.5 N/mm): 16.76 N hold 0.01 mm. At 2 mm deep
-        // that is reached; at 5 mm even the thinnest chip (0.01 mm, the rubbing limit) asks for 29.70 N, so it
-        // bends 29.70/1675.5 = 0.0177 mm and says so.
-        let mut long = tool();
-        long.overhang = Some(60.0);
-        let weak = rough_data(&long, c45, None, 1.0, 2.0, &Typed::default(), &free).unwrap();
-        assert!((weak.force.unwrap() - 134.04 / 8.0).abs() < 0.5 && !weak.notes.contains(&AutoNote::DeflectionExceeded), "{weak:?}");
-        let thin = run(&long, &Typed::default());
-        assert!((thin.deflection.unwrap() - 29.70 / 1675.5).abs() < 1e-4 && thin.notes.contains(&AutoNote::DeflectionExceeded), "{thin:?}");
+        assert!((held.force.unwrap() - hold(27.5, half)).abs() < 0.01 * hold(27.5, half) && held.angle < wide.angle, "{held:?} {wide:?}");
+        assert!((held.deflection.unwrap() - half).abs() < 1e-6 && (held.deflection_limit - half).abs() < 1e-12);
+        // The standard limit 0.01 mm: never more.
+        let standard = run(&tool(), 5.0, &Typed::default());
+        assert!((standard.deflection_limit - 0.01).abs() < 1e-12 && standard.deflection.unwrap() <= 0.01 + 1e-9, "{standard:?}");
+        // Steel is 0.35 as stiff, so it takes 0.35 of the force.
         let mut steel = tool();
         steel.tool_material = Some(ToolMaterial::Hss);
-        assert!((run(&steel, &Typed::default()).force.unwrap() - 134.04 * 0.35).abs() < 0.2);
-        // A deep pass asks so much that even the smallest engagement bends it too far: the chip gets thinner.
-        let deep = rough_data(&tool(), c45, None, 1.0, 15.0, &Typed::default(), &free).unwrap();
+        let soft = run(&steel, 5.0, &Typed { max_deflection: Some(half), ..Default::default() });
+        assert!((soft.force.unwrap() - 0.35 * hold(27.5, half)).abs() < 0.01 * hold(27.5, half), "{soft:?}");
+        // A reach of 60 mm, 2 mm deep: 17.62 N, which the pace's engagement can be cut back to.
+        let mut long = tool();
+        long.overhang = Some(60.0);
+        let weak = run(&long, 2.0, &Typed::default());
+        assert!((weak.force.unwrap() - 17.62).abs() < 0.2 && !weak.notes.contains(&AutoNote::DeflectionExceeded), "{weak:?}");
+        // 5 mm deep: even the thinnest chip (0.01 mm, the rubbing limit) at the smallest engagement asks for
+        // 29.70 N, which bends it 29.70·57.5³/3.619115e8 = 0.0156 mm over 57.5 mm: it says so.
+        let thin = run(&long, 5.0, &Typed::default());
+        assert!((thin.deflection.unwrap() - 29.70 * det::powi(57.5, 3) / 3.619115e8).abs() < 1e-4 && thin.notes.contains(&AutoNote::DeflectionExceeded), "{thin:?}");
+        // A deep pass with a 40 mm reach: 105.43 N; the smallest engagement still asks for more, so the chip gets thinner.
+        let mut reach = tool();
+        reach.overhang = Some(40.0);
+        let deep = run(&reach, 15.0, &Typed::default());
         assert!((deep.angle - LEAST_ANGLE).abs() < 1e-12 && deep.notes.contains(&AutoNote::DeflectionFeed), "{deep:?}");
-        assert!((deep.force.unwrap() - 134.04).abs() < 0.1 && deep.feed_per_tooth < 0.05, "{deep:?}");
+        assert!((deep.force.unwrap() - hold(32.5, 0.01)).abs() < 0.2 && deep.feed_per_tooth < 0.05, "{deep:?}");
         // A typed angle stays; what cannot be held is said.
-        let typed = run(&tool(), &Typed { angle: Some(1.5), feed_per_tooth: Some(0.05), ..Default::default() });
+        let typed = run(&tool(), 15.0, &Typed { angle: Some(1.5), feed_per_tooth: Some(0.05), ..Default::default() });
         assert!((typed.angle - 1.5).abs() < 1e-12 && typed.notes.contains(&AutoNote::DeflectionExceeded), "{typed:?}");
     }
 }
