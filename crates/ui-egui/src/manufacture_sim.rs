@@ -8,6 +8,7 @@ use egui::{Align2, Color32, Pos2, Stroke, vec2};
 use serde_json::json;
 
 use crate::SolveApp;
+use crate::manufacture_material as mat;
 
 /// The speed of a rapid move in the simulation (mm/min) when the machine's is not known.
 const RAPID: f64 = 5000.0;
@@ -98,7 +99,7 @@ pub(crate) struct SimOp {
 }
 
 /// A running or paused simulation.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Sim {
     pub ops: Vec<SimOp>,
     /// The simulated seconds played so far, and in all.
@@ -115,6 +116,8 @@ pub(crate) struct Sim {
     pub legend: Vec<(FeedClass, Vec<i64>)>,
     /// How many feed values did not fit into the legend.
     pub legend_other: usize,
+    /// The stock minus what the cutter has taken, run beside the window; `None` without a stock in the setup.
+    pub material: Option<mat::Material>,
 }
 
 /// The height the cutter has cleared each cell of the ground down to.
@@ -188,30 +191,55 @@ impl Sim {
         let mut ops = Vec::new();
         let mut clock = 0.0;
         let hidden = crate::manufacture::hidden_ops(app, setup);
+        let inputs = material_inputs(&reply);
+        let mut plan_ops: Vec<mat::PlanOp> = Vec::new();
+        let mut plan_times: Vec<Vec<f64>> = Vec::new();
+        let mut incomplete = false;
         for op in reply["operations"].as_array().into_iter().flatten() {
-            if op["name"].as_str().is_some_and(|name| hidden.iter().any(|h| h == name)) {
-                continue;
-            }
+            let name = op["name"].as_str().unwrap_or_default().to_owned();
+            let is_hidden = hidden.iter().any(|h| *h == name);
             let points: Vec<[f64; 4]> = serde_json::from_value(op["sim"].clone()).unwrap_or_default();
             if points.len() < 2 {
+                // An operation that could not be planned leaves its work undone in the material.
+                incomplete |= op["error"].is_string();
                 continue;
             }
+            incomplete |= op["sim_truncated"].as_bool().unwrap_or(false);
             let number = op["tool"].as_u64().unwrap_or(0) as u32;
-            let radius = app.session.doc.machining.tool(number).map_or(3.0, |t| t.diameter * 0.5);
-            let length = app.session.doc.machining.tool(number).map_or(3.0 * radius, |t| t.flute_length);
-            let mut at = Vec::with_capacity(points.len());
-            at.push(clock);
-            for w in points.windows(2) {
-                let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
-                let feed = if w[1][3] > 0.0 { w[1][3] } else { RAPID };
-                clock += len / feed * 60.0;
-                at.push(clock);
-            }
-            let usual = usual_feed(&points);
+            let tool = app.session.doc.machining.tool(number).cloned();
+            let radius = tool.as_ref().map_or(3.0, |t| t.diameter * 0.5);
+            let length = tool.as_ref().map_or(3.0 * radius, |t| t.flute_length);
             let marks: Vec<usize> = serde_json::from_value(op["marks"].clone()).unwrap_or_default();
             let marks: Vec<usize> = marks.into_iter().filter(|&i| i < points.len()).collect();
+            let mut at = Vec::with_capacity(points.len());
+            if is_hidden {
+                // A hidden operation still cuts, in its place in the program, without taking time.
+                at.resize(points.len(), clock);
+            } else {
+                at.push(clock);
+                for w in points.windows(2) {
+                    let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
+                    let feed = if w[1][3] > 0.0 { w[1][3] } else { RAPID };
+                    clock += len / feed * 60.0;
+                    at.push(clock);
+                }
+            }
+            if let (Some((frame, _)), Some(tool)) = (&inputs, tool) {
+                let work = points.iter().map(|p| {
+                    let w = frame.to_work([p[0], p[1], p[2]]);
+                    [w[0], w[1], w[2], p[3]]
+                });
+                plan_ops.push(mat::PlanOp { tool, points: work.collect(), marks: marks.clone() });
+                plan_times.push(at.clone());
+            } else {
+                incomplete = true;
+            }
+            if is_hidden {
+                continue;
+            }
+            let usual = usual_feed(&points);
             let lines = op["lines"].as_u64().map_or(marks.len(), |n| n as usize);
-            ops.push(SimOp { name: op["name"].as_str().unwrap_or_default().to_owned(), radius, length, points, at, usual, marks, lines });
+            ops.push(SimOp { name, radius, length, points, at, usual, marks, lines });
         }
         if ops.is_empty() {
             return Err("no toolpath".into());
@@ -219,7 +247,13 @@ impl Sim {
         let upright = crate::manufacture::upright(app);
         let ground = if upright { Ground::new(&ops) } else { None };
         let (legend, legend_other) = legend_of(&ops);
-        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other })
+        let material = inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
+            let smallest = plan_ops.iter().map(|op| op.tool.diameter).fold(f64::INFINITY, f64::min);
+            let cell = mat::cell_for(smallest, [stock.1[0] - stock.0[0], stock.1[1] - stock.0[1]]);
+            let model = part_triangles(app, setup, &frame);
+            mat::Material::new(mat::Plan { frame, stock, cell, ops: plan_ops, model }, plan_times, incomplete)
+        });
+        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other, material })
     }
 
     /// How many points of `op` have been reached, and where the cutter stands between the last of them and the next.
@@ -268,7 +302,13 @@ impl Sim {
         let k = marks_reached(self, op);
         let dist = |m: usize| op.points.get(m).map_or(f64::INFINITY, |p| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2));
         let pick = match (k.checked_sub(1), op.marks.get(k)) {
-            (Some(before), Some(&after)) => if dist(op.marks[before]) <= dist(after) { before } else { k },
+            (Some(before), Some(&after)) => {
+                if dist(op.marks[before]) <= dist(after) {
+                    before
+                } else {
+                    k
+                }
+            }
             (Some(before), None) => before,
             (None, Some(_)) => k,
             (None, None) => return None,
@@ -282,6 +322,32 @@ impl Sim {
         let op = self.ops.iter().rev().find(|op| op.at.first().is_some_and(|t| *t <= self.time)).or(self.ops.first())?;
         self.reached(op).1.map(|p| (op, p))
     }
+}
+
+/// The work frame and the stock box (work coordinates) of a `machining.toolpaths` reply with `sim`.
+fn material_inputs(reply: &serde_json::Value) -> Option<(mat::Frame, ([f64; 3], [f64; 3]))> {
+    let v3 = |v: &serde_json::Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok().filter(|a| a.iter().all(|x| x.is_finite()));
+    let frame = &reply["frame"];
+    let frame = mat::Frame { o: v3(&frame["o"])?, x: v3(&frame["x"])?, y: v3(&frame["y"])?, z: v3(&frame["z"])? };
+    let stock = (v3(&reply["stock"]["min"])?, v3(&reply["stock"]["max"])?);
+    Some((frame, stock))
+}
+
+/// The display triangles of the setup's part (the bodies it names, else all) in work coordinates.
+fn part_triangles(app: &SolveApp, setup: &str, frame: &mat::Frame) -> Vec<[[f64; 3]; 3]> {
+    let named: Vec<String> = app.session.doc.machining.setup(setup).map(|s| s.model_bodies.clone()).unwrap_or_default();
+    let world = crate::open_meshing::session_world(&app.session);
+    let mut out = Vec::new();
+    for body in world.bodies.iter().filter(|b| named.is_empty() || named.contains(&b.name)) {
+        let mesh = body.mesh();
+        let at = |i: u32| mesh.positions.get(i as usize).map(|p| frame.to_work([p.x, p.y, p.z]));
+        for t in &mesh.triangles {
+            if let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) {
+                out.push([a, b, c]);
+            }
+        }
+    }
+    out
 }
 
 /// The feed most of the level cutting runs at, by length: links are faster and plunges slower, but neither is
@@ -395,7 +461,9 @@ fn legend_texts(app: &SolveApp) -> LegendTexts {
     let mut classes: Vec<(FeedClass, String, String)> = sim
         .legend
         .iter()
-        .map(|(class, feeds)| (*class, app.tr_by_id(class.label_id()).to_owned(), feeds.iter().map(|f| grouped((*f).max(0) as usize)).collect::<Vec<_>>().join(" · ")))
+        .map(|(class, feeds)| {
+            (*class, app.tr_by_id(class.label_id()).to_owned(), feeds.iter().map(|f| grouped((*f).max(0) as usize)).collect::<Vec<_>>().join(" · "))
+        })
         .collect();
     if sim.legend_other > 0
         && let Some(last) = classes.last_mut()
@@ -408,7 +476,12 @@ fn legend_texts(app: &SolveApp) -> LegendTexts {
         .ops
         .iter()
         .enumerate()
-        .map(|(i, op)| (app.fill(msg!("manufacture.sim_op_lines", number = &(i + 1).to_string(), name = &op.name, count = &grouped(op.lines))), current == Some(op as *const SimOp)))
+        .map(|(i, op)| {
+            (
+                app.fill(msg!("manufacture.sim_op_lines", number = &(i + 1).to_string(), name = &op.name, count = &grouped(op.lines))),
+                current == Some(op as *const SimOp),
+            )
+        })
         .collect();
     let near = if sim.playing {
         None
@@ -465,6 +538,175 @@ fn paint_legend(ui: &mut egui::Ui, info: &LegendTexts, t: &solidcraft_theme::Tok
     }
 }
 
+/// How loud a line about the material is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+/// The texts of the material row under the bar, made before the bar is drawn (they need the language).
+struct MaterialTexts {
+    toggle: String,
+    toggle_tip: String,
+    compare: String,
+    compare_tip: String,
+    lines: Vec<(String, Level)>,
+    /// The colours of the comparison with their names, while it is drawn.
+    legend: Vec<(mat::Class, String)>,
+}
+
+fn material_texts(app: &SolveApp) -> MaterialTexts {
+    let tr = |id: &'static str| app.tr_by_id(id).to_owned();
+    let mut lines = Vec::new();
+    let mut legend = Vec::new();
+    if let Some(m) = app.manufacture.sim.as_ref().and_then(|sim| sim.material.as_ref()) {
+        if let Some(why) = &m.failed {
+            lines.push((app.fill(msg!("manufacture.sim_material_failed", reason = why)), Level::Error));
+        } else if !m.done {
+            let percent = (m.frontier * 100).checked_div(m.total).unwrap_or(100);
+            lines.push((app.fill(msg!("manufacture.sim_material_busy", percent = &percent.to_string())), Level::Info));
+        }
+        let (rapid, shank) = (&m.totals.rapid_lines, &m.totals.shank_lines);
+        let more = if m.totals.approximate || !m.done { "+" } else { "" };
+        if *rapid > 0 {
+            lines.push((app.fill(msg!("manufacture.sim_rapid_hits", count = &format!("{rapid}{more}"))), Level::Error));
+        }
+        if *shank > 0 {
+            lines.push((app.fill(msg!("manufacture.sim_shank_hits", count = &format!("{shank}{more}"))), Level::Error));
+        }
+        if m.totals.skipped_moves > 0 {
+            lines.push((app.fill(msg!("manufacture.sim_skipped", count = &grouped(m.totals.skipped_moves))), Level::Warn));
+        }
+        if m.incomplete {
+            lines.push((tr("manufacture.sim_incomplete"), Level::Warn));
+        }
+        if m.mesh.as_ref().is_some_and(|mesh| mesh.truncated) {
+            lines.push((tr("manufacture.sim_mesh_truncated"), Level::Warn));
+        }
+        lines.push((app.fill(msg!("manufacture.sim_material_cell", cell = &format!("{:.2}", m.cell))), Level::Info));
+        if m.show && m.compare {
+            for (class, id) in [
+                (mat::Class::Stock, "manufacture.sim_class_stock"),
+                (mat::Class::Rest(0), "manufacture.sim_class_rest"),
+                (mat::Class::OnSize, "manufacture.sim_class_onsize"),
+                (mat::Class::Gouge, "manufacture.sim_class_gouge"),
+            ] {
+                legend.push((class, tr(id)));
+            }
+        }
+    } else {
+        lines.push((tr("manufacture.sim_no_material"), Level::Info));
+    }
+    MaterialTexts {
+        toggle: tr("manufacture.sim_material"),
+        toggle_tip: tr("manufacture.sim_material_tip"),
+        compare: tr("manufacture.sim_compare"),
+        compare_tip: tr("manufacture.sim_compare_tip"),
+        lines,
+        legend,
+    }
+}
+
+/// The colour of a kind of material: the stock plain, rest from blue to magenta by how much, on size green, a gouge red.
+fn class_colour(class: mat::Class, t: &solidcraft_theme::Tokens) -> Color32 {
+    match class {
+        mat::Class::Stock => lerp(t.body, t.warning, 0.25),
+        mat::Class::OnSize => t.form_success,
+        mat::Class::Rest(step) => lerp(t.accent, t.principal_axis_1, f32::from(step) / 3.0),
+        mat::Class::Gouge => t.error,
+    }
+}
+
+/// The material that is drawn now: while it is on and the first picture of it has arrived.
+fn shown_material(app: &SolveApp) -> Option<&mat::Material> {
+    if !crate::manufacture::active(app) {
+        return None;
+    }
+    app.manufacture.sim.as_ref()?.material.as_ref().filter(|m| m.show && m.mesh.is_some())
+}
+
+/// What the material draws follows: the view builds its scene again when this changes.
+pub(crate) fn hash_material(app: &SolveApp, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    if let Some(m) = shown_material(app) {
+        (m.revision, m.compare).hash(h);
+    }
+}
+
+/// Whether the material stands where the glass stock block would.
+pub(crate) fn material_replaces_stock(app: &SolveApp) -> bool {
+    shown_material(app).is_some()
+}
+
+/// The remaining material as a lit body in the highlight scene: its faces in the colour of their class (all one colour
+/// without the comparison).
+pub(crate) fn draw_material(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    let Some(m) = shown_material(app) else { return };
+    let Some(mesh) = &m.mesh else { return };
+    let t = solidcraft_theme::Tokens::get();
+    let mut colour = |class: mat::Class| sc.color(crate::viewport::c4(class_colour(class, &t)));
+    let stock = colour(mat::Class::Stock);
+    let (on_size, gouge) = (colour(mat::Class::OnSize), colour(mat::Class::Gouge));
+    let rest = [0u8, 1, 2, 3].map(|step| colour(mat::Class::Rest(step)));
+    for q in &mesh.quads {
+        let c = if !m.compare {
+            stock
+        } else {
+            match q.class {
+                mat::Class::Stock => stock,
+                mat::Class::OnSize => on_size,
+                mat::Class::Gouge => gouge,
+                mat::Class::Rest(step) => rest.get(usize::from(step)).copied().unwrap_or(stock),
+            }
+        };
+        for k in [0, 1, 2, 0, 2, 3] {
+            sc.tri(q.p[k], q.n, c);
+        }
+    }
+}
+
+/// A cross where the cutter ran into material: rapid collisions in the error colour, neck or shank at feed in the warning
+/// colour; the ones the cutter has not got to yet are faint.
+fn paint_hits(m: &mat::Material, position: usize, painter: &egui::Painter, proj: &crate::viewport::Proj, t: &solidcraft_theme::Tokens) {
+    for (hits, colour) in [(&m.totals.rapid_marks, t.error), (&m.totals.shank_marks, t.warning)] {
+        for hit in hits {
+            let Some(p) = proj.on_screen_at(m.frame.to_model(hit.at)) else { continue };
+            let reached = m.position_of(hit.op, hit.point) < position;
+            let colour = if reached { colour } else { colour.gamma_multiply(0.4) };
+            let stroke = Stroke::new(if reached { 2.4 } else { 1.4 }, colour);
+            painter.circle_stroke(p, 8.0, stroke);
+            painter.line_segment([p + vec2(-5.0, -5.0), p + vec2(5.0, 5.0)], stroke);
+            painter.line_segment([p + vec2(-5.0, 5.0), p + vec2(5.0, -5.0)], stroke);
+        }
+    }
+}
+
+/// The row under the legend: the switches of the material, what is wrong with it, the colours of the comparison.
+fn paint_material_row(ui: &mut egui::Ui, material: Option<&mut mat::Material>, texts: &MaterialTexts, t: &solidcraft_theme::Tokens) {
+    ui.horizontal_wrapped(|ui| {
+        if let Some(m) = material {
+            ui.toggle_value(&mut m.show, &texts.toggle).on_hover_text(&texts.toggle_tip);
+            ui.add_enabled_ui(m.show, |ui| {
+                ui.toggle_value(&mut m.compare, &texts.compare).on_hover_text(&texts.compare_tip);
+            });
+        }
+        for (text, level) in &texts.lines {
+            match level {
+                Level::Info => ui.label(text),
+                Level::Warn => ui.colored_label(t.warning, text),
+                Level::Error => ui.colored_label(t.error, text),
+            };
+        }
+        for (class, label) in &texts.legend {
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, class_colour(*class, t));
+            ui.label(label);
+        }
+    });
+}
+
 /// The bar at the bottom of the view while a simulation is on: play/pause, the position and the speed.
 pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     if app.manufacture.sim.is_none() {
@@ -472,16 +714,13 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let t = solidcraft_theme::Tokens::get();
     let tr = |app: &SolveApp, id: &'static str| app.tr_by_id(id).to_owned();
-    let (play_text, pause_text, close_text, speed_text) = (
-        tr(app, "manufacture.sim_play"),
-        tr(app, "manufacture.sim_pause"),
-        tr(app, "manufacture.sim_close"),
-        tr(app, "manufacture.sim_speed"),
-    );
+    let (play_text, pause_text, close_text, speed_text) =
+        (tr(app, "manufacture.sim_play"), tr(app, "manufacture.sim_pause"), tr(app, "manufacture.sim_close"), tr(app, "manufacture.sim_speed"));
     let mut close = false;
     let points_text = tr(app, "manufacture.sim_points");
     let points_tip = tr(app, "manufacture.sim_points_tip");
     let info = legend_texts(app);
+    let material = material_texts(app);
     egui::Area::new(egui::Id::new("manufacture_sim_bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.vertical(|ui| {
@@ -505,6 +744,7 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                 });
                 paint_legend(ui, &info, &t);
+                paint_material_row(ui, app.manufacture.sim.as_mut().and_then(|sim| sim.material.as_mut()), &material, &t);
             });
         });
     });
@@ -524,6 +764,15 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if let Some(sim) = &mut app.manufacture.sim {
         sim.update_ground();
+        let time = sim.time;
+        if let Some(m) = &mut sim.material {
+            let position = m.position(time);
+            m.want(position);
+            m.poll(ctx);
+            if m.busy() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
     }
 }
 
@@ -531,7 +780,11 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     let Some(sim) = &app.manufacture.sim else { return };
     let t = solidcraft_theme::Tokens::get();
-    if let Some(ground) = &sim.ground {
+    if let Some(m) = &sim.material {
+        paint_hits(m, m.position(sim.time), painter, proj, &t);
+    }
+    // The solid material stands where the ground would be drawn.
+    if let Some(ground) = sim.ground.as_ref().filter(|_| !material_replaces_stock(app)) {
         paint_ground(ground, painter, proj, t.accent, t.principal_axis_1);
     }
     let cutter = sim.cutter();
@@ -662,7 +915,9 @@ mod tests {
     fn manufacture_simulation_plays_the_toolpath() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
-        h.app.run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05})).unwrap();
+        h.app
+            .run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05}))
+            .unwrap();
         h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
         h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
         let mut sim = Sim::build(&mut h.app, "Top").unwrap();
@@ -682,12 +937,36 @@ mod tests {
         assert!(swept(&sim) < half);
     }
 
+    /// The material simulation is planned with the simulation: the stock in the work frame, every operation's points, and a
+    /// position that counts all of them once the time has run out.
+    #[test]
+    fn manufacture_simulation_plans_the_material() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app
+            .run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05}))
+            .unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
+        h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
+        let sim = Sim::build(&mut h.app, "Top").unwrap();
+        let m = sim.material.as_ref().expect("material");
+        let points: usize = sim.ops.iter().map(|op| op.points.len()).sum();
+        assert_eq!(m.total, points);
+        assert_eq!(m.position(0.0), 1);
+        assert_eq!(m.position(sim.total + 1.0), points);
+        // A 10 mm cutter on a 50 x 40 stock: the cell is the 0.4 mm target.
+        assert!((m.cell - mat::TARGET_CELL).abs() < 1e-12);
+        assert!(!m.incomplete);
+    }
+
     /// The ribbon button starts the simulation and, pressed again, stops it.
     #[test]
     fn manufacture_simulate_button_starts_and_stops() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
-        h.app.run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05})).unwrap();
+        h.app
+            .run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05}))
+            .unwrap();
         h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
         h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
         assert!(crate::manufacture::run_button(&mut h.app, "ui.manufacture.simulate"));
@@ -723,7 +1002,16 @@ mod tests {
     fn manufacture_simulation_legend_and_marker_limit() {
         let points: Vec<[f64; 4]> = (0..12).map(|i| [f64::from(i), 0.0, 0.0, if i == 0 { 0.0 } else { 100.0 * f64::from(i) }]).collect();
         let n = points.len();
-        let op = SimOp { name: "R".into(), radius: 3.0, length: 10.0, points, at: (0..n).map(|i| i as f64).collect(), usual: 600.0, marks: (0..n).collect(), lines: n };
+        let op = SimOp {
+            name: "R".into(),
+            radius: 3.0,
+            length: 10.0,
+            points,
+            at: (0..n).map(|i| i as f64).collect(),
+            usual: 600.0,
+            marks: (0..n).collect(),
+            lines: n,
+        };
         let (legend, other) = legend_of(&[op]);
         let listed: usize = legend.iter().filter(|(c, _)| *c != FeedClass::Rapid).map(|(_, f)| f.len()).sum();
         assert_eq!((listed, other), (MOST_LEGEND_FEEDS, 11 - MOST_LEGEND_FEEDS));
@@ -736,7 +1024,9 @@ mod tests {
     fn manufacture_simulation_knows_program_lines() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
-        h.app.run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05})).unwrap();
+        h.app
+            .run("machining.tool.define", json!({"number":1,"diameter":10,"flute_length":22,"flutes":4,"cutting_speed":120,"feed_per_tooth":0.05}))
+            .unwrap();
         h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-5,-5,0],"max":[45,35,11]},"material":"C45"})).unwrap();
         h.app.run("machining.op.rough", json!({"setup":"Top","name":"R","tool":1,"stepdown":20,"top_from":"stock_top","retract_from":"stock_top","clearance_from":"stock_top","bottom_from":"model_bottom","bottom":0})).unwrap();
         let mut sim = Sim::build(&mut h.app, "Top").unwrap();

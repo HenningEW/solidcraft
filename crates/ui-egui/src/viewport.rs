@@ -10191,6 +10191,7 @@ fn build_highlight_with_projection(app: &SolveApp, routes: &[(String, Vec<Vec3>)
         }
         // The Manufacture workspace's stock, a glass block round the part (never picked).
         crate::manufacture::draw_stock(&mut sc, app);
+        crate::manufacture_sim::draw_material(&mut sc, app);
         crate::manufacture::draw_zero(&mut sc, app);
         crate::manufacture::draw_heights(&mut sc, app);
         // The Origin item whose Browser row is under the pointer (#15658): a drawn one lights up

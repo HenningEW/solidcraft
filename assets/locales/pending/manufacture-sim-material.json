@@ -1,0 +1,40 @@
+{
+  "de": {
+    "manufacture.sim_class_gouge": "Ins Teil geschnitten",
+    "manufacture.sim_class_onsize": "Auf Maß",
+    "manufacture.sim_class_rest": "Rest über dem Teil",
+    "manufacture.sim_class_stock": "Rohteil",
+    "manufacture.sim_compare": "Gegen Teil",
+    "manufacture.sim_compare_tip": "Restmaterial gegen das Fertigteil einfärben: Rest, auf Maß, ins Teil geschnitten",
+    "manufacture.sim_incomplete": "Unvollständig: eine Operation ließ sich nicht planen oder ihr Weg wurde gekürzt, das Material kann vom Programm abweichen",
+    "manufacture.sim_material": "Material",
+    "manufacture.sim_material_busy": "Material: berechne {percent} %",
+    "manufacture.sim_material_cell": "Zelle {cell} mm",
+    "manufacture.sim_material_failed": "Materialsimulation fehlgeschlagen: {reason}",
+    "manufacture.sim_material_tip": "Rohteil und den Abtrag des Fräsers als Körper im Fenster zeigen",
+    "manufacture.sim_mesh_truncated": "Die Materialoberfläche wird nur teilweise gezeigt (zu viele Flächen)",
+    "manufacture.sim_no_material": "Kein Material angezeigt: Die Aufspannung hat kein Rohteil",
+    "manufacture.sim_rapid_hits": "Eilgänge ins Material: {count}",
+    "manufacture.sim_shank_hits": "Hals oder Schaft berührt Material: {count}",
+    "manufacture.sim_skipped": "Übersprungene Bewegungen: {count}"
+  },
+  "en": {
+    "manufacture.sim_class_gouge": "Cut into the part",
+    "manufacture.sim_class_onsize": "On size",
+    "manufacture.sim_class_rest": "Rest over the part",
+    "manufacture.sim_class_stock": "Stock",
+    "manufacture.sim_compare": "Against part",
+    "manufacture.sim_compare_tip": "Colour the remaining material against the finished part: rest, on size, cut into the part",
+    "manufacture.sim_incomplete": "Incomplete: an operation could not be planned or its path was cut short, so the material may differ from the program",
+    "manufacture.sim_material": "Material",
+    "manufacture.sim_material_busy": "Material: calculating {percent} %",
+    "manufacture.sim_material_cell": "Cell {cell} mm",
+    "manufacture.sim_material_failed": "Material simulation failed: {reason}",
+    "manufacture.sim_material_tip": "Show the stock and what the cutter has removed as a solid body in the view",
+    "manufacture.sim_mesh_truncated": "The material surface is shown in part only (too many faces)",
+    "manufacture.sim_no_material": "No material shown: the setup has no stock",
+    "manufacture.sim_rapid_hits": "Rapid moves into material: {count}",
+    "manufacture.sim_shank_hits": "Neck or shank touching material: {count}",
+    "manufacture.sim_skipped": "Moves skipped: {count}"
+  }
+}

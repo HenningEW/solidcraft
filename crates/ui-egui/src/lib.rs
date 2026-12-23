@@ -208,6 +208,7 @@ pub mod manufacture;
 mod manufacture_browser;
 mod manufacture_library;
 mod manufacture_machines;
+mod manufacture_material;
 mod manufacture_materials;
 mod manufacture_output;
 mod manufacture_sim;

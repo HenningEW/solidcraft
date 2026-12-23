@@ -1,0 +1,982 @@
+//! The material of a setup as the simulation leaves it: the stock as a grid of dexel columns, the toolpaths run
+//! through it with the real cutter profile, the remaining material as a mesh, coloured against the finished part.
+//!
+//! No egui in here and no threads of its own: [`Machine`] is a state machine that [`Machine::work`] drives one step at
+//! a time, so a worker thread (native) or the frame loop (web) can run it and a test can too. It works in the setup's
+//! own axes (the tool axis is the grid's Z); the mesh it hands out is in model coordinates.
+//!
+//! The comparison with the part is a height comparison (what a 3-axis setup cuts): the highest point of the part's
+//! display mesh over each column against the top of the material that is left there. Over a column whose neighbours
+//! stand at other heights (a wall) the nearest of them count, so a column on a wall is neither rest nor gouge.
+//! Undercuts of the part are not compared.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use cad_values::Vec3;
+use solidcraft_machining::{Dexels, Move, Tool, ToolShape, Toolpath};
+
+/// The column width the simulation aims at (mm).
+pub(crate) const TARGET_CELL: f64 = 0.4;
+/// Most columns of the grid: about 25 MB for the grid and as much for each checkpoint.
+pub(crate) const MOST_COLUMNS: usize = 360_000;
+/// What a column of the grid costs (bytes), as the memory for the checkpoints is planned.
+const COLUMN_BYTES: usize = 64;
+/// The memory the checkpoints may take together (bytes).
+const CHECKPOINT_BYTES: usize = 320 << 20;
+/// Most checkpoints (the untouched stock is the first).
+const MOST_CHECKPOINTS: usize = 16;
+/// Most points one cut call handles; the report of a call lists only a few collisions.
+const CHUNK: usize = 400;
+/// Points the first run through the whole program does in one step of work.
+const SLICE: usize = 2_000;
+/// Most quads of the material mesh (the grid's surface is clipped there).
+pub(crate) const MOST_QUADS: usize = 100_000;
+/// Most collision markers kept per kind.
+pub(crate) const MOST_MARKERS: usize = 300;
+
+/// The column width for a setup: [`TARGET_CELL`], finer for a small cutter (a tenth of its diameter, at least 0.1 mm),
+/// and coarser as far as [`MOST_COLUMNS`] needs for a big stock. `size` is the stock's width and depth.
+pub(crate) fn cell_for(smallest_diameter: f64, size: [f64; 2]) -> f64 {
+    let fine =
+        if smallest_diameter.is_finite() && smallest_diameter > 0.0 { (smallest_diameter / 10.0).clamp(0.1, TARGET_CELL) } else { TARGET_CELL };
+    let coarsest = (size[0].max(0.0) * size[1].max(0.0) / MOST_COLUMNS as f64).sqrt();
+    fine.max(coarsest)
+}
+
+/// A setup's axes: the zero and the three axes in model coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Frame {
+    pub o: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
+}
+
+impl Frame {
+    /// A model point in work coordinates.
+    pub(crate) fn to_work(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [p[0] - self.o[0], p[1] - self.o[1], p[2] - self.o[2]];
+        [self.x, self.y, self.z].map(|a| d[0] * a[0] + d[1] * a[1] + d[2] * a[2])
+    }
+
+    /// A work point in model coordinates.
+    pub(crate) fn to_model(&self, p: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|i| self.o[i] + self.x[i] * p[0] + self.y[i] * p[1] + self.z[i] * p[2])
+    }
+
+    /// A work direction in model coordinates.
+    fn dir_to_model(&self, n: [f32; 3]) -> [f32; 3] {
+        let n = n.map(f64::from);
+        [0, 1, 2].map(|i| (self.x[i] * n[0] + self.y[i] * n[1] + self.z[i] * n[2]) as f32)
+    }
+}
+
+/// One operation as the material simulation runs it.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanOp {
+    pub tool: Tool,
+    /// `[x, y, z, feed]` in work coordinates; feed 0 is a rapid.
+    pub points: Vec<[f64; 4]>,
+    /// Indices of the points that end a program line.
+    pub marks: Vec<usize>,
+}
+
+/// Everything the simulation needs: the stock, the operations in program order (hidden ones too: they cut), the part.
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
+    pub frame: Frame,
+    /// The stock box in work coordinates.
+    pub stock: ([f64; 3], [f64; 3]),
+    pub cell: f64,
+    pub ops: Vec<PlanOp>,
+    /// The part's display triangles in work coordinates; empty: no comparison.
+    pub model: Vec<[[f64; 3]; 3]>,
+}
+
+impl Plan {
+    /// Points of all operations together: the position of the simulation is a number up to this.
+    pub(crate) fn total(&self) -> usize {
+        self.ops.iter().map(|op| op.points.len()).sum()
+    }
+
+    /// The operation and the point in it that position `at` stands before (`at` equal to an operation's end is the
+    /// start of the next one); `None` at the very end.
+    fn locate(&self, at: usize) -> Option<(usize, usize)> {
+        let mut rest = at;
+        for (k, op) in self.ops.iter().enumerate() {
+            if rest < op.points.len() {
+                return Some((k, rest));
+            }
+            rest -= op.points.len();
+        }
+        None
+    }
+
+    /// The program line point `i` of operation `k` belongs to (the number of marks before it).
+    fn line_of(&self, k: usize, i: usize) -> usize {
+        self.ops.get(k).map_or(0, |op| op.marks.partition_point(|&m| m < i))
+    }
+}
+
+/// A collision of the cutter, where it happened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Hit {
+    /// Operation and point (the place in time).
+    pub op: usize,
+    pub point: usize,
+    /// The position in the stock's axes.
+    pub at: [f64; 3],
+}
+
+/// What the whole program does to the stock.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Totals {
+    /// Program lines of rapid moves that run into material, and of feed moves whose neck or shank touches it.
+    pub rapid_lines: usize,
+    pub shank_lines: usize,
+    /// More lines than the markers list, or lines that were not told apart: the count is a lower bound.
+    pub approximate: bool,
+    pub cut_length: f64,
+    pub feed_in_air: f64,
+    pub removed_volume: f64,
+    pub skipped_moves: usize,
+    pub rapid_marks: Vec<Hit>,
+    pub shank_marks: Vec<Hit>,
+}
+
+/// What a quad of the material is: untouched or not compared, as the part has it, rest, or cut too deep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    Stock,
+    OnSize,
+    /// More material than the part, in steps of the amount: up to 0.5 mm, 2 mm, 5 mm, more.
+    Rest(u8),
+    Gouge,
+}
+
+impl Class {
+    /// The step of a rest of `amount` mm.
+    fn rest(amount: f64) -> Class {
+        Class::Rest(if amount <= 0.5 {
+            0
+        } else if amount <= 2.0 {
+            1
+        } else if amount <= 5.0 {
+            2
+        } else {
+            3
+        })
+    }
+}
+
+/// One quad of the material's surface, in model coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Quad {
+    pub p: [[f32; 3]; 4],
+    pub n: [f32; 3],
+    pub class: Class,
+}
+
+/// The material that is left at a position of the program.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MaterialMesh {
+    /// The position of the program the material is that of.
+    pub at: usize,
+    pub quads: Vec<Quad>,
+    /// The mesh stopped at [`MOST_QUADS`].
+    pub truncated: bool,
+}
+
+/// The highest point of the part over each column, for the comparison.
+#[derive(Clone, Debug)]
+pub(crate) struct Heights {
+    nx: usize,
+    ny: usize,
+    /// Row by row; NaN where the part is not over the column.
+    top: Vec<f32>,
+}
+
+impl Heights {
+    /// The part's `triangles` (work coordinates) over the columns of a grid of `nx` × `ny` columns of width `cell`
+    /// starting at `min`.
+    pub(crate) fn build(triangles: &[[[f64; 3]; 3]], min: [f64; 2], cell: f64, nx: usize, ny: usize) -> Heights {
+        let mut top = vec![f32::NAN; nx * ny];
+        let index = |v: f64, low: f64, n: usize| (((v - low) / cell).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        for t in triangles {
+            if t.iter().any(|p| p.iter().any(|v| !v.is_finite())) {
+                continue;
+            }
+            let area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+            if area.abs() < 1e-12 {
+                continue;
+            }
+            let (x0, x1) = (t.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), t.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
+            let (y0, y1) = (t.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), t.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
+            if x1 < min[0] || y1 < min[1] || x0 > min[0] + nx as f64 * cell || y0 > min[1] + ny as f64 * cell {
+                continue;
+            }
+            let (ix0, ix1) = (index(x0, min[0], nx), index(x1, min[0], nx));
+            let (iy0, iy1) = (index(y0, min[1], ny), index(y1, min[1], ny));
+            for iy in iy0..=iy1 {
+                let y = min[1] + (iy as f64 + 0.5) * cell;
+                for ix in ix0..=ix1 {
+                    let x = min[0] + (ix as f64 + 0.5) * cell;
+                    // Barycentric weights of the column's centre in the triangle.
+                    let w1 = ((x - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (y - t[0][1])) / area;
+                    let w2 = ((t[1][0] - t[0][0]) * (y - t[0][1]) - (x - t[0][0]) * (t[1][1] - t[0][1])) / area;
+                    let w0 = 1.0 - w1 - w2;
+                    if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 {
+                        continue;
+                    }
+                    let z = (w0 * t[0][2] + w1 * t[1][2] + w2 * t[2][2]) as f32;
+                    if let Some(h) = top.get_mut(iy * nx + ix)
+                        && (h.is_nan() || z > *h)
+                    {
+                        *h = z;
+                    }
+                }
+            }
+        }
+        Heights { nx, ny, top }
+    }
+
+    /// The part's height over column `(ix, iy)`.
+    fn at(&self, ix: isize, iy: isize) -> Option<f64> {
+        if ix < 0 || iy < 0 || ix as usize >= self.nx || iy as usize >= self.ny {
+            return None;
+        }
+        self.top.get(iy as usize * self.nx + ix as usize).copied().filter(|h| !h.is_nan()).map(f64::from)
+    }
+
+    /// The part's highest point over column `(ix, iy)`, and the lowest and highest over it and its eight neighbours.
+    fn around(&self, ix: usize, iy: usize) -> Option<(f64, f64, f64)> {
+        let own = self.at(ix as isize, iy as isize)?;
+        let (mut lo, mut hi) = (own, own);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(h) = self.at(ix as isize + dx, iy as isize + dy) {
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+        }
+        Some((own, lo, hi))
+    }
+
+    /// What the top of the material at height `z` over column `(ix, iy)` is against the part; with the height the
+    /// part has there for a gouge (where the marker is drawn). A column the part is not over is plain stock.
+    pub(crate) fn classify(&self, ix: usize, iy: usize, z: f64, tol: f64) -> (Class, f64) {
+        let Some((own, lo, hi)) = self.around(ix, iy) else { return (Class::Stock, z) };
+        if z > hi + tol {
+            (Class::rest(z - hi), z)
+        } else if z < lo - tol {
+            (Class::Gouge, own)
+        } else {
+            (Class::OnSize, z)
+        }
+    }
+}
+
+/// What a step of work tells the one who asked.
+#[derive(Clone, Debug)]
+pub(crate) enum Reply {
+    /// The material at a position.
+    Mesh(MaterialMesh),
+    /// The run through the whole program has got this far, and has found these.
+    Progress { frontier: usize, done: bool, totals: Box<Totals> },
+    /// The simulation could not start: why.
+    Failed(String),
+}
+
+/// The simulation of a setup: a grid, the position it stands at, and checkpoints to go back to.
+pub(crate) struct Machine {
+    plan: Arc<Plan>,
+    grid: Dexels,
+    /// The position of the program the grid is at (number of points done, over all operations).
+    at: usize,
+    /// The farthest position reached; what lies before it is already in `totals`.
+    frontier: usize,
+    totals: Totals,
+    rapid_seen: BTreeSet<(usize, usize)>,
+    shank_seen: BTreeSet<(usize, usize)>,
+    /// Copies of the grid at positions that are multiples of `spacing`, in order; the first is the stock.
+    checkpoints: Vec<(usize, Dexels)>,
+    spacing: usize,
+    heights: Option<Heights>,
+    /// The tools the plan's operations cut with (`None` for one that has no usable shape).
+    usable: Vec<bool>,
+}
+
+impl Machine {
+    /// The stock, untouched. An error says why there is no simulation (a stock without volume, too many columns).
+    pub(crate) fn new(plan: Arc<Plan>) -> Result<Machine, String> {
+        let (min, max) = plan.stock;
+        let grid = Dexels::from_box(min, max, plan.cell).map_err(|e| e.to_string())?;
+        let (nx, ny) = grid.size();
+        let count = (CHECKPOINT_BYTES / (nx * ny * COLUMN_BYTES).max(1)).clamp(2, MOST_CHECKPOINTS);
+        let spacing = plan.total().div_ceil(count).max(1);
+        let heights = (!plan.model.is_empty()).then(|| Heights::build(&plan.model, [min[0], min[1]], plan.cell, nx, ny));
+        let usable = plan.ops.iter().map(|op| ToolShape::of(&op.tool).is_ok()).collect();
+        Ok(Machine {
+            checkpoints: vec![(0, grid.clone())],
+            plan,
+            grid,
+            at: 0,
+            frontier: 0,
+            totals: Totals::default(),
+            rapid_seen: BTreeSet::new(),
+            shank_seen: BTreeSet::new(),
+            spacing,
+            heights,
+            usable,
+        })
+    }
+
+    /// Whether the run through the whole program is over.
+    pub(crate) fn done(&self) -> bool {
+        self.frontier >= self.plan.total()
+    }
+
+    /// One step of work: the material at `want` when someone asks, else the next part of the run through the program
+    /// that finds the collisions and the totals. `None` when there is nothing left to do.
+    pub(crate) fn work(&mut self, want: Option<usize>) -> Option<Reply> {
+        if let Some(at) = want {
+            return Some(Reply::Mesh(self.show(at)));
+        }
+        if self.done() {
+            return None;
+        }
+        self.restore(self.frontier);
+        let to = (self.frontier + SLICE).min(self.plan.total());
+        self.run(to);
+        Some(Reply::Progress { frontier: self.frontier, done: self.done(), totals: Box::new(self.totals.clone()) })
+    }
+
+    /// What the program has found so far.
+    #[cfg(test)]
+    pub(crate) fn totals(&self) -> &Totals {
+        &self.totals
+    }
+
+    /// Takes the grid to the latest checkpoint that is not after `to`, when the grid is past `to` or that checkpoint is
+    /// ahead of it (cutting is the same either way, so jumping ahead loses nothing).
+    fn restore(&mut self, to: usize) {
+        let best = self.checkpoints.partition_point(|(at, _)| *at <= to).saturating_sub(1);
+        if let Some((at, grid)) = self.checkpoints.get(best)
+            && (self.at > to || *at > self.at)
+        {
+            self.grid = grid.clone();
+            self.at = *at;
+        }
+    }
+
+    /// The material at position `to`.
+    pub(crate) fn show(&mut self, to: usize) -> MaterialMesh {
+        let to = to.min(self.plan.total());
+        self.restore(to);
+        self.run(to);
+        self.mesh()
+    }
+
+    /// Cuts on from where the grid is to position `to`, in chunks that end at checkpoints, at operations' ends and at
+    /// the frontier (what lies beyond it is counted).
+    fn run(&mut self, to: usize) {
+        while self.at < to {
+            let Some((k, n)) = self.plan.locate(self.at) else { break };
+            let len = self.plan.ops.get(k).map_or(0, |op| op.points.len());
+            let counting = self.at >= self.frontier;
+            let mut end = (n + CHUNK).min(len).min(n + (to - self.at));
+            end = end.min(n + (self.spacing - self.at % self.spacing));
+            if !counting {
+                end = end.min(n + (self.frontier - self.at));
+            }
+            if end <= n {
+                break;
+            }
+            self.cut(k, n, end, counting);
+            self.at += end - n;
+            if counting {
+                self.frontier = self.at;
+                if self.at % self.spacing == 0
+                    && self.checkpoints.last().is_some_and(|(at, _)| *at < self.at)
+                    && self.checkpoints.len() < MOST_CHECKPOINTS + 1
+                {
+                    self.checkpoints.push((self.at, self.grid.clone()));
+                }
+            }
+        }
+    }
+
+    /// Operation `k`'s points `a..b` through the grid; `count` adds what they find to the totals.
+    fn cut(&mut self, k: usize, a: usize, b: usize, count: bool) {
+        let Some(op) = self.plan.ops.get(k) else { return };
+        if !self.usable.get(k).copied().unwrap_or(false) {
+            if count {
+                self.totals.skipped_moves += b - a;
+            }
+            return;
+        }
+        // The first move only says where the cutter is; from the second on, a point is one move.
+        let first = a.saturating_sub(1);
+        let moves: Vec<Move> = (first..b)
+            .filter_map(|i| {
+                let p = op.points.get(i)?;
+                let to = Vec3::new(p[0], p[1], p[2]);
+                Some(if i < a || p[3] <= 0.0 { Move::Rapid { to } } else { Move::Feed { to, feed: p[3] } })
+            })
+            .collect();
+        let report = self.grid.apply_path(&Toolpath { moves }, &op.tool);
+        if !count {
+            return;
+        }
+        let t = &mut self.totals;
+        t.cut_length += report.cut_length;
+        t.feed_in_air += report.feed_in_air_length;
+        t.removed_volume += report.removed_volume;
+        t.skipped_moves += report.skipped_moves;
+        // The call lists only the first few collisions: when it found more, the count of lines is a lower bound.
+        if report.rapid_collision_count > report.rapid_collisions.len() || report.shank_collision_count > report.shank_collisions.len() {
+            t.approximate = true;
+        }
+        let lines = |hits: &[solidcraft_machining::Collision]| -> Vec<Hit> {
+            hits.iter().map(|c| Hit { op: k, point: (first + c.move_index).min(b.saturating_sub(1)), at: c.at }).collect()
+        };
+        for hit in lines(&report.rapid_collisions) {
+            if self.rapid_seen.insert((k, self.plan.line_of(k, hit.point))) {
+                t.rapid_lines += 1;
+                if t.rapid_marks.len() < MOST_MARKERS {
+                    t.rapid_marks.push(hit);
+                }
+            }
+        }
+        for hit in lines(&report.shank_collisions) {
+            if self.shank_seen.insert((k, self.plan.line_of(k, hit.point))) {
+                t.shank_lines += 1;
+                if t.shank_marks.len() < MOST_MARKERS {
+                    t.shank_marks.push(hit);
+                }
+            }
+        }
+    }
+
+    /// The surface of the material now, in model coordinates, its tops coloured against the part.
+    fn mesh(&self) -> MaterialMesh {
+        let surface = self.grid.surface_mesh_clipped(MOST_QUADS);
+        let frame = self.plan.frame;
+        let (min, max) = self.plan.stock;
+        let cell = self.grid.cell();
+        let diagonal = (0..3).map(|i| (max[i] - min[i]) * (max[i] - min[i])).sum::<f64>().sqrt();
+        // The surface is lifted a hair off the part, so that where they meet they do not fight for the pixels.
+        let hair = (diagonal * 3e-4).max(0.01);
+        let tol = (cell * 0.25).max(0.05);
+        let mut quads = Vec::with_capacity(surface.positions.len() / 4);
+        let model = |p: [f64; 3], n: [f32; 3]| -> [f32; 3] {
+            let at = frame.to_model([p[0] + f64::from(n[0]) * hair, p[1] + f64::from(n[1]) * hair, p[2] + f64::from(n[2]) * hair]);
+            at.map(|v| v as f32)
+        };
+        for (corners, normals) in surface.positions.chunks_exact(4).zip(surface.normals.chunks_exact(4)) {
+            let n = normals[0];
+            let work: [[f64; 3]; 4] = std::array::from_fn(|i| corners[i].map(f64::from));
+            let place = |q: [[f64; 3]; 4], n: [f32; 3], class: Class, quads: &mut Vec<Quad>| {
+                quads.push(Quad { p: q.map(|p| model(p, n)), n: frame.dir_to_model(n), class });
+            };
+            match &self.heights {
+                Some(heights) if n[2] > 0.5 => {
+                    let (x0, x1) =
+                        (work.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
+                    let (y0, y1) =
+                        (work.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
+                    let z = work[0][2];
+                    let first = ((x0 - min[0]) / cell).round().max(0.0) as usize;
+                    let last = ((x1 - min[0]) / cell).round().max(0.0) as usize;
+                    let row = ((y0 - min[1]) / cell).round().max(0.0) as usize;
+                    // Runs of columns of one class are one quad; a gouge is a patch on the part, column by column.
+                    let mut ix = first;
+                    while ix < last {
+                        let (class, shown) = heights.classify(ix, row, z, tol);
+                        let mut end = ix + 1;
+                        if class != Class::Gouge {
+                            while end < last && heights.classify(end, row, z, tol).0 == class {
+                                end += 1;
+                            }
+                        }
+                        let (xa, xb) = (min[0] + ix as f64 * cell, min[0] + end as f64 * cell);
+                        let at = if class == Class::Gouge { shown + hair * 3.0 } else { z };
+                        place(
+                            [[xa, y0, at], [xb, y0, at], [xb, y1, at], [xa, y1, at]],
+                            if class == Class::Gouge { [0.0, 0.0, 1.0] } else { n },
+                            class,
+                            &mut quads,
+                        );
+                        ix = end;
+                    }
+                }
+                _ => place(work, n, Class::Stock, &mut quads),
+            }
+        }
+        MaterialMesh { at: self.at, quads, truncated: surface.truncated }
+    }
+}
+
+/// How the machine is run: beside the window, or by the window itself where there are no threads.
+enum Link {
+    /// Not started yet (it needs the egui context to wake the window).
+    Waiting(Arc<Plan>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread {
+        ask: std::sync::mpsc::Sender<usize>,
+        answers: std::sync::mpsc::Receiver<Reply>,
+    },
+    #[cfg(target_arch = "wasm32")]
+    Inline(Box<Machine>),
+    Stopped,
+}
+
+/// The material simulation of a setup as the window holds it: what is asked, what came back last.
+pub(crate) struct Material {
+    link: Link,
+    pub frame: Frame,
+    pub cell: f64,
+    /// Points of all operations; a position of the program is a number up to this.
+    pub total: usize,
+    /// Per operation of the plan: its first position, and the time each of its points is reached (seconds).
+    prefix: Vec<usize>,
+    times: Vec<Vec<f64>>,
+    /// The material shown, and how many times it has been replaced (what the view's cache keys on).
+    pub mesh: Option<Arc<MaterialMesh>>,
+    pub revision: u64,
+    /// How far the first run through the program has got, whether it is over, what it found.
+    pub frontier: usize,
+    pub done: bool,
+    pub totals: Totals,
+    pub failed: Option<String>,
+    /// Some operation could not be simulated (no path, no tool) or the path was cut short.
+    pub incomplete: bool,
+    /// The material is drawn.
+    pub show: bool,
+    /// Its tops are coloured against the part.
+    pub compare: bool,
+    wanted: Option<usize>,
+    in_flight: bool,
+}
+
+impl std::fmt::Debug for Material {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Material").field("total", &self.total).field("revision", &self.revision).field("done", &self.done).finish()
+    }
+}
+
+impl Material {
+    /// A simulation of `plan`; `times[k][i]` is when point `i` of the plan's operation `k` is reached.
+    pub(crate) fn new(plan: Plan, times: Vec<Vec<f64>>, incomplete: bool) -> Material {
+        let mut prefix = Vec::with_capacity(plan.ops.len());
+        let mut sum = 0;
+        for op in &plan.ops {
+            prefix.push(sum);
+            sum += op.points.len();
+        }
+        let (frame, cell) = (plan.frame, plan.cell);
+        Material {
+            link: Link::Waiting(Arc::new(plan)),
+            frame,
+            cell,
+            total: sum,
+            prefix,
+            times,
+            mesh: None,
+            revision: 0,
+            frontier: 0,
+            done: false,
+            totals: Totals::default(),
+            failed: None,
+            incomplete,
+            show: true,
+            compare: true,
+            wanted: None,
+            in_flight: false,
+        }
+    }
+
+    /// The position of the program at simulated time `time`: the points reached, over all operations.
+    pub(crate) fn position(&self, time: f64) -> usize {
+        self.times.iter().map(|at| at.partition_point(|t| *t <= time)).sum()
+    }
+
+    /// The position (over all operations) of point `point` of operation `op`.
+    pub(crate) fn position_of(&self, op: usize, point: usize) -> usize {
+        self.prefix.get(op).copied().unwrap_or(0) + point
+    }
+
+    /// Asks for the material at `position`; the newest ask wins.
+    pub(crate) fn want(&mut self, position: usize) {
+        self.wanted = Some(position.min(self.total));
+    }
+
+    fn take(&mut self, reply: Reply) {
+        match reply {
+            Reply::Mesh(mesh) => {
+                self.in_flight = false;
+                self.mesh = Some(Arc::new(mesh));
+                self.revision += 1;
+            }
+            Reply::Progress { frontier, done, totals } => {
+                self.frontier = frontier;
+                self.done = done;
+                self.totals = *totals;
+            }
+            Reply::Failed(why) => {
+                self.in_flight = false;
+                self.failed = Some(why);
+                self.link = Link::Stopped;
+            }
+        }
+    }
+
+    /// Takes what the worker has made and asks for the next: call once a frame.
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+        if let Link::Waiting(plan) = &self.link {
+            let plan = plan.clone();
+            self.link = start(plan, ctx);
+        }
+        let ask = self.wanted.filter(|w| !self.in_flight && self.mesh.as_ref().is_none_or(|m| m.at != *w));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut replies = Vec::new();
+            let mut gone = false;
+            if let Link::Thread { ask: tx, answers } = &self.link {
+                loop {
+                    match answers.try_recv() {
+                        Ok(reply) => replies.push(reply),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gone = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(at) = ask
+                    && tx.send(at).is_ok()
+                {
+                    self.in_flight = true;
+                }
+            }
+            for reply in replies {
+                self.take(reply);
+            }
+            if gone && self.failed.is_none() && self.link_is_thread() {
+                self.link = Link::Stopped;
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut reply = None;
+            if let Link::Inline(machine) = &mut self.link {
+                reply = machine.work(ask);
+            }
+            if let Some(reply) = reply {
+                self.take(reply);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn link_is_thread(&self) -> bool {
+        matches!(self.link, Link::Thread { .. })
+    }
+
+    /// Whether the worker still has something to do, so the window must go on asking.
+    pub(crate) fn busy(&self) -> bool {
+        !matches!(self.link, Link::Stopped)
+            && (!self.done || self.in_flight || self.wanted.is_some_and(|w| self.mesh.as_ref().is_none_or(|m| m.at != w)))
+    }
+}
+
+/// Starts the machine: on a thread of its own, or inside the window where there are none.
+#[cfg(not(target_arch = "wasm32"))]
+fn start(plan: Arc<Plan>, ctx: &egui::Context) -> Link {
+    use std::sync::mpsc::{TryRecvError, channel};
+    let (ask, requests) = channel::<usize>();
+    let (reply, answers) = channel::<Reply>();
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new().name("material-sim".into()).spawn(move || {
+        let mut machine = match Machine::new(plan) {
+            Ok(machine) => machine,
+            Err(why) => {
+                let _ = reply.send(Reply::Failed(why));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let mut want: Option<usize> = None;
+        loop {
+            loop {
+                match requests.try_recv() {
+                    Ok(at) => want = Some(at),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            match machine.work(want.take()) {
+                Some(answer) => {
+                    if reply.send(answer).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+                None => match requests.recv() {
+                    Ok(at) => want = Some(at),
+                    Err(_) => return,
+                },
+            }
+        }
+    });
+    match spawned {
+        Ok(_) => Link::Thread { ask, answers },
+        Err(_) => Link::Stopped,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start(plan: Arc<Plan>, _ctx: &egui::Context) -> Link {
+    match Machine::new(plan) {
+        Ok(machine) => Link::Inline(Box::new(machine)),
+        Err(_) => Link::Stopped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_machining::ToolKind;
+
+    fn tool(diameter: f64) -> Tool {
+        Tool::new(1, ToolKind::FlatEndmill, diameter, 20.0)
+    }
+
+    /// A rapid to the start, a plunge, a cut along x at y = 10, a retract.
+    fn slot_points(depth: f64) -> Vec<[f64; 4]> {
+        vec![[4.0, 10.0, 20.0, 0.0], [4.0, 10.0, 10.0 - depth, 300.0], [16.0, 10.0, 10.0 - depth, 600.0], [16.0, 10.0, 20.0, 0.0]]
+    }
+
+    fn plan(points: Vec<[f64; 4]>, cell: f64, model: Vec<[[f64; 3]; 3]>) -> Arc<Plan> {
+        let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let marks = (0..points.len()).collect();
+        Arc::new(Plan { frame, stock: ([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]), cell, ops: vec![PlanOp { tool: tool(6.0), points, marks }], model })
+    }
+
+    /// The cell: 0.4 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so
+    /// that the grid keeps to the column limit: 1000 × 1000 mm at 360 000 columns is 1.667 mm.
+    #[test]
+    fn manufacture_material_cell_follows_cutter_and_stock() {
+        assert_eq!(cell_for(10.0, [100.0, 100.0]), 0.4);
+        assert_eq!(cell_for(1.0, [100.0, 100.0]), 0.1);
+        assert_eq!(cell_for(0.2, [100.0, 100.0]), 0.1);
+        assert!((cell_for(10.0, [1000.0, 1000.0]) - (1_000_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
+        assert_eq!(cell_for(f64::NAN, [10.0, 10.0]), TARGET_CELL);
+        // And the grid really keeps to it.
+        let cell = cell_for(10.0, [1000.0, 1000.0]);
+        assert!(((1000.0 / cell).ceil() as usize).pow(2) <= MOST_COLUMNS + 2 * (1000.0 / cell) as usize + 1);
+    }
+
+    /// A slot of width 6 from x = 4 to 16 (centre line y = 10), 4 deep in a block 10 high: the cutter's flat end sweeps the
+    /// rectangle plus half a disc at each end, (2 r L + π r²) · depth = (6 · 12 + 28.274) · 4 = 401.1 mm³.
+    #[test]
+    fn manufacture_material_slot_removes_the_swept_volume() {
+        let mut m = Machine::new(plan(slot_points(4.0), 0.1, Vec::new())).expect("machine");
+        let total = m.plan.total();
+        let mesh = m.show(total);
+        assert_eq!(mesh.at, total);
+        let expected = (6.0 * 12.0 + std::f64::consts::PI * 9.0) * 4.0;
+        let before = 20.0 * 20.0 * 10.0;
+        let left = m.grid.volume();
+        assert!(((before - left) - expected).abs() / expected < 0.02, "removed {}, expected {expected}", before - left);
+        // The plunge goes down in the air above the stock's top face (z = 10) into the stock, the first move only positions.
+        assert!(!mesh.quads.is_empty());
+        assert!(mesh.quads.iter().all(|q| q.class == Class::Stock));
+    }
+
+    /// Going back to an earlier position through a checkpoint gives the very same material as a run from the start.
+    #[test]
+    fn manufacture_material_seeking_back_equals_a_fresh_run() {
+        let points = slot_points(4.0);
+        let mut a = Machine::new(plan(points.clone(), 0.2, Vec::new())).expect("machine");
+        a.spacing = 1;
+        let total = a.plan.total();
+        let _ = a.show(total);
+        let back = a.show(2);
+        let mut b = Machine::new(plan(points, 0.2, Vec::new())).expect("machine");
+        let fresh = b.show(2);
+        assert_eq!(back.quads, fresh.quads);
+        assert_eq!(a.grid.volume(), b.grid.volume());
+        // And on to the end again.
+        let end = a.show(total);
+        let mut c = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
+        assert_eq!(end.quads, c.show(total).quads);
+    }
+
+    /// A chunk that starts in the middle of an operation cuts as the whole path does.
+    #[test]
+    fn manufacture_material_chunks_equal_one_run() {
+        let mut whole = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
+        whole.spacing = 1_000;
+        let total = whole.plan.total();
+        let a = whole.show(total);
+        let mut stepped = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
+        for at in 1..=total {
+            let _ = stepped.show(at);
+        }
+        assert_eq!(stepped.grid.volume(), whole.grid.volume());
+        assert_eq!(stepped.show(total).quads, a.quads);
+    }
+
+    /// A rapid that goes down into the stock is a collision; it is counted once per program line and its place in time is
+    /// the point it belongs to. Here the cutter rapids from z = 20 to z = 5 inside the block (point 1 of 2).
+    #[test]
+    fn manufacture_material_rapid_collision_has_its_time() {
+        let points = vec![[10.0, 10.0, 20.0, 0.0], [10.0, 10.0, 5.0, 0.0]];
+        let mut m = Machine::new(plan(points, 0.2, Vec::new())).expect("machine");
+        while m.work(None).is_some() {}
+        assert!(m.done());
+        let t = m.totals();
+        assert_eq!(t.rapid_lines, 1, "{t:?}");
+        assert_eq!(t.rapid_marks.len(), 1);
+        assert_eq!(t.rapid_marks[0].point, 1);
+        assert!(t.rapid_marks[0].at[2] < 10.0 && t.rapid_marks[0].at[2] >= 5.0);
+        assert_eq!(t.shank_lines, 0);
+    }
+
+    /// The first run through the program goes on in steps and ends with the totals of the cut: the slot's cut length is
+    /// 12 mm along plus the 14 mm plunge (z 20 to 6).
+    #[test]
+    fn manufacture_material_the_run_ends_with_the_totals() {
+        let mut m = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
+        let mut last = None;
+        while let Some(reply) = m.work(None) {
+            if let Reply::Progress { frontier, done, totals } = reply {
+                last = Some((frontier, done, totals));
+            }
+        }
+        let (frontier, done, totals) = last.expect("progress");
+        assert!(done && frontier == 4);
+        assert!((totals.cut_length - 26.0).abs() < 1e-9, "{}", totals.cut_length);
+        assert!(totals.removed_volume > 380.0 && totals.rapid_lines == 0 && totals.shank_lines == 0 && !totals.approximate);
+        // A request for the material is served before the rest of the run.
+        let mut n = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
+        assert!(matches!(n.work(Some(2)), Some(Reply::Mesh(mesh)) if mesh.at == 2));
+        assert!(!n.done());
+    }
+
+    /// An operation that is hidden still cuts: the second operation's rapid through the slot the first made finds no
+    /// material, so it is no collision (here the cutter runs down the slot's centre at z = 6, inside the slot).
+    #[test]
+    fn manufacture_material_operations_cut_in_order() {
+        let mut p = (*plan(slot_points(6.0), 0.1, Vec::new())).clone();
+        let down = vec![[10.0, 10.0, 20.0, 0.0], [10.0, 10.0, 6.0, 0.0], [10.0, 10.0, 20.0, 0.0]];
+        p.ops.push(PlanOp { tool: tool(2.0), marks: (0..3).collect(), points: down.clone() });
+        let mut with_first = Machine::new(Arc::new(p.clone())).expect("machine");
+        while with_first.work(None).is_some() {}
+        assert_eq!(with_first.totals().rapid_lines, 0, "{:?}", with_first.totals());
+        // Without the slot the same rapid runs into the block.
+        p.ops.remove(0);
+        let mut alone = Machine::new(Arc::new(p)).expect("machine");
+        while alone.work(None).is_some() {}
+        // The way down and the way up are two lines, both in material.
+        assert_eq!(alone.totals().rapid_lines, 2);
+    }
+
+    /// A setup turned about Z (work X along model Y) cuts the same volume as the upright one: the frame turns the paths.
+    #[test]
+    fn manufacture_material_a_turned_frame_cuts_the_same() {
+        let frame = Frame { o: [5.0, 0.0, 0.0], x: [0.0, 1.0, 0.0], y: [-1.0, 0.0, 0.0], z: [0.0, 0.0, 1.0] };
+        for p in [[1.0, 2.0, 3.0], [-4.0, 0.5, 9.0]] {
+            let back = frame.to_model(frame.to_work(p));
+            assert!((0..3).all(|i| (back[i] - p[i]).abs() < 1e-12));
+        }
+        assert_eq!(frame.to_work([5.0, 7.0, 1.0]), [7.0, 0.0, 1.0]);
+        let mut turned = (*plan(slot_points(4.0), 0.1, Vec::new())).clone();
+        turned.frame = frame;
+        let mut a = Machine::new(Arc::new(turned)).expect("machine");
+        let total = a.plan.total();
+        let mesh = a.show(total);
+        let mut b = Machine::new(plan(slot_points(4.0), 0.1, Vec::new())).expect("machine");
+        let _ = b.show(total);
+        assert_eq!(a.grid.volume(), b.grid.volume());
+        // Its mesh stands in the model: the stock's work box x 0..20, y 0..20 is model x 5 - y.. i.e. -15..5, y 0..20.
+        let xs =
+            mesh.quads.iter().flat_map(|q| q.p.iter().map(|p| p[0])).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        assert!((xs.0 + 15.0).abs() < 0.1 && (xs.1 - 5.0).abs() < 0.1, "{xs:?}");
+    }
+
+    /// The comparison with the part, on a part that is a block 10 high over x 0..10 of a stock 0..20 wide: stock left standing
+    /// over the part by 0.3 is rest (step 0), on size within the tolerance, a column lower than the part is a gouge; a column
+    /// on the part's wall (its neighbours stand at both heights) is neither; a column beside the part is plain stock.
+    #[test]
+    fn manufacture_material_classifies_rest_gouge_and_walls() {
+        // The part: the top face z = 10 over x 0..10, y 0..20 (two triangles); a wall is not needed for heights.
+        let top = vec![[[0.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 20.0, 10.0]], [[0.0, 0.0, 10.0], [10.0, 20.0, 10.0], [0.0, 20.0, 10.0]]];
+        let h = Heights::build(&top, [0.0, 0.0], 1.0, 20, 20);
+        let tol = 0.05;
+        assert_eq!(h.classify(3, 5, 10.3, tol).0, Class::Rest(0));
+        assert_eq!(h.classify(3, 5, 12.0, tol).0, Class::Rest(1));
+        assert_eq!(h.classify(3, 5, 14.0, tol).0, Class::Rest(2));
+        assert_eq!(h.classify(3, 5, 20.0, tol).0, Class::Rest(3));
+        assert_eq!(h.classify(3, 5, 10.02, tol).0, Class::OnSize);
+        let (class, shown) = h.classify(3, 5, 9.0, tol);
+        assert_eq!((class, shown), (Class::Gouge, 10.0));
+        // Beside the part: nothing to compare with.
+        assert_eq!(h.classify(15, 5, 3.0, tol).0, Class::Stock);
+        // At the part's edge the column next to it counts too: material at the part's height is on size, not a gouge,
+        // and a column of the part cut down to the floor level beside the edge is still a gouge only where the part is.
+        assert_eq!(h.classify(9, 5, 10.0, tol).0, Class::OnSize);
+    }
+
+    /// Where the part's wall steps down, the columns on the step are neither rest nor gouge for either height: a part with
+    /// a floor at z = 4 for x 0..10 and a ledge at z = 10 for x 10..20; material at 4 over x = 9 (next to the ledge) is on size,
+    /// material at 10 over x = 10 (next to the floor) too.
+    #[test]
+    fn manufacture_material_a_column_on_a_wall_is_on_size() {
+        let floor = [[[0.0, 0.0, 4.0], [10.0, 0.0, 4.0], [10.0, 20.0, 4.0]], [[0.0, 0.0, 4.0], [10.0, 20.0, 4.0], [0.0, 20.0, 4.0]]];
+        let ledge = [[[10.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0]], [[10.0, 0.0, 10.0], [20.0, 20.0, 10.0], [10.0, 20.0, 10.0]]];
+        let both: Vec<_> = floor.iter().chain(&ledge).copied().collect();
+        let h = Heights::build(&both, [0.0, 0.0], 1.0, 20, 20);
+        assert_eq!(h.classify(9, 5, 4.0, 0.05).0, Class::OnSize);
+        assert_eq!(h.classify(9, 5, 10.0, 0.05).0, Class::OnSize);
+        assert_eq!(h.classify(10, 5, 10.0, 0.05).0, Class::OnSize);
+        assert_eq!(h.classify(10, 5, 4.0, 0.05).0, Class::OnSize);
+        // Away from the wall it is decided.
+        assert_eq!(h.classify(3, 5, 10.0, 0.05).0, Class::Rest(3));
+        assert_eq!(h.classify(15, 5, 4.0, 0.05).0, Class::Gouge);
+    }
+
+    /// The mesh splits a top face by class and puts a gouge on the part: stock 10 high, the part's top at 10 over x 0..10, the slot
+    /// cut 4 deep through the part's top at x 4..16 along y = 10: its floor (z 6) under the part's top is a gouge patch drawn at
+    /// the part's height; the untouched stock over the part would be on size (z = 10).
+    #[test]
+    fn manufacture_material_mesh_marks_the_gouge_on_the_part() {
+        let top = vec![[[0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0]], [[0.0, 0.0, 10.0], [20.0, 20.0, 10.0], [0.0, 20.0, 10.0]]];
+        let mut m = Machine::new(plan(slot_points(4.0), 0.5, top)).expect("machine");
+        let total = m.plan.total();
+        let mesh = m.show(total);
+        let gouge: Vec<&Quad> = mesh.quads.iter().filter(|q| q.class == Class::Gouge).collect();
+        assert!(!gouge.is_empty());
+        assert!(gouge.iter().all(|q| q.p.iter().all(|p| p[2] > 10.0 && p[2] < 10.2)), "{:?}", gouge[0]);
+        // Over the slot the patch covers (about) the floor of the slot: x 4..16 (+ the round ends), y 7..13.
+        let area: f64 = gouge.iter().map(|q| f64::from((q.p[1][0] - q.p[0][0]).abs() * (q.p[3][1] - q.p[0][1]).abs())).sum();
+        assert!(area > 80.0 && area < 120.0, "{area}");
+        assert!(mesh.quads.iter().any(|q| q.class == Class::OnSize));
+        assert!(!mesh.truncated);
+    }
+
+    /// A tool that has no shape cuts nothing and says so.
+    #[test]
+    fn manufacture_material_unusable_tool_is_counted_as_skipped() {
+        let mut p = (*plan(slot_points(4.0), 0.5, Vec::new())).clone();
+        p.ops[0].tool = tool(0.0);
+        let mut m = Machine::new(Arc::new(p)).expect("machine");
+        while m.work(None).is_some() {}
+        assert_eq!(m.totals().skipped_moves, 4);
+        assert_eq!(m.grid.volume(), 20.0 * 20.0 * 10.0);
+    }
+}

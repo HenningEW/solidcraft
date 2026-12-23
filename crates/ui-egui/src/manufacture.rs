@@ -344,6 +344,10 @@ pub(crate) fn draw_zero(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
 /// pick, no hover, not cut by a section). The box is grown by a hair so a stock face that lies on
 /// a part face (offset 0) does not fight it for depth.
 pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    // The simulation's material takes the stock's place.
+    if crate::manufacture_sim::material_replaces_stock(app) {
+        return;
+    }
     let Some((lo, hi)) = stock_preview(app) else { return };
     let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
     let grow = (diagonal * 1.0e-3).max(0.01);
@@ -404,6 +408,7 @@ pub(crate) fn hash_drawn(app: &SolveApp, h: &mut impl std::hash::Hasher) {
     stock_preview(app).map(|(lo, hi)| (lo.map(f64::to_bits), hi.map(f64::to_bits))).hash(h);
     zero_preview(app).map(|(at, offset)| (at.map(f64::to_bits), offset)).hash(h);
     frame_preview(app).map(|f| f.map(|v| v.map(f64::to_bits))).hash(h);
+    crate::manufacture_sim::hash_material(app, h);
     for level in shown_levels(app) {
         (level.corners.map(|p| p.map(f64::to_bits)), level.cuts).hash(h);
     }

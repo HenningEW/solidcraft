@@ -150,7 +150,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
         "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, thinning?: {before, after, tolerance, max_deviation, warning?}, sim?: [[x,y,z,feed],…]}]} \
-         in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid, and `marks`: [indices into `sim` of the points that end a program line \
+         in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid, `sim_truncated` (the points stop short of the path) and the reply's `frame` {o,x,y,z} (the work zero and axes in model coordinates) and `stock` {min,max} (in work coordinates), and `marks`: [indices into `sim` of the points that end a program line \
          (an arc is one line, its chords are not marked; approximate: counted as the standard post writes it; drilling cycles and other posts are not modelled, points are in model coordinates)], `lines`: the number of program lines of motion (G0/G1/G2/G3) of the whole operation",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
@@ -2312,12 +2312,23 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (points, marks, lines) = sim_path(&frame, path, MAX_SHOWN_POINTS);
         if let Some(shown) = operations.get_mut(*at) {
+            // The points stop at the budget while the lines go on counting: more lines than marks says the path is cut short.
+            shown["sim_truncated"] = json!(lines > marks.len());
             shown["sim"] = json!(points);
             shown["marks"] = json!(marks);
             shown["lines"] = json!(lines);
         }
     }
-    Ok(json!({"setup": setup.name, "operations": operations}))
+    let mut reply = json!({"setup": setup.name, "operations": operations});
+    if want_sim {
+        // What the material simulation needs to run in the setup's own axes: the work frame (model coordinates of the
+        // zero and the three axes) and the stock box in work coordinates.
+        reply["frame"] = json!({"o": [frame.o.x, frame.o.y, frame.o.z], "x": [frame.x.x, frame.x.y, frame.x.z], "y": [frame.y.x, frame.y.y, frame.y.z], "z": [frame.z.x, frame.z.y, frame.z.z]});
+        if let Some((min, max)) = stock_local(&setup, &frame) {
+            reply["stock"] = json!({"min": min, "max": max});
+        }
+    }
+    Ok(reply)
 }
 
 fn list_cmd(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -2483,7 +2494,26 @@ mod tests {
             assert_eq!(op["lines"].as_u64().unwrap() as usize, *count, "{name}");
             let sim = op["sim"].as_array().unwrap();
             assert!(marks.iter().all(|m| m.as_u64().unwrap() < sim.len() as u64));
+            assert_eq!(op["sim_truncated"], false);
         }
+    }
+
+    /// With `sim` the reply says where the work zero and axes are in the model and gives the stock in work coordinates:
+    /// the zero sits at z = 10, so the stock (model z 0..11) is z -10..1 there.
+    #[test]
+    fn simulation_reply_has_the_work_frame_and_the_local_stock() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 12, "flutes": 3, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 10], "stock": {"min": [-3, -3, 0], "max": [43, 33, 11]}}));
+        run(&mut s, "machining.op.rough", json!({"setup": "Top", "name": "Rough", "tool": 1, "stepdown": 5, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0}));
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top", "sim": true}));
+        let near = |v: &Value, want: [f64; 3]| (0..3).all(|i| (v[i].as_f64().unwrap() - want[i]).abs() < 1e-9);
+        assert!(near(&shown["frame"]["o"], [0.0, 0.0, 10.0]) && near(&shown["frame"]["x"], [1.0, 0.0, 0.0]));
+        assert!(near(&shown["frame"]["y"], [0.0, 1.0, 0.0]) && near(&shown["frame"]["z"], [0.0, 0.0, 1.0]));
+        assert!(near(&shown["stock"]["min"], [-3.0, -3.0, -10.0]) && near(&shown["stock"]["max"], [43.0, 33.0, 1.0]));
+        let plain = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        assert!(plain.get("frame").is_none() && plain.get("stock").is_none());
     }
 
     #[test]
