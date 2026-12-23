@@ -1064,6 +1064,9 @@ pub struct CamRoughParams {
     /// Finish one area through all its depths before the next, instead of level by level.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub area_by_area: bool,
+    /// How far the cutter may bend sideways (mm); absent: 0.01.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_deflection: Option<f64>,
 }
 
 impl CamRoughParams {
@@ -1082,6 +1085,9 @@ impl CamRoughParams {
         }
         if self.stay_down.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
             return Err(DocError::Invalid("stay_down must be between 0 (lift) and 1 (stay down)".into()));
+        }
+        if self.max_deflection.is_some_and(|v| !(v > 0.0) || !(v <= 10.0)) {
+            return Err(DocError::Invalid("max_deflection must be above 0 and at most 10 mm".into()));
         }
         if self.link_feed.is_some_and(|v| !(v > 0.0) || !(v <= 1.0e6)) {
             return Err(DocError::Invalid("link_feed must be above 0".into()));
@@ -1115,6 +1121,7 @@ pub fn default_rough_params() -> CamRoughParams {
         stay_down: None,
         link_distance: None,
         area_by_area: false,
+        max_deflection: None,
     }
 }
 
@@ -1431,6 +1438,9 @@ pub struct CamCut {
     /// The sideways move of a lifted link is a feed move; otherwise a rapid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lift_at_feed: bool,
+    /// The window shows every field (true) or only the few that matter with the sliders (false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail: bool,
 }
 
 fn true_val() -> bool {
@@ -1834,6 +1844,7 @@ pub fn default_cut(bottom: Expr, stepdown: Expr) -> CamCut {
         stay_down: false,
         lift_height: None,
         lift_at_feed: false,
+        detail: false,
     }
 }
 

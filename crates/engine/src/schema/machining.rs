@@ -465,6 +465,12 @@ pub struct LibrarySaveToolParams {
     /// How far the tool reaches from its tip to its shank (mm).
     #[serde(default)]
     pub neck_length: Option<f64>,
+    /// How far the tool reaches out of its holder (mm).
+    #[serde(default)]
+    pub overhang: Option<f64>,
+    /// `carbide` or `hss`.
+    #[serde(default)]
+    pub tool_material: Option<String>,
     /// Cutting data for single materials, besides the general data above.
     #[serde(default)]
     pub presets: Option<Vec<CuttingPresetParams>>,
@@ -592,6 +598,9 @@ pub struct ThreadOpParams {
     pub lift_height: Option<LengthExpr>,
     #[serde(default)]
     pub lift_at_feed: Option<bool>,
+    /// The window shows every field.
+    #[serde(default)]
+    pub detail: Option<bool>,
     /// Feed at the cutting edge (mm/min).
     #[serde(default)]
     pub feed: Option<NumberExpr>,

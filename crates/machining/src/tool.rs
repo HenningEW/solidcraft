@@ -188,6 +188,12 @@ pub struct Tool {
     /// How far the tool reaches from its tip to its shank (mm). Unset: its flute length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neck_length: Option<f64>,
+    /// What the cutter is made of; absent: solid carbide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_material: Option<crate::stiffness::ToolMaterial>,
+    /// How far the cutter reaches out of its holder (mm); absent: its flute length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhang: Option<f64>,
     /// Cutting data for single materials, besides the general data above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<CuttingPreset>,
@@ -223,6 +229,8 @@ impl Tool {
             thread_teeth: None,
             neck_diameter: None,
             neck_length: None,
+            tool_material: None,
+            overhang: None,
             hmax: None,
             entry_speed: None,
             entry_feed_per_tooth: None,
@@ -245,6 +253,10 @@ impl Tool {
             .and_then(|p| p.hmax.or(p.feed_per_tooth))
             .or(self.hmax)
             .or(self.feed_per_tooth)
+    }
+    /// The free length (mm) that bends: the overhang, else the neck of a thread mill, else the flutes.
+    pub fn free_length(&self) -> f64 {
+        self.overhang.or(self.neck_length).unwrap_or(self.flute_length)
     }
     pub fn radius(&self) -> f64 {
         self.diameter * 0.5
@@ -294,6 +306,9 @@ impl Tool {
         }
         if self.neck_length.is_some_and(|l| !(l > 0.0) || !(l <= 1.0e6)) {
             return invalid("a tool's neck length must be above 0");
+        }
+        if self.overhang.is_some_and(|l| !(l > 0.0) || !(l <= 1.0e6)) {
+            return invalid("a tool's overhang must be above 0");
         }
         if self.presets.len() > MAX_PRESETS {
             return invalid(format!("a tool has at most {MAX_PRESETS} cutting data presets"));
