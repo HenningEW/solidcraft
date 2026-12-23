@@ -702,6 +702,8 @@ mod tests {
         let pace = |s: &mut Session, pace: f64| {
             let mut p = op("auto");
             p["pace"] = json!(pace);
+            // This tests the pace; at 0.01 mm both paces would be held to the same smallest engagement.
+            p["max_deflection"] = json!(1.0);
             run(s, "machining.op.rough", p)
         };
         let (slow, fast) = (pace(&mut s, 0.0), pace(&mut s, 1.0));
