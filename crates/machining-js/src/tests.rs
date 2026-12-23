@@ -9,7 +9,7 @@ use solidcraft_machining::{
 use super::*;
 
 /// The posts that ship as files in `assets/machining/posts/`; nothing is compiled in.
-const SHIPPED: [&str; 4] = ["linuxcnc", "grbl", "mach3", "haas"];
+const SHIPPED: [&str; 5] = ["linuxcnc", "grbl", "mach3", "haas", "haas-classic"];
 
 fn bundled_source(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machining/posts").join(format!("{name}.js"));
