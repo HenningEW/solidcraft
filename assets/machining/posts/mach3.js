@@ -123,15 +123,18 @@ function onSpindleReverse(reverse) {
   block(reverse ? "M4" : "M3");
 }
 
-function onCoolant(on) {
+// M8 flood and M7 mist, M9 off. Water follows the property `coolant` (flood or mist), air from
+// outside uses M7. Through-spindle and high-pressure kinds have no Mach3 code: a comment says so.
+function onCoolant(on, op, mode) {
   if (!on) {
     block("M9");
     return;
   }
   const kind = property("coolant");
-  if (kind === "flood") block("M8");
-  else if (kind === "mist") block("M7");
-  else error("coolant must be flood or mist, not " + kind);
+  if (kind !== "flood" && kind !== "mist") error("coolant must be flood or mist, not " + kind);
+  if (mode === "water") block(kind === "flood" ? "M8" : "M7");
+  else if (mode === "air") block("M7");
+  else comment("coolant " + mode + " has no code on Mach3");
 }
 
 // Never a diagonal rapid: up first when rising, across first when descending.

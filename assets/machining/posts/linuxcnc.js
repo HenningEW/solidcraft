@@ -107,8 +107,13 @@ function onSpindleReverse(reverse) {
   block(reverse ? "M4" : "M3");
 }
 
-function onCoolant(on) {
-  block(on ? "M8" : "M9");
+// M8 flood coolant, M7 mist (air from outside), M9 off. Through-spindle and high-pressure kinds
+// have no standard code: a comment says so instead of writing a wrong one.
+function onCoolant(on, op, mode) {
+  if (!on) block("M9");
+  else if (mode === "water") block("M8");
+  else if (mode === "air") block("M7");
+  else comment("coolant " + mode + " has no code on LinuxCNC");
 }
 
 // Never a diagonal rapid: up first when rising, across first when descending.

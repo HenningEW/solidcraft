@@ -666,4 +666,35 @@ mod tests {
         let err = s.execute("machining.op.thread", &json!({"setup": "Top", "name": "Big", "tool": 8, "seeds": hole})).unwrap_err().to_string();
         assert!(err.contains("does not fit"), "{err}");
     }
+    #[test]
+    fn an_operation_asks_for_a_coolant_and_the_machine_it_runs_on_is_checked() {
+        let mut s = block();
+        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200}));
+        // The machine list is the test run's own (never the user's): a mill with outside water and air through the tool.
+        run(&mut s, "machining.machines.save", json!({"id": "bench-mill", "name": "Bench mill", "post": "haas", "coolants": {"water": true, "air_through": true}}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "bench-mill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [60, 40, 10]}}));
+        let seeds = json!([{"body": "Block", "at": [13, 10, 5]}]);
+        let ok = run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Water", "tool": 1, "seeds": seeds, "coolant": "water"}));
+        assert_eq!(ok["warnings"].as_array().unwrap().len(), 0, "{ok}");
+        let lacks = run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Spindle", "tool": 1, "seeds": seeds, "coolant": "water_through"}));
+        let warned = lacks["warnings"].as_array().unwrap();
+        assert!(warned.len() == 1 && warned[0].as_str().unwrap().contains("no coolant `water_through`"), "{lacks}");
+        // A bad name is refused with the list of the kinds; `true` is the plain water.
+        let err = s.execute("machining.op.drill", &json!({"setup": "Top", "name": "Mist", "tool": 1, "seeds": seeds, "coolant": "mist"})).unwrap_err().to_string();
+        assert!(err.contains("unknown coolant `mist`") && err.contains("high_pressure_through"), "{err}");
+        run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Flag", "tool": 1, "seeds": seeds, "coolant": true}));
+        run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Blast", "tool": 1, "seeds": seeds, "coolant": "air_through"}));
+        let kinds: Vec<serde_json::Value> = s.doc.machining.setup("Top").unwrap().operations.iter().map(|o| serde_json::to_value(o).unwrap()["coolant"].clone()).collect();
+        assert_eq!(kinds, [json!(true), json!("water_through"), json!(true), json!("air_through")]);
+        // The program is still written, with the machine's codes and a warning for the missing kind.
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        let code = posted["code"].as_str().unwrap();
+        assert!(code.contains("\nM8\n") && code.contains("\nM88\n") && code.contains("\nM73\n"), "{code}");
+        let notes = posted["warnings"].as_array().unwrap();
+        assert!(notes.len() == 1 && notes[0].as_str().unwrap().contains("Spindle") && notes[0].as_str().unwrap().contains("water_through"), "{posted}");
+        // The design records the new kinds in a format change of its own.
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert!(cold.doc.format_pending.iter().any(|n| n == "machining-coolant"));
+        assert_eq!(cold.doc.machining, s.doc.machining);
+    }
 }

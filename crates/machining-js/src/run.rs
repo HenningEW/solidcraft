@@ -108,7 +108,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
     let cycles = cycles_json(op, per)?;
     let value = json!({
         "index": index, "name": op.name, "cycles": cycles, "previousTool": previous, "tool": tool_json(&op.tool, per),
-        "spindleRpm": op.spindle_rpm, "coolant": op.coolant, "moves": moves,
+        "spindleRpm": op.spindle_rpm, "coolant": !op.coolant.is_off(), "coolantMode": op.coolant.key(), "moves": moves,
     });
     serde_json::to_string(&value).map_err(|e| CamError::Invalid(e.to_string()))
 }

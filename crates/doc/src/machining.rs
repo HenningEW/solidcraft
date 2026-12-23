@@ -1485,8 +1485,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Pocket {
         name: String,
@@ -1496,8 +1496,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Adaptive {
         name: String,
@@ -1507,8 +1507,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Rough {
         name: String,
@@ -1516,8 +1516,8 @@ pub enum CamOperation {
         geometry: CamGeometry,
         params: CamRoughParams,
         cut: CamCut,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Face {
         name: String,
@@ -1527,8 +1527,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Drill {
         name: String,
@@ -1538,8 +1538,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Chamfer {
         name: String,
@@ -1549,8 +1549,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
     Thread {
         name: String,
@@ -1560,8 +1560,8 @@ pub enum CamOperation {
         cut: CamCut,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spindle_rpm: Option<f64>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        coolant: bool,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
     },
 }
 

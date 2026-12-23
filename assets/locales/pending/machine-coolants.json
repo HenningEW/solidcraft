@@ -1,0 +1,20 @@
+{
+  "en": {
+    "manufacture.coolant_air_through": "Air through spindle",
+    "manufacture.coolant_high_pressure": "High-pressure water, outside",
+    "manufacture.coolant_high_pressure_through": "High-pressure water through spindle",
+    "manufacture.coolant_missing": "The machine has no coolant \"{name}\": the program still asks for it.",
+    "manufacture.coolant_off": "Off",
+    "manufacture.coolant_water": "Water / emulsion, outside",
+    "manufacture.coolant_water_through": "Water through spindle"
+  },
+  "de": {
+    "manufacture.coolant_air_through": "Luft durch Spindel",
+    "manufacture.coolant_high_pressure": "Hochdruck-Wasser außen",
+    "manufacture.coolant_high_pressure_through": "Hochdruck-Wasser durch Spindel",
+    "manufacture.coolant_missing": "Die Maschine hat keine Kühlung „{name}“: das Programm verlangt sie trotzdem.",
+    "manufacture.coolant_off": "Aus",
+    "manufacture.coolant_water": "Wasser / Emulsion außen",
+    "manufacture.coolant_water_through": "Wasser durch Spindel"
+  }
+}

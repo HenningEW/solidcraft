@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::coolant::Coolants;
 use crate::{Result, invalid};
 
 /// The file format version [`MachineLibrary`] writes. A file with a higher one is refused rather
@@ -13,16 +14,6 @@ pub const MACHINES_FORMAT: u32 = 1;
 pub const MAX_MACHINES: usize = 256;
 /// The rotary axes a machine can have besides its three linear ones.
 pub const ROTARY_AXES: [&str; 3] = ["A", "B", "C"];
-
-/// Which coolants a machine has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Coolants {
-    pub flood: bool,
-    pub mist: bool,
-    pub air: bool,
-    pub through_tool: bool,
-}
 
 /// The manufacturing technologies a machine supports. A machine without the field (an older
 /// file) mills only.

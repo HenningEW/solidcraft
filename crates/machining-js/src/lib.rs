@@ -41,7 +41,7 @@
 //! | `onOperationStart(op)` | at the start of each operation; all `modal()` values are reset just before |
 //! | `onToolChange(tool, op)` | when the operation's tool differs from the one in use (always for the first operation); an active coolant is switched off first |
 //! | `onSpindle(rpm, op)` | when the speed differs from the current one, and after every tool change |
-//! | `onCoolant(on, op)` | when the operation's coolant differs from the current state; and with `on == false` before a tool change and at program end |
+//! | `onCoolant(on, op, mode)` | when the operation's coolant differs from the current state (a change of kind switches the old one off first); `mode` is the kind being switched: `"water"`, `"water_through"`, `"air"`, `"air_through"`, `"high_pressure"` or `"high_pressure_through"`; and with `on == false` before a tool change and at program end |
 //! | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 //! | `onDwell(seconds)` | for each dwell |
 //! | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41), "right" (G42) or "off" (G40), d: tool number, from }`; without it the program is refused |
@@ -64,7 +64,7 @@
 //! **Data.** The host converts everything to the post's units before calling an event
 //! (lengths, coordinates, feeds in units per minute; angles stay radians).
 //! - `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`
-//! - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant }`
+//! - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant (true unless off), coolantMode ("off" or the kinds above) }`
 //! - `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter,
 //!   fluteLength, flutes, description }`
 //! - `move`: `{ type, x, y, z, from, feed }`: the absolute target, the position before (`null`

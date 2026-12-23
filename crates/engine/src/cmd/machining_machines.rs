@@ -33,7 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
-             tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool}; technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
+             tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.machines.remove", "Remove Machine", crate::checked!("machining.machines.remove", remove_cmd))
         .icon("delete")
@@ -97,7 +97,14 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     machine.block_rate = params.block_rate;
     machine.tool_positions = params.tool_positions.unwrap_or(0);
     if let Some(c) = params.coolants {
-        machine.coolants = Coolants { flood: c.flood, mist: c.mist, air: c.air, through_tool: c.through_tool };
+        machine.coolants = Coolants {
+            water: c.water,
+            water_through: c.water_through,
+            air: c.air,
+            air_through: c.air_through,
+            high_pressure: c.high_pressure,
+            high_pressure_through: c.high_pressure_through,
+        };
     }
     if let Some(t) = params.technologies {
         machine.technologies = Technologies { milling: t.milling, turning: t.turning, cutting: t.cutting, printing: t.printing };
@@ -161,7 +168,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let at = path.to_string_lossy().into_owned();
         let mut s = Session::default();
-        let first = run(&mut s, "machining.machines.save", json!({"path": at, "name": "Ender Router", "post": "grbl", "rotary_axes": ["A"], "travel_x": 300, "coolants": {"mist": true}}));
+        let first = run(&mut s, "machining.machines.save", json!({"path": at, "name": "Ender Router", "post": "grbl", "rotary_axes": ["A"], "travel_x": 300, "coolants": {"air": true}}));
         assert_eq!(first["machines"][0]["id"], "ender-router");
         let second = run(&mut s, "machining.machines.save", json!({"path": at, "name": "Ender Router", "tool_positions": 8}));
         assert_eq!(second["machines"][1]["id"], "ender-router-2");

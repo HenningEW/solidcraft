@@ -94,14 +94,20 @@ pub struct MachinesListParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct CoolantsParams {
-    #[serde(default)]
-    pub flood: bool,
-    #[serde(default)]
-    pub mist: bool,
+    /// Water or emulsion from outside (an older file's `flood`).
+    #[serde(default, alias = "flood")]
+    pub water: bool,
+    /// Water through the spindle (an older file's `through_tool`).
+    #[serde(default, alias = "through_tool")]
+    pub water_through: bool,
     #[serde(default)]
     pub air: bool,
     #[serde(default)]
-    pub through_tool: bool,
+    pub air_through: bool,
+    #[serde(default)]
+    pub high_pressure: bool,
+    #[serde(default)]
+    pub high_pressure_through: bool,
 }
 
 /// The manufacturing technologies a machine supports.
@@ -240,6 +246,10 @@ pub struct PostResult {
     /// absent when the machine has neither.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinning: Vec<ThinNote>,
+    /// Things worth knowing about the program, e.g. an operation asks for a coolant the setup's
+    /// machine does not have; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// What thinning a roughing path for the machine's lookahead or block rate did to one operation.
@@ -599,8 +609,11 @@ pub struct ThreadOpParams {
     pub plunge_feed: Option<NumberExpr>,
     #[serde(default)]
     pub spindle_rpm: Option<f64>,
+    /// `true` (water from outside), `false`, or `water`, `water_through`, `air`, `air_through`,
+    /// `high_pressure`, `high_pressure_through`. Default: the tool's. A kind the setup's machine does
+    /// not have is warned about.
     #[serde(default)]
-    pub coolant: Option<bool>,
+    pub coolant: Option<serde_json::Value>,
 }
 
 /// The operation made.
