@@ -288,7 +288,10 @@ mod tests {
         let mut s = Session::default();
         // The settings folder here is the test one (see `user_storage::native_settings_dir`).
         run(&mut s, "machining.machines.save", json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 3000, "acceleration": 1.5, "lookahead": 40, "block_rate": 500}));
-        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "beleg-mill", "material": "C45"}));
+        // The test's own material: the settings folder is shared by the tests running at the same time, so
+        // changing the library's C45 here would change what the roughing tests read.
+        run(&mut s, "machining.materials.save", json!({"id": "beleg-steel", "name": "Beleg Steel", "group": "unalloyed_steel", "kc1": 1500, "mc": 0.25}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "beleg-mill", "material": "Beleg Steel"}));
         let own = s.doc.machining.setups[0].machine_data.clone().expect("the machine is copied into the design");
         assert_eq!((own.id.as_str(), own.max_spindle_rpm, own.lookahead, own.block_rate), ("beleg-mill", Some(12000.0), Some(40), Some(500.0)));
         let at_start = (super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed, super::super::machining_rough::lookahead(&s.doc.machining.setups[0]));
@@ -326,6 +329,7 @@ mod tests {
         let r = run(&mut s, "machining.setup", json!({"name": "Top"}));
         assert_eq!((&r["setup"]["library"]["material"], r["setup"]["material"]["kc1"].as_f64() == c45.kc1), (&json!("differs"), false), "{r}");
         run(&mut s, "machining.machines.remove", json!({"id": "beleg-mill"}));
+        run(&mut s, "machining.materials.remove", json!({"id": "beleg-steel"}));
         // A design from before the copies: neither field, and it opens and reads its machine from the list.
         let mut old = serde_json::to_value(&s.doc.machining).unwrap();
         for setup in old["setups"].as_array_mut().unwrap() {
