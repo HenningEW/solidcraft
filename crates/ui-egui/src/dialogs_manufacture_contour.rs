@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use cad_values::Vec3;
-use solidcraft_engine::solidcraft_geom::Vec3Geom;
+use solidcraft_engine::geom::Vec3Geom;
 use solidcraft_engine::Sel;
 
 use crate::SolveApp;
