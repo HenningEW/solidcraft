@@ -35,7 +35,6 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     // Which moves go from one area to another (the others are part of a loop, or of the way into it).
     let mut between: Vec<bool> = Vec::new();
     let mut at: Option<Vec2> = None;
-    let mut points = 0usize;
     // What the loops have left standing.
     let mut left = stock.clone();
     // The loops of every step, from the outside in: the level line of what is both `k` stepovers inside the
@@ -43,9 +42,9 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     // loop falls into one for each side by itself.
     let rings = step_loops(&edge, ground, r, ae, step)?;
     if rings.iter().flatten().map(Vec::len).sum::<usize>() > MAX_POINTS {
-        return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+        return Err(crate::CamError::TooLarge("the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into()));
     }
-    points = 0;
+    let mut points = 0usize;
     for chain in chains(rings, ae) {
         for mut path in spiral(chain, climb, at, &free, r, ae) {
             keep_off(&mut path, ground, r);
@@ -69,7 +68,7 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
             rings.push(closed.into_iter().filter(has_material).collect());
             stretches.extend(runs.into_iter().filter(has_material));
             if points > MAX_POINTS {
-                return Err(crate::CamError::TooLarge("the loops of the level have too many points".into()));
+                return Err(crate::CamError::TooLarge("the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into()));
             }
         }
         let mut cut_any = false;
@@ -180,15 +179,33 @@ fn step_loops(edge: &Shape, ground: &Shape, r: f64, ae: f64, step: f64) -> Resul
         if !any {
             break;
         }
-        let ring: Vec<Vec<Vec2>> = level_lines(&field, nx, ny, &node, 0.0)
+        let lines: Vec<Vec<Vec2>> = level_lines(&field, nx, ny, &node, 0.0)
             .into_iter()
             .filter(|(line, closed)| *closed && line.iter().any(|p| signed(edge, *p) - d < 2.0 * h))
-            .map(|(line, _)| resample(&line, true, step))
-            .filter(|line| line.len() >= 8)
+            .map(|(line, _)| line)
             .collect();
-        rings.push(ring);
+        rings.push(lines);
     }
-    Ok(rings)
+    // A big level with a small cutter would need more points than one level may have: the loops are then
+    // sampled coarser, up to `COARSEST` times the usual step, instead of refusing the level. Coarser sampling only
+    // cuts the corners of a loop a little short (it leaves material, it never takes any); the walls are followed
+    // at the usual step in the last pass.
+    let length: f64 = rings.iter().flatten().map(|line| line.iter().zip(line.iter().cycle().skip(1)).map(|(a, b)| a.dist(*b)).sum::<f64>()).sum();
+    let step = coarser_step(step, length);
+    Ok(rings
+        .into_iter()
+        .map(|lines| lines.into_iter().map(|line| resample(&line, true, step)).filter(|line| line.len() >= 8).collect())
+        .collect())
+}
+
+/// How many times coarser than the usual step the loops of a level may be sampled to stay within `MAX_POINTS`.
+const COARSEST: f64 = 4.0;
+
+/// The step that gets `length` of loops into `MAX_POINTS` (with some room for the work after), never finer than
+/// `step` and never more than `COARSEST` times it.
+fn coarser_step(step: f64, length: f64) -> f64 {
+    let wanted = length / (0.8 * MAX_POINTS as f64);
+    if wanted.is_finite() { wanted.clamp(step, COARSEST * step) } else { step }
 }
 
 fn level_lines(g: &[f64], nx: usize, ny: usize, node: &dyn Fn(usize, usize) -> Vec2, level: f64) -> Vec<(Vec<Vec2>, bool)> {

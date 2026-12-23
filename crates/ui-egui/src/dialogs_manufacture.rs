@@ -127,6 +127,12 @@ impl OpKind {
         matches!(self, OpKind::Face | OpKind::Contour | OpKind::Pocket | OpKind::Adaptive)
     }
 
+    /// The operations that can follow picked edges: a contour along them, the others (pocket,
+    /// adaptive clearing, roughing) the closed outline they make together.
+    pub(crate) fn takes_edges(self) -> bool {
+        matches!(self, OpKind::Contour | OpKind::Pocket | OpKind::Adaptive | OpKind::Rough)
+    }
+
     fn takes_ramp(self) -> bool {
         matches!(self, OpKind::Contour | OpKind::Pocket)
     }
@@ -704,7 +710,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     let mut inputs = match kind {
         OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
-        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
+        kind if kind.takes_edges() => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
     inputs.extend(limit_inputs());
@@ -738,7 +744,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         (CamGeometry::Faces { faces }, _) => (faces, &[]),
         (CamGeometry::Holes { seeds, .. }, CamOperation::Drill { .. } | CamOperation::Chamfer { .. } | CamOperation::Thread { .. }) => (&[], seeds),
         (CamGeometry::StockTop, CamOperation::Face { .. }) | (CamGeometry::Model, CamOperation::Rough { .. }) => (&[], &[]),
-        (CamGeometry::Edges { .. }, CamOperation::Contour { .. }) => (&[], &[]),
+        (CamGeometry::Edges { .. }, CamOperation::Contour { .. } | CamOperation::Pocket { .. } | CamOperation::Adaptive { .. } | CamOperation::Rough { .. }) => (&[], &[]),
         _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
     };
     let length = |e: &str| shown_expr(e, ValueKind::Length);
@@ -938,7 +944,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     let mut inputs = match kind {
         OpKind::Drill | OpKind::Tap | OpKind::Thread => hole_inputs(),
         OpKind::Chamfer => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.chamfer_holes", FACES, true)],
-        OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
+        kind if kind.takes_edges() => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
     if let CamGeometry::Edges { edges } = op.geometry() {
@@ -1475,9 +1481,12 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
         }
         return host.show(fields) | entered;
     }
-    let edges = c.kind == OpKind::Contour && !picked_edges(inputs, 1).is_empty();
+    let edges = c.kind.takes_edges() && !picked_edges(inputs, 1).is_empty();
     if inputs.first().is_none_or(|input| input.items.is_empty()) && !edges {
         fields.push(Field::hint("manufacture_pick_faces", tr!(app, "manufacture.pick_faces_or_edges")));
+    }
+    if c.kind.takes_edges() {
+        fields.push(Field::hint("manufacture_contour_pick_help", tr!(app, "manufacture.contour_pick_help")));
     }
     let sides = [tr!(app, "manufacture.outside"), tr!(app, "manufacture.inside"), tr!(app, "manufacture.on")];
     let path_sides = [tr!(app, "manufacture.side_left"), tr!(app, "manufacture.side_right"), tr!(app, "manufacture.on")];
@@ -1748,7 +1757,7 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     } else {
         picked(inputs, 0).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect()
     };
-    let edges: Vec<Value> = if c.kind == OpKind::Contour {
+    let edges: Vec<Value> = if c.kind.takes_edges() && !c.on_part() {
         picked_edges(inputs, 1).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect()
     } else {
         Vec::new()
@@ -1849,6 +1858,8 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     }
     if !edges.is_empty() {
         params["edges"] = json!(edges);
+    }
+    if !edges.is_empty() && c.kind == OpKind::Contour {
         params["path_side"] = json!(["left", "right", "on"].get(c.leads.path_side).copied().unwrap_or("left"));
     }
     if !hole_picks.is_empty() {

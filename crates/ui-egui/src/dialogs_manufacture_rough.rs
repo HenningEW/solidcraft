@@ -271,7 +271,7 @@ pub(crate) fn geometry_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Op
         return entered | host.show([Field::hint("manufacture_rough_part", tr!(app, "manufacture.rough_part_hint"))]);
     }
     let mut fields = Vec::new();
-    if inputs.first().is_none_or(|input| input.items.is_empty()) {
+    if inputs.first().is_none_or(|input| input.items.is_empty()) && crate::dialogs_manufacture::picked_edges(inputs, 1).is_empty() {
         fields.push(Field::hint("manufacture_pick_faces", tr!(app, "manufacture.pick_faces")));
     }
     fields.push(Field::toggle("manufacture_outside", tr!(app, "manufacture.clear_outside"), &mut c.outside).with_help(tr!(app, "manufacture.clear_outside_help")));
