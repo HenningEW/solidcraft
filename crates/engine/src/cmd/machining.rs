@@ -3014,9 +3014,9 @@ mod tests {
         let written = serde_json::to_value(&old).unwrap();
         assert!(written.get("limit").is_none() && written.get("auto_feed").is_none() && written.get("wall_rz").is_none(), "{written}");
         // A limit that leaves nothing, or a bad position, is refused.
-        assert!(s.execute("machining.op.pocket", &json!({"setup": "Top", "name": "Nowhere", "tool": 1, "outer": big, "bottom": -1, "limit": {"outer": [[100, 100], [110, 100], [110, 110]]}})).is_ok());
-        let nowhere = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
-        assert!(nowhere["operations"].as_array().unwrap().iter().any(|op| op["name"] == "Nowhere" && !op["error"].is_null()), "{nowhere}");
+        // Creating an operation plans its path (as for every operation), so the refusal comes then.
+        let nowhere = s.execute("machining.op.pocket", &json!({"setup": "Top", "name": "Nowhere", "tool": 1, "outer": big, "bottom": -1, "limit": {"outer": [[100, 100], [110, 100], [110, 110]]}}));
+        assert!(nowhere.is_err_and(|e| e.to_string().contains("limit")), "a limit that leaves nothing is refused when the operation is made");
         assert!(s.execute("machining.op.pocket", &json!({"setup": "Top", "name": "Bad", "tool": 1, "outer": big, "bottom": -1, "limit": {"outer": [[0, 0], [1, 0], [1, 1]], "tool": "left"}})).is_err());
         // Automatic feed: a full slot takes hmax as the feed per tooth: 0.04 * 4 flutes * 3000 rpm = 480 mm/min.
         run(&mut s, "machining.setup", json!({"name": "Feed", "work_offset": 2, "stock": {"min": [0, 0, -4], "max": [60, 40, 0]}}));

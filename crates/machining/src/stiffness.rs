@@ -34,11 +34,19 @@ impl ToolMaterial {
     }
 }
 
+/// The length (mm) the cutter bends over at the place where the force acts. The force of a cut `depth` deep
+/// acts in the middle of the cut, `depth / 2` above the tip, so it bends over `length - depth / 2`, the
+/// depth at most the flutes' length; never less than half the diameter (a stub does not bend like a bar).
+pub fn bending_length(length: f64, depth: f64, diameter: f64) -> f64 {
+    (length - 0.5 * depth.max(0.0)).max(0.5 * diameter).min(length)
+}
+
 /// The second moment of area (mm⁴) of the core of a cutter of `diameter`.
 pub fn core_moment(diameter: f64) -> f64 {
     PI * det::powi(CORE * diameter, 4) / 64.0
 }
 
+/// (The stiffness is that of a bar loaded at the tip; use [`bending_length`] for a force that acts higher.)
 /// The sideways stiffness (N/mm) of a cutter of `diameter` that reaches `length` out of its holder.
 /// `None` where a size is not above 0.
 pub fn stiffness(material: ToolMaterial, diameter: f64, length: f64) -> Option<f64> {
@@ -72,6 +80,19 @@ mod tests {
         let limit = force_limit(ToolMaterial::Carbide, 10.0, 30.0, 0.01).unwrap();
         assert!((limit - 134.04).abs() < 0.01, "{limit}");
         assert!((deflection(ToolMaterial::Carbide, 10.0, 30.0, limit).unwrap() - 0.01).abs() < 1e-12);
+    }
+
+    /// The force of a 15 mm deep cut acts 7.5 mm above the tip: 30 - 7.5 = 22.5 mm, so the cutter is
+    /// (30/22.5)³ = 64/27 = 2.37 times as stiff there: k = 13404.1·64/27 = 31772 N/mm, 317.7 N for 0.01 mm.
+    /// Never less than half the diameter.
+    #[test]
+    fn the_force_acts_in_the_middle_of_the_cut() {
+        assert!((bending_length(30.0, 15.0, 10.0) - 22.5).abs() < 1e-12);
+        let k = stiffness(ToolMaterial::Carbide, 10.0, bending_length(30.0, 15.0, 10.0)).unwrap();
+        assert!((k - 31_772.0).abs() < 1.0 && (force_limit(ToolMaterial::Carbide, 10.0, 22.5, 0.01).unwrap() - 317.7).abs() < 0.1, "{k}");
+        assert!((bending_length(30.0, 0.0, 10.0) - 30.0).abs() < 1e-12);
+        assert!((bending_length(8.0, 30.0, 10.0) - 5.0).abs() < 1e-12, "a short stub: half the diameter");
+        assert!((bending_length(3.0, 1.0, 10.0) - 3.0).abs() < 1e-12, "never longer than the reach");
     }
 
     /// Steel is 210/600 as stiff; the stiffness falls with the cube of the length and rises with the

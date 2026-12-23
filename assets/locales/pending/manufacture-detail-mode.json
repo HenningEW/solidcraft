@@ -13,7 +13,7 @@
     "manufacture.note_bend_angle": "Limited by the stiffness of the cutter: the width of cut was made smaller.",
     "manufacture.note_bend_exceeded": "The cutter bends more than allowed. Shorten its reach, take a smaller depth per pass or allow more bend.",
     "manufacture.note_bend_feed": "Limited by the stiffness of the cutter: the width of cut and the feed per tooth were made smaller.",
-    "manufacture.rough_bend": "Bend of the cutter: {bend} mm (limit {limit} mm)"
+    "manufacture.rough_bend": "Bend of the cutter at the cut: {bend} mm (limit {limit} mm)"
   },
   "de": {
     "manufacture.library.material_carbide": "Vollhartmetall",
@@ -29,6 +29,6 @@
     "manufacture.note_bend_angle": "Begrenzt durch die Steifigkeit des Fräsers: die seitliche Zustellung wurde kleiner gemacht.",
     "manufacture.note_bend_exceeded": "Der Fräser biegt sich stärker als erlaubt. Auskragung kürzen, weniger Zustellung in der Tiefe oder mehr Durchbiegung erlauben.",
     "manufacture.note_bend_feed": "Begrenzt durch die Steifigkeit des Fräsers: seitliche Zustellung und Vorschub pro Zahn wurden kleiner gemacht.",
-    "manufacture.rough_bend": "Durchbiegung des Fräsers: {bend} mm (Grenze {limit} mm)"
+    "manufacture.rough_bend": "Durchbiegung am Kraftangriff: {bend} mm (Grenze {limit} mm)"
   }
 }
