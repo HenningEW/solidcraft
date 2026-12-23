@@ -2835,6 +2835,10 @@ mod tests {
         assert!(text.contains("M0") && !text.contains("M6") && !text.contains("G43"), "{text}");
         assert!(grbl["readback"]["within"].as_bool().unwrap());
         assert!(grbl["readback"]["max_deviation"].as_f64().unwrap() <= grbl["readback"]["allowed"].as_f64().unwrap());
+        let haas = run(&mut s, "machining.post", json!({"setup": "Top", "post": "haas"}));
+        let text = haas["code"].as_str().unwrap();
+        assert!(text.starts_with('%') && text.contains("T1 M6") && text.contains("G43 H1") && text.contains("G54"), "{text}");
+        assert!(haas["readback"]["within"].as_bool().unwrap(), "{}", haas["readback"]);
         // The declarative posts still work next to them.
         for name in ["rs274"] {
             let old = run(&mut s, "machining.post", json!({"setup": "Top", "post": name}));
