@@ -500,11 +500,16 @@ mod tests {
         h.step(&json!({"click": at})).unwrap();
         h.frames(2);
         assert_eq!(selected(&h).as_deref(), Some("b"));
+        // Past the double-click delay, so the first click of the pair is not the second of a double.
+        h.frames(40);
+        assert!(h.app.manufacture.machines_window.as_ref().is_some_and(|w| w.editor.is_none()), "a single click opens no editor");
         let at = h.widget("Alpha mill").expect("row");
         h.step(&json!({"click": at, "double": true})).unwrap();
-        h.frames(2);
+        h.frames(1);
         let window = h.app.manufacture.machines_window.as_ref().unwrap();
         assert_eq!(window.selected.as_deref(), Some("a"));
-        assert_eq!(window.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Alpha mill"));
+        assert_eq!(window.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Alpha mill"), "the double-click opens the editor on the row's machine");
+        h.frames(3);
+        assert!(h.app.manufacture.machines_window.as_ref().is_some_and(|w| w.editor.is_some()), "the editor stays open");
     }
 }
