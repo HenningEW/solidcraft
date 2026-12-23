@@ -171,6 +171,28 @@ fn pocket_stays_inside_the_walls_and_clears_everything_the_tool_can_reach() {
 }
 
 #[test]
+fn pocket_works_at_any_height_not_only_with_the_top_at_zero() {
+    // A work zero on the underside of the part: the top of the cut is at Z 10, the bottom at 8.
+    let regions = [rect(0.0, 0.0, 40.0, 30.0)];
+    let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let high = Cut { heights: Heights { clearance: 20.0, retract: 12.0, top: 10.0, bottom: 8.0 }, ..cut(10.0, 8.0, 2.0) };
+    let path = pocket(&regions, &tool(6.0), &params, &high).unwrap();
+    let stats = path.stats();
+    assert_eq!(stats.lowest_z, Some(8.0));
+    for m in &path.moves {
+        if let Some(p) = m.target() {
+            assert!(p.z >= 8.0 - 1e-9, "a move to Z {} is below the bottom", p.z);
+        }
+    }
+    for p in cutting_points(&path, 12.0) {
+        assert!(p.x >= 3.0 - 1e-6 && p.x <= 37.0 + 1e-6 && p.y >= 3.0 - 1e-6 && p.y <= 27.0 + 1e-6, "gouge at {p:?}");
+    }
+    // The same pocket shifted down by 10 is the same path, shifted.
+    let low = pocket(&regions, &tool(6.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
+    assert_eq!(low.moves.len(), path.moves.len());
+}
+
+#[test]
 fn pocket_goes_round_an_island() {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];

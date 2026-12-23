@@ -85,7 +85,8 @@ pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Opti
             }
             OpCategory::State(_) | OpCategory::Marker(_) => {}
             OpCategory::Moving { end, cmd } => {
-                let mut to = Vec3::new(end.x, end.y, end.z);
+                // The planner worked with the top of the cut at Z 0 (see `plan.rs`).
+                let mut to = Vec3::new(end.x, end.y, end.z + cut.heights.top);
                 if !to.is_finite() {
                     return Err(CamError::Unsafe("the clearing planner produced a move that is not a finite number".into()));
                 }

@@ -64,7 +64,10 @@ pub(crate) fn profile_level(
     let Some(boundary) = boundary else {
         return invalid("the tool does not fit the profile");
     };
-    let mut plan = Plan::new(boundary, islands, cut.heights.clearance);
+    // The planning engine works from a material top at Z 0 (its entries and finishing passes start there), so
+    // it is given the heights relative to the top of the cut; `translate::append` puts the top back.
+    let top = cut.heights.top;
+    let mut plan = Plan::new(boundary, islands, cut.heights.clearance - top);
     // The stock to leave goes to the engine as part of the wall margin, which is the same offset. Named as
     // stock, the engine takes the pass for a roughing pass, measures the engagement against its own trail
     // and leaves stretches of the loop out.
@@ -76,13 +79,13 @@ pub(crate) fn profile_level(
     // The ramps go first: the descent walks the loop at the angle, and the
     // profile pass enters in the channel it cut.
     if ramp_angle > 0.0 {
-        let mut ramp = ProfileRampSpec::for_tool(kind, tool.radius(), ramp_angle, cut.heights.clearance, z);
+        let mut ramp = ProfileRampSpec::for_tool(kind, tool.radius(), ramp_angle, cut.heights.clearance - top, z - top);
         ramp.wall_margin = wall_margin;
         ramp.cut_direction = direction;
         ramp.tolerance = tolerance;
         plan.steps.push(PlanStep { face_id: String::new(), spec: std::sync::Arc::new(ramp), region_boundary: None });
     }
-    let mut spec = ProfileSpec::for_tool(kind, tool.radius(), z, cut.heights.clearance);
+    let mut spec = ProfileSpec::for_tool(kind, tool.radius(), z - top, cut.heights.clearance - top);
     spec.wall_margin = wall_margin;
     spec.cut_direction = direction;
     spec.tolerance = tolerance;
@@ -117,7 +120,7 @@ pub(crate) fn clearing_level(
     // length and safe margin, a third-of-a-radius plunge pitch, the
     // planner's angular and area tuning); step-over, depth, finishing, the
     // entry-angle cap and the direction come from the operation.
-    let mut options = ClearingWorkplanOptions::for_tool(tool.radius(), step_over, z, cut.heights.clearance);
+    let mut options = ClearingWorkplanOptions::for_tool(tool.radius(), step_over, z - cut.heights.top, cut.heights.clearance - cut.heights.top);
     options.finishing = finishing;
     options.max_entry_angle_deg = ramp_angle.to_degrees();
     options.cut_direction = direction;
