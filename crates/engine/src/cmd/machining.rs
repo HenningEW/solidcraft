@@ -12,7 +12,7 @@ use solidcraft_machining::{SidePasses,
 };
 use solidcraft_machining_js::JsPost;
 use solidcraft_doc::machining::{
-    CamAdaptiveParams, CamChamferParams, CamClearRegion, CamDrillOutput, CamCompensation, CamContourParams, CamCut, CamLead, CamLeadKind, CamPathSide, CamDepthMode, CamDrillCycle, CamDrillParams, CamFaceParams, CamEdgeRef, CamFaceRef,
+    CamAdaptiveParams, CamChamferParams, CamClearRegion, CamDrillOutput, CamCompensation, CamContourParams, CamCut, CamLead, CamLimit, CamLimitTool, CamLeadKind, CamPathSide, CamDepthMode, CamDrillCycle, CamDrillParams, CamFaceParams, CamEdgeRef, CamFaceRef,
     CamFaceStrategy, CamGeometry, CamHeightFrom, CamHolePoint, CamHoleSeed, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS, MAX_SETUPS,
     MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, WorkCoordinateSystem, default_adaptive_params, default_chamfer_params, default_contour_params, default_cut,
     default_drill_params, default_face_params, default_pocket_params,
@@ -64,20 +64,20 @@ pub static COMMANDS: &[CommandSpec] = &[
          the contour ahead of an arc), lead_out? / lead_out_size? / lead_out_extension? (default: as the lead-in), overlap? (past the start of a closed \
          contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
          lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
-         `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom (required unless cut given); stepdown?; \
+         `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom (required unless cut given); stepdown?; \
          feed?; plunge_feed?; spindle_rpm?; coolant?",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb? (default true); stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; ramp_angle?: deg; \
          region?: pocket|outside (default pocket; outside: clear around the picked outlines, inside the setup's stock outline, entered from the open side); \
-         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant?",
+         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant?",
     ),
     CommandSpec::new("machining.op.adaptive", "Adaptive Clear", adaptive_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb?; stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; \
          region?: pocket|outside (default pocket; outside: roughing around the picked outlines from the stock boundary inwards, needs the setup's stock); \
-         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? \
+         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? \
          → constant-engagement clearing; narrow slots are crossed, not cleared",
     ),
     CommandSpec::new("machining.op.rough", "Roughing", rough_cmd).icon("cut").params(
@@ -96,7 +96,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          strategy?: zigzag|one_way|spiral (default zigzag); stepover? (default 75% of the tool diameter, at most the diameter); \
          angle?: deg, direction of the passes in the setup's XY (default 0); overrun? (how far the tool passes beyond the outline, default 50% of the \
          tool diameter); stock_to_leave? (on the floor, default 0); finish_stepdown? (depth of the last pass); climb? (default true: decides the direction \
-         of one-way passes, spirals and the first zigzag pass); tolerance?; clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; \
+         of one-way passes, spirals and the first zigzag pass); tolerance?; clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); \
          top? (default the stock's top in work Z); bottom? (default the model's top in work Z); stepdown? (default the whole depth when it is no more \
          than the tool's stepdown, else the tool's); feed?; plunge_feed?; spindle_rpm?; coolant? \
          → the tool starts and ends outside the material and never plunges into it",
@@ -1179,7 +1179,44 @@ fn cut_param(s: &Session, cmd: &str, p: &Value, tool: &Tool) -> Result<CamCut> {
     if let Some(v) = bool_(src, "lift_at_feed") {
         cut.lift_at_feed = v;
     }
+    cut.limit = limit_param(s, cmd, src)?;
+    cut.auto_feed = bool_(src, "auto_feed").unwrap_or(false);
+    // The roughness of the wall, in µm.
+    cut.wall_rz = match num(src, "rz") {
+        Some(um) if um > 0.0 && um <= 1.0e4 => Some(Expr::new(format!("{} mm", um / 1000.0))),
+        Some(_) => return Err(bad(cmd, "`rz` (µm) must be above 0")),
+        None => None,
+    };
     Ok(cut)
+}
+
+/// The `limit` of an operation: `{faces | sketch | regions, tool?: inside|center|outside, open?: [edges]}`.
+fn limit_param(s: &Session, cmd: &str, src: &Value) -> Result<Option<CamLimit>> {
+    let Some(l) = src.get("limit").filter(|v| v.is_object()) else { return Ok(None) };
+    let geometry = geometry_param(s, cmd, l).map_err(|e| bad(cmd, format!("`limit`: {e}")))?;
+    if !matches!(geometry, CamGeometry::Sketch { .. } | CamGeometry::Faces { .. } | CamGeometry::Polygons { .. }) {
+        return Err(bad(cmd, "`limit` is an area: give `faces`, `sketch` or `regions`"));
+    }
+    let tool = match str_(l, "tool").unwrap_or("inside") {
+        "inside" => CamLimitTool::Inside,
+        "center" => CamLimitTool::Center,
+        "outside" => CamLimitTool::Outside,
+        other => return Err(bad(cmd, format!("`limit.tool` is inside, center or outside, not `{other}`"))),
+    };
+    let open = match l.get("open").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        Some(arr) => {
+            let mut edges = json!({"edges": arr});
+            if let Some(body) = l.get("body") {
+                edges["body"] = body.clone();
+            }
+            match geometry_param(s, cmd, &edges)? {
+                CamGeometry::Edges { edges } => edges,
+                _ => Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
+    Ok(Some(CamLimit { geometry, tool, open }))
 }
 
 fn delete_op(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1610,6 +1647,11 @@ fn drop_boss_loops(s: &Session, setup: &CamSetup, faces: &[CamFaceRef], regions:
 /// The picked body edges in the setup's work plane, joined end to end: lines and circle arcs
 /// exactly (arcs square to the tool axis stay arcs), every other curve as short chords.
 fn resolve_chains(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Chain>, String> {
+    Chain::join(&resolve_edge_segs(s, setup, edges)?).map_err(|e| e.to_string())
+}
+
+/// The picked edges as lines and arcs in the setup's work XY.
+fn resolve_edge_segs(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Seg2>, String> {
     use solidcraft_kernel::EdgeCurveKind;
     let frame = work_frame(setup)?;
     let state = s.model.state();
@@ -1645,7 +1687,7 @@ fn resolve_chains(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::r
             }
         }
     }
-    Chain::join(&segs).map_err(|e| e.to_string())
+    Ok(segs)
 }
 
 pub(super) fn eval_len(s: &Session, e: &Expr, key: &str) -> std::result::Result<f64, String> {
@@ -1880,6 +1922,19 @@ pub(super) fn picked_holes(s: &Session, setup: &CamSetup, geometry: &CamGeometry
     Ok(chosen)
 }
 
+/// The holes the operation's limit lets the tool reach (the whole hole centre at the tool's place by the limit's rule).
+fn limit_holes(s: &Session, setup: &CamSetup, op: &CamOperation, holes: Vec<super::machining_holes::Hole>) -> std::result::Result<Vec<super::machining_holes::Hole>, String> {
+    let Some(limit) = &op.cut().limit else { return Ok(holes) };
+    let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
+    let gate = engine_limit(s, setup, limit)?.gate(tool.radius()).map_err(|e| e.to_string())?;
+    let before = holes.len();
+    let kept: Vec<_> = holes.into_iter().filter(|h| gate.allows(Vec2::new(h.x, h.y))).collect();
+    if kept.is_empty() {
+        return Err(format!("the limit leaves none of the {before} holes: they are all outside it"));
+    }
+    Ok(kept)
+}
+
 /// What an operation makes: its toolpath, the canned cycles in it (drilling) and, for roughing, the
 /// spindle speed worked out for it and what it asks of the tool.
 #[derive(Default)]
@@ -1915,11 +1970,111 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
         let tool = s.doc.machining.tool(*tool).ok_or_else(|| format!("there is no tool {tool}"))?;
         let made = super::machining_rough::build(s, setup, geometry, params, cut, tool, done)?;
         let rough = Some(super::machining_rough::reply(&made));
-        return Ok(Built { path: made.path, warnings: made.warnings, rpm: Some(made.rpm), rough, ..Built::default() });
+        let mut built = Built { path: made.path, warnings: made.warnings, rpm: Some(made.rpm), rough, ..Built::default() };
+        limit_path(s, setup, op, &mut built)?;
+        return Ok(built);
     }
     let (path, cycles, mut warnings) = plan_path(s, setup, op)?;
-    warnings.extend(slot_warning(s, setup, op, &path));
-    Ok(Built { path, cycles, warnings, ..Built::default() })
+    let mut built = Built { path, cycles, ..Built::default() };
+    limit_path(s, setup, op, &mut built)?;
+    built.path = chip_feed(s, setup, op, std::mem::take(&mut built.path), &mut warnings);
+    warnings.extend(slot_warning(s, setup, op, &built.path));
+    built.warnings.extend(warnings);
+    Ok(built)
+}
+
+/// Cuts the operation's path off at its limit, if it has one. Drilling and hole chamfering filter their holes
+/// before planning instead (a cycle cannot be cut in two); thread milling takes no limit yet.
+fn limit_path(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Built) -> std::result::Result<(), String> {
+    let Some(limit) = &op.cut().limit else { return Ok(()) };
+    let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
+    let holes = matches!(op.geometry(), CamGeometry::Holes { .. });
+    if matches!(op, CamOperation::Thread { .. }) {
+        built.warnings.push("a limit has no effect on thread milling yet: the thread is made as picked".into());
+        return Ok(());
+    }
+    if holes {
+        return Ok(());
+    }
+    if matches!(op, CamOperation::Contour { params, .. } if params.compensation == CamCompensation::Control) {
+        return Err("a limit cannot be used with compensation in the control (the path is the part contour, not the tool centre): use compensation in SolidCraft".into());
+    }
+    let limit = engine_limit(s, setup, limit)?;
+    let cut = engine_cut(s, setup, op.geometry(), op.cut())?;
+    let trimmed = solidcraft_machining::trim_to_limit(&built.path, tool.radius(), &limit, cut.heights.retract, cut.feeds.plunge).map_err(|e| e.to_string())?;
+    if trimmed.cut_off > 0 {
+        built.warnings.push(format!("the limit cut off {} pieces of the path", trimmed.cut_off));
+    }
+    if trimmed.returns > 0 && matches!(op, CamOperation::Rough { .. }) {
+        built.warnings.push(format!("after the limit the tool goes straight down in {} places (not by a helix): check them in the simulation", trimmed.returns));
+    }
+    built.path = trimmed.path;
+    Ok(())
+}
+
+/// The limit as the machining crate takes it.
+fn engine_limit(s: &Session, setup: &CamSetup, limit: &CamLimit) -> std::result::Result<solidcraft_machining::Limit, String> {
+    let regions = resolve_geometry(s, setup, &limit.geometry)?;
+    let open = if limit.open.is_empty() { Vec::new() } else { resolve_edge_segs(s, setup, &limit.open)? };
+    Ok(solidcraft_machining::Limit {
+        regions,
+        position: match limit.tool {
+            CamLimitTool::Inside => solidcraft_machining::ToolPosition::Inside,
+            CamLimitTool::Center => solidcraft_machining::ToolPosition::Center,
+            CamLimitTool::Outside => solidcraft_machining::ToolPosition::Beyond,
+        },
+        open,
+    })
+}
+
+/// The feed worked out from the tool's `hmax` and the wall's roughness when the operation asks for it. The width
+/// of the cut is taken from the operation (the side step of a contour with side passes, else its stock to leave;
+/// the stepover of a pocket, adaptive or face); where it is not known, `hmax` counts as the feed per tooth.
+/// Roughing and drilling work their feeds out themselves.
+fn chip_feed(s: &Session, setup: &CamSetup, op: &CamOperation, mut path: solidcraft_machining::Toolpath, warnings: &mut Vec<String>) -> solidcraft_machining::Toolpath {
+    let cut = op.cut();
+    if !cut.auto_feed || matches!(op, CamOperation::Rough { .. } | CamOperation::Drill { .. } | CamOperation::Thread { .. }) {
+        return path;
+    }
+    let Some(tool) = s.doc.machining.tool(op.tool()) else { return path };
+    let material = setup_material(s, setup, &super::machining_materials::library().materials);
+    let Some(hmax) = tool.hmax_for(material.as_ref().map(|m| m.id.as_str()), false) else {
+        warnings.push("automatic feed: the tool has no hmax and no feed per tooth: the feed stays as given".into());
+        return path;
+    };
+    let len = |e: &Expr| eval_len(s, e, "").ok();
+    let (ae, wall) = match op {
+        CamOperation::Contour { params, .. } => {
+            let step = if params.passes > 1 { params.pass_step.as_ref().and_then(len) } else { len(&params.stock_to_leave) };
+            (step.filter(|v| *v > 0.0), params.passes <= 1)
+        }
+        CamOperation::Pocket { params, .. } => (len(&params.stepover), false),
+        CamOperation::Adaptive { params, .. } => (len(&params.stepover), false),
+        CamOperation::Face { params, .. } => (len(&params.stepover), false),
+        _ => (None, false),
+    };
+    let rz = cut.wall_rz.as_ref().and_then(len).filter(|_| matches!(op, CamOperation::Contour { .. }));
+    if ae.is_none() {
+        warnings.push("automatic feed: the width of the cut is not known (nothing is left to cut on the wall), the tool's hmax counts as the feed per tooth".into());
+    }
+    if rz.is_some() && !wall {
+        warnings.push("automatic feed: with side passes the roughness is not applied (the last pass cannot be told from the others)".into());
+    }
+    let Some(given) = len(&cut.feed) else { return path };
+    let data = solidcraft_machining::ChipFeed {
+        diameter: tool.diameter,
+        flutes: tool.flutes,
+        rpm: op_spindle(op, tool),
+        hmax,
+        ae,
+        rz: rz.filter(|_| wall),
+        given,
+        machine_max: super::machining_rough::machine(setup).0.max_feed,
+    };
+    if data.apply(&mut path) > 0 && data.solve().is_some_and(|f| f.by_roughness) {
+        warnings.push("automatic feed: the roughness of the wall sets the feed per tooth".into());
+    }
+    path
 }
 
 /// A warning when a pocket or contour runs with the whole cutter in the material: what is asked of it
@@ -1952,7 +2107,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     match op {
         CamOperation::Drill { params, geometry, .. } => {
-            let holes = picked_holes(s, setup, geometry)?;
+            let holes = limit_holes(s, setup, op, picked_holes(s, setup, geometry)?)?;
             let list: Vec<DrillHole> =
                 holes.iter().map(|h| DrillHole { x: h.x, y: h.y, top: h.top_z, bottom: h.floor_z, through: h.through }).collect();
             let params = engine_drill(s, params, op_spindle(op, tool))?;
@@ -1968,7 +2123,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             return Ok((path, Vec::new(), warnings));
         }
         CamOperation::Chamfer { params, geometry: CamGeometry::Holes { .. }, .. } => {
-            let holes = picked_holes(s, setup, op.geometry())?;
+            let holes = limit_holes(s, setup, op, picked_holes(s, setup, op.geometry())?)?;
             let params = engine_chamfer(s, params)?;
             let params = ChamferParams { side: Side::Inside, ..params };
             let mut tops: Vec<f64> = Vec::new();
@@ -2691,6 +2846,68 @@ mod tests {
         assert!(saved.get("stay_down").is_none() && saved.get("lift_height").is_none(), "defaults are not written: {saved}");
         let old_drill: CamDrillParams = serde_json::from_value(json!({"depth": {"mode": "bottom"}})).unwrap();
         assert_eq!(old_drill.output, CamDrillOutput::Cycle);
+    }
+
+    #[test]
+    fn a_limit_cuts_the_paths_off_and_the_feed_follows_hmax() {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "flutes": 4, "spindle_rpm": 3000, "feed": 1000, "plunge_feed": 200, "stepdown": 2, "hmax": 0.04}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 1, "stock": {"min": [0, 0, -4], "max": [60, 40, 0]}}));
+        let big = json!([[0, 0], [60, 0], [60, 40], [0, 40]]);
+        let (lo, hi) = (|v: &Value| v[0].as_f64().unwrap(), |v: &Value| v[1].as_f64().unwrap());
+        let extent = |paths: &Value| {
+            let mut e = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for op in paths["operations"].as_array().unwrap() {
+                assert!(op["error"].is_null(), "{op}");
+                for run in op["feed"].as_array().unwrap() {
+                    for p in run.as_array().unwrap() {
+                        e = (e.0.min(lo(p)), e.1.max(lo(p)), e.2.min(hi(p)), e.3.max(hi(p)));
+                    }
+                }
+            }
+            e
+        };
+        run(&mut s, "machining.op.pocket", json!({"setup": "Top", "name": "Free", "tool": 1, "outer": big, "stepover": 2.5, "bottom": -1}));
+        let free = extent(&run(&mut s, "machining.toolpaths", json!({"setup": "Top"})));
+        assert!(free.0 < 5.0 && free.1 > 55.0, "without a limit the pocket reaches its walls: {free:?}");
+        run(&mut s, "machining.op.remove", json!({"setup": "Top", "name": "Free"}));
+        // The tool centre stays inside 10..50 x 5..35 (the picked area, tool position "center").
+        run(
+            &mut s,
+            "machining.op.pocket",
+            json!({"setup": "Top", "name": "Limited", "tool": 1, "outer": big, "stepover": 2.5, "bottom": -1,
+                   "limit": {"outer": [[10, 5], [50, 5], [50, 35], [10, 35]], "tool": "center"}}),
+        );
+        let (x0, x1, y0, y1) = extent(&run(&mut s, "machining.toolpaths", json!({"setup": "Top"})));
+        assert!(x0 >= 10.0 - 0.02 && x1 <= 50.0 + 0.02 && y0 >= 5.0 - 0.02 && y1 <= 35.0 + 0.02, "{x0} {x1} {y0} {y1}");
+        assert!(x1 > 45.0 && y1 > 30.0, "the cut still reaches the limit: {x1} {y1}");
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        assert!(posted["readback"]["within"].as_bool().unwrap(), "read back: {}", posted["readback"]);
+        // The limit and the automatic feed are saved with the cut, and an old cut has neither.
+        let CamOperation::Pocket { cut, .. } = &s.doc.machining.setups[0].operations[0] else { panic!("not a pocket") };
+        assert!(cut.limit.as_ref().is_some_and(|l| l.tool == CamLimitTool::Center) && !cut.auto_feed);
+        let saved = serde_json::to_value(cut).unwrap();
+        assert_eq!(serde_json::from_value::<CamCut>(saved).unwrap(), *cut);
+        let old: CamCut = serde_json::from_value(json!({"bottom": "-4 mm", "stepdown": "2 mm"})).unwrap();
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(written.get("limit").is_none() && written.get("auto_feed").is_none() && written.get("wall_rz").is_none(), "{written}");
+        // A limit that leaves nothing, or a bad position, is refused.
+        assert!(s.execute("machining.op.pocket", &json!({"setup": "Top", "name": "Nowhere", "tool": 1, "outer": big, "bottom": -1, "limit": {"outer": [[100, 100], [110, 100], [110, 110]]}})).is_ok());
+        let nowhere = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        assert!(nowhere["operations"].as_array().unwrap().iter().any(|op| op["name"] == "Nowhere" && !op["error"].is_null()), "{nowhere}");
+        assert!(s.execute("machining.op.pocket", &json!({"setup": "Top", "name": "Bad", "tool": 1, "outer": big, "bottom": -1, "limit": {"outer": [[0, 0], [1, 0], [1, 1]], "tool": "left"}})).is_err());
+        // Automatic feed: a full slot takes hmax as the feed per tooth: 0.04 * 4 flutes * 3000 rpm = 480 mm/min.
+        run(&mut s, "machining.setup", json!({"name": "Feed", "work_offset": 2, "stock": {"min": [0, 0, -4], "max": [60, 40, 0]}}));
+        run(&mut s, "machining.op.contour", json!({"setup": "Feed", "name": "Wall", "tool": 1, "outer": big, "bottom": -1, "feed": 1000, "auto_feed": true, "rz": 6.3}));
+        let CamOperation::Contour { cut, .. } = &s.doc.machining.setups[1].operations[0] else { panic!("not a contour") };
+        assert!(cut.auto_feed && cut.wall_rz.as_ref().is_some_and(|e| e.as_str() == "0.0063 mm"), "{cut:?}");
+        let posted = run(&mut s, "machining.post", json!({"setup": "Feed"}));
+        let code = posted.to_string();
+        assert!(code.contains("F480"), "the wall is cut at the feed from hmax: {code}");
     }
 
     #[test]

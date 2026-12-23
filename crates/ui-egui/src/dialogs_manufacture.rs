@@ -122,6 +122,11 @@ impl OpKind {
         self.drills() || self == OpKind::Thread
     }
 
+    /// The feed can follow the cut: not for roughing (it works its feeds out itself), drilling and threads.
+    fn takes_auto_feed(self) -> bool {
+        matches!(self, OpKind::Face | OpKind::Contour | OpKind::Pocket | OpKind::Adaptive)
+    }
+
     fn takes_ramp(self) -> bool {
         matches!(self, OpKind::Contour | OpKind::Pocket)
     }
@@ -204,6 +209,23 @@ pub struct Operation {
     pub lift_at_feed: bool,
     /// Pocket and adaptive: clear around the picked outlines, inside the setup's stock.
     pub outside: bool,
+    /// The feed follows the tool's hmax (and the wall's Rz).
+    pub auto_feed: bool,
+    /// Where the tool stands to the limit: an index into inside, center, outside.
+    pub limit_tool: usize,
+}
+
+/// The limit's tool positions, by their command values.
+const LIMIT_TOOLS: [&str; 3] = ["inside", "center", "outside"];
+
+/// The index of the limit's faces among the inputs; the open edges come next, then the heights.
+pub(crate) fn limit_at(inputs: &[SelInput]) -> usize {
+    inputs.len().saturating_sub(levels::COUNT + 2)
+}
+
+/// The limit's two picks, kept before the heights' points.
+fn limit_inputs() -> Vec<SelInput> {
+    vec![SelInput::new("manufacture.limit", PLANAR_FACES, true), SelInput::new("manufacture.limit_open", EDGES, true)]
 }
 
 /// What a contour window holds for approach and departure.
@@ -479,6 +501,11 @@ impl Operation {
     }
 
     /// The tool's catalog feed per tooth: the chosen preset's, else the general one.
+    /// The chosen tool, or one of its cutting data for single materials, has an `hmax` of its own.
+    fn has_hmax(&self) -> bool {
+        self.tools.get(self.chosen).is_some_and(|t| t.real("hmax").is_some() || t.tool["presets"].as_array().is_some_and(|p| p.iter().any(|p| p["hmax"].as_f64().is_some())))
+    }
+
     fn catalog_fz(&self) -> Option<f64> {
         self.preset
             .checked_sub(1)
@@ -666,6 +693,8 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         lift_height: String::new(),
         lift_at_feed: false,
         outside: false,
+        auto_feed: false,
+        limit_tool: 0,
     };
     c.heights.refresh(&app.session, levels::params(app, &c, &[]));
     c.fill_from_tool();
@@ -675,7 +704,9 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         OpKind::Contour => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
+    inputs.extend(limit_inputs());
     inputs.extend(levels::inputs());
+    c.auto_feed = c.kind.takes_auto_feed() && c.has_hmax();
     Some((Kind::Manufacture(Box::new(c)), inputs))
 }
 
@@ -763,6 +794,8 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         lift_height: cut.lift_height.as_ref().map_or_else(String::new, |e| length(e.as_str())),
         lift_at_feed: cut.lift_at_feed,
         outside: false,
+        auto_feed: false,
+        limit_tool: 0,
     };
     match op {
         CamOperation::Drill { params, .. } => {
@@ -917,6 +950,27 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         let target = usize::from(kind == OpKind::Chamfer || !seed.same_diameter);
         inputs[target].items.extend(pick(&seed.face));
     }
+    inputs.extend(limit_inputs());
+    if let Some(limit) = &cut.limit {
+        let CamGeometry::Faces { faces: limit_faces } = &limit.geometry else { return Err(tr!(app, "manufacture.edit_faces_only").to_owned()) };
+        let at = inputs.len() - 2;
+        for face in limit_faces {
+            inputs[at].items.extend(pick(face));
+        }
+        for edge in &limit.open {
+            let at_edge = cad_values::Vec3::new(edge.at[0], edge.at[1], edge.at[2]);
+            inputs[at + 1].items.extend(crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at_edge, true).or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at_edge)));
+        }
+        c.limit_tool = match limit.tool {
+            solidcraft_engine::doc::machining::CamLimitTool::Inside => 0,
+            solidcraft_engine::doc::machining::CamLimitTool::Center => 1,
+            solidcraft_engine::doc::machining::CamLimitTool::Outside => 2,
+        };
+    }
+    c.auto_feed = cut.auto_feed;
+    if let Some(rz) = cut.wall_rz.as_ref().and_then(|e| s.doc.eval(e.as_str(), ValueKind::Length).ok()) {
+        c.leads.rz = plain(Some(rz * 1000.0));
+    }
     let mut points = levels::inputs();
     levels::refill(s, &cut.from, &mut points);
     inputs.extend(points);
@@ -947,8 +1001,9 @@ pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std
         main.label = if bosses { "manufacture.thread_bosses" } else { "manufacture.hole_faces" };
     }
     match c.tab {
-        GEOMETRY if bosses => std::iter::once(0..points.min(1)).collect(),
+        GEOMETRY if bosses => vec![0..points.min(1), points.saturating_sub(2)..points],
         GEOMETRY if !(c.kind == OpKind::Face && c.from_stock) && !c.on_part() => std::iter::once(0..points).collect(),
+        GEOMETRY => vec![points.saturating_sub(2)..points],
         HEIGHTS => c.heights.picked(c.kind).into_iter().map(|row| points + row..points + row + 1).collect(),
         _ => Vec::new(),
     }
@@ -1019,8 +1074,8 @@ fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs
             entered | tool_page(app, host, c)
         }
         TOOL => tool_page(app, host, c),
-        GEOMETRY if c.kind == OpKind::Rough => roughing::geometry_rows(app, host, c, inputs),
-        GEOMETRY => geometry_page(app, host, c, inputs),
+        GEOMETRY if c.kind == OpKind::Rough => roughing::geometry_rows(app, host, c, inputs) | limit_rows(app, host, c, inputs),
+        GEOMETRY => geometry_page(app, host, c, inputs) | limit_rows(app, host, c, inputs),
         HEIGHTS => {
             let entered = levels::rows(app, host, c, inputs);
             if c.kind.opening_heights() || matches!(c.kind, OpKind::Chamfer | OpKind::Rough) {
@@ -1154,6 +1209,9 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
     }
     if c.kind != OpKind::Drill {
         fields.push(Field::expr("manufacture_plunge_feed", tr!(app, "manufacture.plunge_feed"), &mut c.plunge_feed, "mm/min"));
+    }
+    if c.kind.takes_auto_feed() {
+        fields.push(Field::toggle("manufacture_auto_feed", tr!(app, "manufacture.auto_feed"), &mut c.auto_feed).with_help(tr!(app, "manufacture.auto_feed_help")));
     }
     fields.push(Field::toggle("manufacture_coolant", tr!(app, "manufacture.coolant"), &mut c.coolant));
     host.show(fields)
@@ -1307,6 +1365,15 @@ fn hole_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs
         c.drill.excluded.clear();
     }
     entered
+}
+
+/// The tool's place at the limit, once faces of the limit are picked.
+fn limit_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
+    if picked(inputs, limit_at(inputs)).is_empty() {
+        return false;
+    }
+    let labels = [tr!(app, "manufacture.limit_tool_inside"), tr!(app, "manufacture.limit_tool_center"), tr!(app, "manufacture.limit_tool_outside")];
+    host.show([Field::choice("manufacture_limit_tool", tr!(app, "manufacture.limit_tool"), &mut c.limit_tool, &labels).with_help(tr!(app, "manufacture.limit_help"))])
 }
 
 fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
@@ -1660,7 +1727,15 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         (None, OpKind::Tap) => return Err(tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.spindle")).to_owned()),
         // Roughing works its feeds out.
         (None, OpKind::Rough) => json!("600 mm"),
-        (None, _) => rate(cutting.vf, "", tr!(app, "manufacture.feed"))?,
+        // With the feed automatic, a feed per tooth left empty comes from the tool's hmax (a full slot).
+        (None, _) => match rate(cutting.vf, "", tr!(app, "manufacture.feed")) {
+            Ok(feed) => feed,
+            Err(err) if c.auto_feed => {
+                let from_hmax = tool.real("hmax").zip(cutting.n).zip(flutes).map(|((h, n), z)| h * f64::from(z) * n).filter(|v| *v > 0.0);
+                from_hmax.map(|v| json!(format!("{v} mm"))).ok_or(err)?
+            }
+            Err(err) => return Err(err),
+        },
     };
     let plunge = if matches!(c.kind, OpKind::Drill | OpKind::Tap | OpKind::Rough) { json!("200 mm") } else { rate(None, &c.plunge_feed, tr!(app, "manufacture.plunge_feed"))? };
     let mut params = json!({
@@ -1719,6 +1794,18 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         params["tip_offset"] = json!(length(&c.chamfer.tip_offset));
         params["angle"] = json!(angle(&c.chamfer.angle));
         params["side"] = json!(if c.side == 1 { "inside" } else { "outside" });
+    }
+    let limit_faces = picked(inputs, limit_at(inputs));
+    if !limit_faces.is_empty() {
+        let faces: Vec<Value> = limit_faces.into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
+        let open: Vec<Value> = picked_edges(inputs, limit_at(inputs) + 1).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
+        params["limit"] = json!({"faces": faces, "tool": LIMIT_TOOLS.get(c.limit_tool).copied().unwrap_or("inside"), "open": open});
+    }
+    if c.kind.takes_auto_feed() && c.auto_feed {
+        params["auto_feed"] = json!(true);
+        if c.kind == OpKind::Contour && let Some(um) = number(&c.leads.rz).filter(|v| *v > 0.0) {
+            params["rz"] = json!(um);
+        }
     }
     if c.kind == OpKind::Rough {
         roughing::write(app, c, &mut params)?;
