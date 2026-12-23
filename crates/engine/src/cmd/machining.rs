@@ -3419,12 +3419,13 @@ mod tests {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
         run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}));
-        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        // The work zero on the block's top, as a setup is made in practice: the pocket planner works from Z 0 down.
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 10]}));
         let edges = json!([[20, 0, 10], [40, 15, 10], [20, 30, 10], [0, 15, 10]]);
         run(
             &mut s,
             "machining.op.pocket",
-            json!({"setup": "Top", "name": "Area", "tool": 1, "body": "Block", "edges": edges, "clearance": 20, "retract": 12, "top": 10, "bottom": 8, "stepdown": 2, "stepover": 3}),
+            json!({"setup": "Top", "name": "Area", "tool": 1, "body": "Block", "edges": edges, "clearance": 10, "retract": 2, "top": 0, "bottom": -2, "stepdown": 2, "stepover": 3}),
         );
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
         let feed = shown["operations"][0]["feed"].as_array().unwrap();
