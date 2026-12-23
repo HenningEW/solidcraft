@@ -301,14 +301,19 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
                                 machine["post"].as_str().unwrap_or_default().to_owned(),
                                 machine["description"].as_str().unwrap_or_default().to_owned(),
                             ];
+                            // A cell's text covers the row and takes the click before the row's own
+                            // response sees it, so the cells report it too (as in the tool library).
+                            let (mut clicked, mut double_clicked) = (false, false);
                             let response = table.row(ui, &format!("machine:{id}"), selected.as_deref() == Some(id), |row| {
                                 for text in &cells {
-                                    row.cell(|ui| ui_kit::text(ui, text, ui_kit::Text::Cell));
+                                    let cell = row.cell(|ui| ui_kit::text(ui, text, ui_kit::Text::Cell));
+                                    clicked |= cell.clicked();
+                                    double_clicked |= cell.double_clicked();
                                 }
                             });
-                            if response.double_clicked() {
+                            if response.double_clicked() || double_clicked {
                                 edit_row = Some(id.to_owned());
-                            } else if response.clicked() {
+                            } else if response.clicked() || clicked {
                                 pick = Some(id.to_owned());
                             }
                         }
@@ -463,5 +468,43 @@ mod tests {
         let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
         assert_eq!(names, ["grbl", "haas", "linuxcnc", "mach3"]);
         assert!(posts["posts"][2]["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+
+    /// A listed machine of the library file comes back through the editor draft unchanged.
+    #[test]
+    fn manufacture_machines_library_machine_saves_unchanged_from_its_draft() {
+        let h = Harness::new();
+        let machine = json!({"id": "minifr-se", "name": "Minifräse", "description": "d", "post": "", "controller": "Mach3", "rotary_axes": ["B"],
+            "travel_x": 300.0, "travel_y": 400.0, "travel_z": 110.0, "max_spindle_rpm": 12000.0, "max_feed": 2000.0, "max_rapid": 2500.0,
+            "spindle_power": 0.3, "acceleration": null, "lookahead": null, "block_rate": null, "tool_positions": 0,
+            "coolants": {"flood": false, "mist": false, "air": false, "through_tool": false},
+            "technologies": {"milling": true, "turning": false, "cutting": false, "printing": false}});
+        let params = Draft::of(&machine).params(&h.app).unwrap();
+        assert_eq!((params["id"].as_str(), params["travel_y"].as_f64(), params["rotary_axes"].clone()), (Some("minifr-se"), Some(400.0), json!(["B"])));
+        assert!(params.get("acceleration").is_none() && params.get("lookahead").is_none() && params.get("tool_positions").is_none());
+    }
+
+    /// Clicking a machine's row (its cell text) selects it, and a double-click opens the editor.
+    #[test]
+    fn manufacture_machines_row_click_selects_and_double_click_edits() {
+        let mut h = Harness::new();
+        h.app.manufacture.machines = vec![
+            json!({"id": "a", "name": "Alpha mill", "rotary_axes": [], "coolants": {}}),
+            json!({"id": "b", "name": "Beta router", "rotary_axes": ["B"], "coolants": {}}),
+        ];
+        h.app.manufacture.machines_window = Some(Window { path: String::new(), selected: None, message: None, editor: None });
+        h.call("ui.workspace", json!({"workspace": "manufacture"}));
+        h.frames(4);
+        let selected = |h: &Harness| h.app.manufacture.machines_window.as_ref().and_then(|w| w.selected.clone());
+        let at = h.widget("Beta router").expect("the machine's row is on screen");
+        h.step(&json!({"click": at})).unwrap();
+        h.frames(2);
+        assert_eq!(selected(&h).as_deref(), Some("b"));
+        let at = h.widget("Alpha mill").expect("row");
+        h.step(&json!({"click": at, "double": true})).unwrap();
+        h.frames(2);
+        let window = h.app.manufacture.machines_window.as_ref().unwrap();
+        assert_eq!(window.selected.as_deref(), Some("a"));
+        assert_eq!(window.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Alpha mill"));
     }
 }
