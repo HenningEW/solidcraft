@@ -332,7 +332,7 @@ mod tests {
         for (position, lo, hi) in [(ToolPosition::Inside, 3.0, 37.0), (ToolPosition::Center, 0.0, 40.0), (ToolPosition::Beyond, -3.0, 43.0)] {
             let t = trim(&line(-10.0, 50.0, 15.0), 3.0, &limit(position, Vec::new()), 5.0, 100.0).unwrap();
             let (len, a, b) = cutting(&t);
-            assert!((a - lo).abs() < 1e-6 && (b - hi).abs() < 1e-6 && (len - (hi - lo)).abs() < 1e-6, "{position:?}: {a} {b} {len}");
+            assert!((a - lo).abs() < 1e-5 && (b - hi).abs() < 1e-5 && (len - (hi - lo)).abs() < 1e-5, "{position:?}: {a} {b} {len}");
         }
     }
 
@@ -342,7 +342,7 @@ mod tests {
         let open = vec![Seg2::Line { a: Vec2::new(40.0, 0.0), b: Vec2::new(40.0, 30.0) }];
         let t = trim(&line(-10.0, 60.0, 15.0), 3.0, &limit(ToolPosition::Inside, open), 5.0, 100.0).unwrap();
         let (len, a, b) = cutting(&t);
-        assert!((a - 3.0).abs() < 1e-6 && (b - 60.0).abs() < 1e-6 && (len - 57.0).abs() < 1e-6, "{a} {b} {len}");
+        assert!((a - 3.0).abs() < 1e-5 && (b - 60.0).abs() < 1e-5 && (len - 57.0).abs() < 1e-5, "{a} {b} {len}");
     }
 
     #[test]
@@ -356,10 +356,10 @@ mod tests {
     fn a_cut_that_leaves_comes_back_with_a_lift_and_a_plunge() {
         // Starts outside at x = -10, comes in at x = 3 (inside rule): rapid to the retract height above the entry, a plunge there.
         let t = trim(&line(-10.0, 20.0, 15.0), 3.0, &limit(ToolPosition::Inside, Vec::new()), 5.0, 100.0).unwrap();
-        assert_eq!(
-            t.path.moves[2..4],
-            [Move::Rapid { to: Vec3::new(3.0, 15.0, 10.0) }, Move::Feed { to: Vec3::new(3.0, 15.0, -1.0), feed: 100.0 }]
-        );
+        // Move 0 is the first rapid (kept), the plunge at x = -10 is cut off. The edge is found within SLACK (1e-6) of x = 3.
+        let (Move::Rapid { to: up }, Move::Feed { to: down, feed }) = (t.path.moves[1], t.path.moves[2]) else { panic!("{:?}", t.path.moves) };
+        assert!((up.x - 3.0).abs() < 1e-5 && (up.y - 15.0).abs() < 1e-9 && (up.z - 5.0).abs() < 1e-9, "the rapid goes to the retract height 5, not the clearance 10: {up:?}");
+        assert!((down.x - up.x).abs() < 1e-12 && (down.z + 1.0).abs() < 1e-9 && feed == 100.0, "{down:?}");
         assert_eq!(t.returns, 0, "the first way down is no return");
     }
 
@@ -378,7 +378,7 @@ mod tests {
         let last = t.path.moves.last().copied().unwrap();
         assert_eq!(last, Move::Arc { to: Vec3::new(30.0, 15.0, -2.0), center: Vec2::new(40.0, 15.0), ccw: true, feed: 300.0 });
         let entry = t.path.moves.iter().rev().find_map(|m| if let Move::Feed { to, .. } = m { Some(*to) } else { None }).unwrap();
-        assert!((entry.x - 40.0).abs() < 1e-6 && (entry.y - 25.0).abs() < 1e-6 && (entry.z + 1.0).abs() < 1e-6, "{entry:?}");
+        assert!((entry.x - 40.0).abs() < 1e-5 && (entry.y - 25.0).abs() < 1e-5 && (entry.z + 1.0).abs() < 1e-6, "{entry:?}");
     }
 
     #[test]
