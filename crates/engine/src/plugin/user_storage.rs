@@ -21,6 +21,18 @@ pub fn settings_dir() -> Option<PathBuf> {
         let path = PathBuf::from(path);
         return path.is_absolute().then_some(path);
     }
+    native_settings_dir()
+}
+
+/// The engine's own tests run commands that save to the user's libraries (the tool, machine and material
+/// lists) with hostile names; they must never reach the folder of whoever runs them.
+#[cfg(test)]
+fn native_settings_dir() -> Option<PathBuf> {
+    Some(solidcraft_io::vfs::temp_dir().join(format!("solidcraft-test-settings-{}", std::process::id())))
+}
+
+#[cfg(not(test))]
+fn native_settings_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("SolidCraft/data"))
     } else if cfg!(target_os = "macos") {
