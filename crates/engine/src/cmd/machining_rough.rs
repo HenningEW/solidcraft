@@ -106,7 +106,7 @@ pub(super) fn default_stepdown(s: &Session, setup: &CamSetup, tool: &Tool) -> Ex
 
 /// What the setup's machine can do.
 pub(super) fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f64>) {
-    let Some(m) = setup.machine.as_deref().and_then(super::machining_machines::find) else { return Default::default() };
+    let Some(m) = super::machining_machines::for_setup(setup) else { return Default::default() };
     (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
 }
 
@@ -116,7 +116,7 @@ pub(super) fn lookahead(setup: &CamSetup) -> Option<(u32, f64, f64)> {
     if let Some(forced) = tests::FORCED.with(std::cell::Cell::get) {
         return forced;
     }
-    let m = setup.machine.as_deref().and_then(super::machining_machines::find)?;
+    let m = super::machining_machines::for_setup(setup)?;
     // Thinned when the lookahead or the block rate is known (one is enough); neither: not at all.
     if m.lookahead.is_none() && m.block_rate.is_none() {
         return None;

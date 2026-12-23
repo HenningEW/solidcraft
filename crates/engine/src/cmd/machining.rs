@@ -11,7 +11,7 @@ use solidcraft_machining::{Coolant, SidePasses,
     readback,
 };
 use solidcraft_machining_js::JsPost;
-use solidcraft_doc::machining::{
+use solidcraft_doc::machining::{DataSource, 
     CamAdaptiveParams, CamChamferParams, CamClearRegion, CamDrillOutput, CamCompensation, CamContourParams, CamCut, CamLead, CamLeadKind, CamPathSide, CamDepthMode, CamDrillCycle, CamDrillParams, CamFaceParams, CamEdgeRef, CamFaceRef,
     CamFaceStrategy, CamGeometry, CamHeightFrom, CamHolePoint, CamHoleSeed, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS, MAX_SETUPS,
     MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, WorkCoordinateSystem, default_adaptive_params, default_chamfer_params, default_contour_params, default_cut,
@@ -321,6 +321,14 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`machine` must be a name or null")),
         None => existing.as_ref().and_then(|e| e.machine.clone()),
     };
+    // The machine's data is copied into the design when the machine is chosen; later saves keep the
+    // design's copy (the list is not allowed to change it silently).
+    let kept = existing.as_ref().filter(|e| e.machine == setup.machine && e.machine_data.as_ref().is_some_and(|m| Some(&m.id) == setup.machine.as_ref()));
+    (setup.machine_data, setup.machine_source) = match (&setup.machine, kept) {
+        (None, _) => (None, Default::default()),
+        (Some(_), Some(e)) => (e.machine_data.clone(), e.machine_source),
+        (Some(id), None) => (super::machining_machines::find(id), Default::default()),
+    };
     setup.post = match p.get("post") {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Some(Value::Null) => None,
@@ -337,6 +345,12 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Null) => None,
         Some(_) => return Err(bad(cmd, "`material` must be a material's name, a material or null")),
         None => existing.as_ref().and_then(|e| e.material.clone()),
+    };
+    setup.material_source = match (&setup.material, &existing) {
+        (None, _) => Default::default(),
+        (Some(m), Some(e)) if e.material.as_ref() == Some(m) => e.material_source,
+        (Some(m), _) if super::machining_materials::library().materials.iter().any(|x| x == m) => Default::default(),
+        (Some(_), _) => DataSource::File,
     };
     setup.hardness = match p.get("hardness") {
         Some(Value::Null) => None,
@@ -1248,7 +1262,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             let named = str_(p, "post").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
             let name = named
                 .or_else(|| setup.post.clone())
-                .or_else(|| setup.machine.as_deref().and_then(super::machining_machines::find).map(|m| m.post).filter(|n| !n.is_empty()))
+                .or_else(|| super::machining_machines::for_setup(&setup).map(|m| m.post).filter(|n| !n.is_empty()))
                 .unwrap_or_else(|| DEFAULT_POST.to_string());
             resolve_post(cmd, &s.doc.machining, str_(p, "posts_dir"), &name)?
         }
@@ -2382,6 +2396,10 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             "axes": {"x": setup.wcs.x_axis, "y": setup.wcs.y_axis, "z": setup.wcs.z_axis()},
         },
         "machine": setup.machine,
+        "machine_data": setup.machine_data,
+        "machine_source": setup.machine_source,
+        "material_source": setup.material_source,
+        "library": super::machining_machines::library_state(setup),
         "post": setup.post,
         "post_opts": setup.post_opts,
         "material": setup.material,

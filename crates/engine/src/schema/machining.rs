@@ -198,6 +198,20 @@ pub struct MachinesRemoveParams {
     pub id: String,
 }
 
+/// Update the library copies kept in a setup.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SetupRefreshParams {
+    /// The setup's name.
+    pub setup: String,
+    /// Update the machine copy (both are updated when neither is given).
+    #[serde(default)]
+    pub machine: Option<bool>,
+    /// Update the material copy.
+    #[serde(default)]
+    pub material: Option<bool>,
+}
+
 /// The machine list.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct MachinesResult {

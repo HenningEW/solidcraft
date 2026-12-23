@@ -1,0 +1,12 @@
+{
+  "en": {
+    "manufacture.machine_differs": "The machine list has another entry for this machine. The setup keeps the data stored in the design; update it with \"Update Setup from Library\" (machining.setup.refresh_library).",
+    "manufacture.machine_not_in_library": "This machine is not in the machine list on this computer. The setup calculates with the machine data stored in the design.",
+    "manufacture.material_differs": "The material library has another entry for this material. The setup keeps the data stored in the design."
+  },
+  "de": {
+    "manufacture.machine_differs": "Bibliothek weicht ab: Die Maschinenliste hat einen anderen Eintrag für diese Maschine. Das Setup behält die im Design gespeicherten Daten; mit „Setup aus Bibliothek aktualisieren“ (machining.setup.refresh_library) übernimmst du den Bibliotheksstand.",
+    "manufacture.machine_not_in_library": "Diese Maschine steht nicht in der Maschinenliste dieses Rechners. Das Setup rechnet mit den im Design gespeicherten Maschinendaten.",
+    "manufacture.material_differs": "Bibliothek weicht ab: Die Materialbibliothek hat einen anderen Eintrag für dieses Material. Das Setup behält die im Design gespeicherten Daten."
+  }
+}

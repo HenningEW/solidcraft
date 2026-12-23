@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
-use solidcraft_machining::{Material, Post, Tool};
+use solidcraft_machining::{Machine, Material, Post, Tool};
 use solidcraft_geom::prelude::*;
 
 use crate::{DocError, Expr, ProfileSel, Result};
@@ -173,8 +173,36 @@ pub struct CamSetup {
     /// The workpiece's Brinell hardness (HB). Absent: the one the material's cutting data is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardness: Option<f64>,
+    /// The machine the setup was worked out with, a copy of the machine list's entry (axes, travel,
+    /// spindle, feed, lookahead and block rate). Calculation uses this copy, not the list, so the
+    /// design gives the same result on a computer that lacks the machine. Absent in older designs
+    /// (then the list's entry is used) and when the list had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_data: Option<Machine>,
+    /// Where `machine_data` came from. Written only when not the library.
+    #[serde(default, skip_serializing_if = "DataSource::is_library")]
+    pub machine_source: DataSource,
+    /// Where `material` came from. Written only when not the library.
+    #[serde(default, skip_serializing_if = "DataSource::is_library")]
+    pub material_source: DataSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<CamOperation>,
+}
+
+/// Where the copy of a library entry in a setup comes from: a library (a later shared or cloud one
+/// would be named here too) or the design itself (made or changed in the file).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataSource {
+    #[default]
+    Library,
+    File,
+}
+
+impl DataSource {
+    pub fn is_library(&self) -> bool {
+        *self == DataSource::Library
+    }
 }
 
 fn one() -> u8 {
@@ -222,6 +250,9 @@ impl CamSetup {
             post: None,
             material: None,
             hardness: None,
+            machine_data: None,
+            machine_source: DataSource::Library,
+            material_source: DataSource::Library,
             operations: Vec::new(),
         }
     }
@@ -256,6 +287,9 @@ impl CamSetup {
         }
         if let Some(material) = &self.material {
             material.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
+        }
+        if let Some(machine) = &self.machine_data {
+            machine.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
         }
         if self.hardness.is_some_and(|h| !(10.0..=1000.0).contains(&h)) {
             return Err(DocError::Invalid("the workpiece hardness must be 10 to 1000 HB".into()));
