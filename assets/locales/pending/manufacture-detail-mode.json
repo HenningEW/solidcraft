@@ -1,0 +1,34 @@
+{
+  "en": {
+    "manufacture.library.material_carbide": "Solid carbide",
+    "manufacture.library.material_hss": "High speed steel",
+    "manufacture.library.overhang": "Reach out of the holder (empty: flutes)",
+    "manufacture.library.tool_material": "Cutter material",
+    "manufacture.max_deflection": "Largest bend of the cutter",
+    "manufacture.max_deflection_help": "How far the cutter may bend sideways under the cutting force. Empty: 0.01 mm. The engagement and then the feed are made smaller until it holds.",
+    "manufacture.mode": "Mode",
+    "manufacture.mode_detail": "Detail",
+    "manufacture.mode_help": "Simple shows a few fields and the sliders; the rest is worked out from the machine, the material and the tool. Detail shows every field; an empty one is worked out too.",
+    "manufacture.mode_simple": "Simple",
+    "manufacture.note_bend_angle": "Limited by the stiffness of the cutter: the width of cut was made smaller.",
+    "manufacture.note_bend_exceeded": "The cutter bends more than allowed. Shorten its reach, take a smaller depth per pass or allow more bend.",
+    "manufacture.note_bend_feed": "Limited by the stiffness of the cutter: the width of cut and the feed per tooth were made smaller.",
+    "manufacture.rough_bend": "Bend of the cutter: {bend} mm (limit {limit} mm)"
+  },
+  "de": {
+    "manufacture.library.material_carbide": "Vollhartmetall",
+    "manufacture.library.material_hss": "Schnellarbeitsstahl",
+    "manufacture.library.overhang": "Auskragung (leer: Schneidenlänge)",
+    "manufacture.library.tool_material": "Werkzeugwerkstoff",
+    "manufacture.max_deflection": "Größte Durchbiegung des Fräsers",
+    "manufacture.max_deflection_help": "Wie weit sich der Fräser unter der Schnittkraft seitlich biegen darf. Leer: 0,01 mm. Seitliche Zustellung und danach der Vorschub werden verkleinert, bis es hält.",
+    "manufacture.mode": "Modus",
+    "manufacture.mode_detail": "Detail",
+    "manufacture.mode_help": "Einfach zeigt wenige Felder und die Regler; der Rest wird aus Maschine, Werkstoff und Werkzeug errechnet. Detail zeigt alle Felder; ein leeres Feld wird ebenfalls errechnet.",
+    "manufacture.mode_simple": "Einfach",
+    "manufacture.note_bend_angle": "Begrenzt durch die Steifigkeit des Fräsers: die seitliche Zustellung wurde kleiner gemacht.",
+    "manufacture.note_bend_exceeded": "Der Fräser biegt sich stärker als erlaubt. Auskragung kürzen, weniger Zustellung in der Tiefe oder mehr Durchbiegung erlauben.",
+    "manufacture.note_bend_feed": "Begrenzt durch die Steifigkeit des Fräsers: seitliche Zustellung und Vorschub pro Zahn wurden kleiner gemacht.",
+    "manufacture.rough_bend": "Durchbiegung des Fräsers: {bend} mm (Grenze {limit} mm)"
+  }
+}

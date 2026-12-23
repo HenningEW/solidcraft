@@ -49,6 +49,7 @@ mod readback;
 mod rough;
 pub mod silhouette;
 mod skeleton;
+mod stiffness;
 mod thin;
 mod thread;
 mod tool;
@@ -82,6 +83,7 @@ pub use post::{CommentStyle, LineNumbers, Post, Units};
 pub use program::{MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback};
 pub use thin::{ThinLimits, Thinned, thin_path};
+pub use stiffness::{CORE, MAX_DEFLECTION, ToolMaterial, core_moment, deflection, force_limit, stiffness};
 pub use tool::{CuttingPreset, MAX_PRESETS, Tool, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -100,7 +100,7 @@ fn the_tool_library_keeps_its_tools_in_a_file() {
         input_schema_for::<LibrarySaveToolParams>(),
         &[
             "coolant", "corner_radius", "cutting_speed", "description", "diameter", "entry_angle", "entry_feed_per_tooth", "entry_speed", "feed", "feed_per_tooth", "flute_length", "flutes", "kind", "neck_diameter", "neck_length", "number",
-            "overall_length", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "thread_teeth", "tip_angle", "tip_diameter",
+            "overall_length", "overhang", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "thread_teeth", "tip_angle", "tip_diameter", "tool_material",
         ],
     );
     assert_keys(input_schema_for::<LibraryRemoveToolParams>(), &["number", "path"]);

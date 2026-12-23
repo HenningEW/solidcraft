@@ -12,6 +12,7 @@ use crate::clear::ClearParams;
 use crate::cutting::{feed_rate, spindle_speed};
 use crate::load::{engagement_for, mean_chip};
 use crate::material::{Material, MaterialGroup};
+use crate::stiffness::{MAX_DEFLECTION, deflection};
 use crate::tool::{CuttingPreset, Tool};
 use crate::{CamError, Result, invalid};
 
@@ -45,6 +46,8 @@ pub struct Typed {
     pub entry_angle: Option<f64>,
     /// The largest engagement angle (radians).
     pub angle: Option<f64>,
+    /// How far the cutter may bend sideways (mm); absent: [`MAX_DEFLECTION`].
+    pub max_deflection: Option<f64>,
 }
 
 /// Something about the data the user should know.
@@ -67,6 +70,12 @@ pub enum AutoNote {
     NoForce,
     /// The pass is deeper than the flutes.
     DeeperThanFlutes,
+    /// The cutter would bend more than allowed: the engagement was made smaller.
+    DeflectionAngle,
+    /// Even the smallest engagement bent it too much: the feed per tooth was lowered as well.
+    DeflectionFeed,
+    /// It bends more than allowed and nothing could be changed (values were typed).
+    DeflectionExceeded,
 }
 
 /// Cutting data for roughing.
@@ -90,6 +99,10 @@ pub struct AutoData {
     pub force: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<f64>,
+    /// How far the cutter bends under that force (mm), and the limit it was held to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deflection: Option<f64>,
+    pub deflection_limit: f64,
     pub entry_speed: f64,
     pub entry_rpm: f64,
     pub entry_feed_per_tooth: f64,
@@ -159,7 +172,7 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     let tooth = |feed: Option<f64>, n: Option<f64>| feed.zip(turning(n)).and_then(|(f, n)| crate::cutting::feed_per_tooth(f, tool.flutes, n));
     let listed = preset.and_then(|p| p.feed_per_tooth.or_else(|| tooth(p.feed, p.spindle_rpm))).or(tool.feed_per_tooth).or_else(|| tooth(tool.feed, tool.spindle_rpm));
     let at_half = mean_chip(1.0, FRAC_PI_2);
-    let feed_per_tooth = match (typed.feed_per_tooth, listed) {
+    let mut feed_per_tooth = match (typed.feed_per_tooth, listed) {
         (Some(v), _) | (None, Some(v)) => v,
         (None, None) => {
             let start = start.ok_or_else(|| CamError::Invalid("the tool has no feed per tooth: enter one in the tool library, or choose a material in the setup".into()))?;
@@ -183,16 +196,49 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     if start.is_none() && depth > 3.0 * d {
         angle = angle.min(engagement_for((0.5 * d * (1.0 - angle.cos())) * (3.0 * d / depth), 0.5 * d));
     }
-    let chip = feed_per_tooth * at_half * params.chip();
+    let mut chip = feed_per_tooth * at_half * params.chip();
     let turned = |rpm: f64| std::f64::consts::PI * d * rpm / 1000.0;
-    let asks = |angle: f64, rpm: f64| {
-        let force = material?.force(chip, angle, tool.flutes, depth)?;
+    let force_at = |chip: f64, angle: f64| material?.force(chip, angle, tool.flutes, depth);
+    let asks = |chip: f64, angle: f64, rpm: f64| {
+        let force = force_at(chip, angle)?;
         Some((force, Material::power(force, turned(rpm))))
     };
-    if material.is_some() && asks(angle, rpm).is_none() {
+    // The cutter bends sideways under the cutting force: first a smaller engagement, then a thinner chip.
+    let limit = typed.max_deflection.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(MAX_DEFLECTION);
+    let (tool_material, length) = (tool.tool_material.unwrap_or_default(), tool.free_length());
+    let bends = |chip: f64, angle: f64| force_at(chip, angle).and_then(|f| deflection(tool_material, d, length, f));
+    if bends(chip, angle).is_some_and(|b| b > limit) {
+        if typed.angle.is_none() {
+            // The force grows with the angle: bisect the largest one that holds.
+            let (mut lo, mut hi) = (0.0, angle);
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi);
+                if bends(chip, mid).is_some_and(|b| b > limit) { hi = mid } else { lo = mid }
+            }
+            angle = lo.max(LEAST_ANGLE.min(angle));
+            notes.push(AutoNote::DeflectionAngle);
+        }
+        if typed.feed_per_tooth.is_none() && bends(chip, angle).is_some_and(|b| b > limit) {
+            // The force grows with the chip: bisect the largest chip that holds, not below the rubbing limit.
+            let (mut lo, mut hi) = (0.0, chip);
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi);
+                if bends(mid, angle).is_some_and(|b| b > limit) { hi = mid } else { lo = mid }
+            }
+            let least = LEAST_FEED * d * at_half * params.chip();
+            let held = lo.max(least).min(chip);
+            feed_per_tooth *= held / chip;
+            chip = held;
+            notes.push(AutoNote::DeflectionFeed);
+        }
+        if bends(chip, angle).is_some_and(|b| b > limit * (1.0 + 1e-9)) {
+            notes.push(AutoNote::DeflectionExceeded);
+        }
+    }
+    if material.is_some() && asks(chip, angle, rpm).is_none() {
         notes.push(AutoNote::NoForce);
     }
-    if let (Some((_, power)), Some(spindle)) = (asks(angle, rpm), limits.power)
+    if let (Some((_, power)), Some(spindle)) = (asks(chip, angle, rpm), limits.power)
         && power > POWER * spindle
     {
         // The force grows with the angle: a smaller one first, then a slower spindle.
@@ -200,7 +246,7 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
         if typed.angle.is_none() {
             angle = (angle * POWER * spindle / power).max(LEAST_ANGLE.min(angle));
         }
-        if let Some((_, power)) = asks(angle, rpm)
+        if let Some((_, power)) = asks(chip, angle, rpm)
             && power > POWER * spindle
         {
             rpm *= POWER * spindle / power;
@@ -233,7 +279,7 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     // The feed per tooth counts at the cutter's edge; its centre runs on a smaller circle (0.8 and
     // 1.8 cutter radii in a bore of 1.8 diameters).
     let entry_feed = feed_rate(entry_feed_per_tooth, tool.flutes, entry_rpm).ok_or_else(|| CamError::Invalid("the entry's feed must be above 0".into()))? * 0.8 / 1.8;
-    let found = asks(angle, rpm);
+    let found = asks(chip, angle, rpm);
     Ok(AutoData {
         speed: turned(rpm),
         rpm,
@@ -244,6 +290,8 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
         chip,
         force: found.map(|f| f.0),
         power: found.map(|f| f.1),
+        deflection: bends(chip, angle),
+        deflection_limit: limit,
         entry_speed: turned(entry_rpm),
         entry_rpm,
         entry_feed_per_tooth,
@@ -257,6 +305,7 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
 mod tests {
     use super::*;
     use crate::material::MaterialLibrary;
+    use crate::stiffness::ToolMaterial;
     use crate::tool::ToolKind;
 
     fn tool() -> Tool {
@@ -275,7 +324,9 @@ mod tests {
         let library = MaterialLibrary::default();
         let (c45, v2a) = (library.find("C45"), library.find("1.4301"));
         assert!(c45.is_some() && v2a.is_some());
-        let at = |m, hb, pace, limits: &MachineLimits| rough_data(&tool(), m, hb, pace, 15.0, &Typed::default(), limits).unwrap();
+        // The bend limit is its own test below: here the cutter may bend freely.
+        let loose = Typed { max_deflection: Some(10.0), ..Default::default() };
+        let at = |m, hb, pace, limits: &MachineLimits| rough_data(&tool(), m, hb, pace, 15.0, &loose, limits).unwrap();
         let free = MachineLimits::default();
         let (slow, mid, fast) = (at(c45, None, 0.0, &free), at(c45, None, 0.5, &free), at(c45, None, 1.0, &free));
         assert!((slow.speed - 150.0).abs() < 1e-6 && slow.speed < mid.speed && mid.speed < fast.speed, "{} {} {}", slow.speed, mid.speed, fast.speed);
@@ -299,5 +350,37 @@ mod tests {
         let bare = Tool::new(1, ToolKind::FlatEndmill, 10.0, 30.0);
         assert!(rough_data(&bare, None, None, 0.5, 10.0, &Typed::default(), &free).is_err());
         assert!(rough_data(&bare, c45, None, 0.5, 10.0, &Typed::default(), &free).unwrap().notes.contains(&AutoNote::FromMaterial));
+    }
+
+    /// The force that bends Ø10 carbide at 30 mm by 0.01 mm is 0.01·3·600000·64π/30³ = 134.04 N (see
+    /// `stiffness`): a fast pace asks for more, so the engagement is made smaller until the force is
+    /// that; a longer reach, steel or a tighter limit allow less; a typed limit or angle is kept.
+    #[test]
+    fn the_cutter_is_held_to_the_allowed_bend() {
+        let library = MaterialLibrary::default();
+        let c45 = library.find("C45");
+        let free = MachineLimits::default();
+        let run = |tool: &Tool, typed: &Typed| rough_data(tool, c45, None, 1.0, 5.0, typed, &free).unwrap();
+        let wide = run(&tool(), &Typed { max_deflection: Some(1.0), ..Default::default() });
+        assert!(wide.force.unwrap() > 134.04 && !wide.notes.contains(&AutoNote::DeflectionAngle), "{wide:?}");
+        let held = run(&tool(), &Typed::default());
+        assert!(held.notes.contains(&AutoNote::DeflectionAngle) && !held.notes.contains(&AutoNote::DeflectionFeed), "{held:?}");
+        assert!((held.force.unwrap() - 134.04).abs() < 0.1 && (held.deflection.unwrap() - 0.01).abs() < 1e-5 && held.angle < wide.angle, "{held:?}");
+        assert!((held.deflection_limit - 0.01).abs() < 1e-12);
+        // Half the stiffness at 30·2^(1/3) mm: not exactly testable by hand, so by ratio of the forces held.
+        let mut long = tool();
+        long.overhang = Some(60.0);
+        let weak = run(&long, &Typed::default());
+        assert!((weak.force.unwrap() - 134.04 / 8.0).abs() < 0.5, "{weak:?}");
+        let mut steel = tool();
+        steel.tool_material = Some(ToolMaterial::Hss);
+        assert!((run(&steel, &Typed::default()).force.unwrap() - 134.04 * 0.35).abs() < 0.2);
+        // A deep pass asks so much that even the smallest engagement bends it too far: the chip gets thinner.
+        let deep = rough_data(&tool(), c45, None, 1.0, 15.0, &Typed::default(), &free).unwrap();
+        assert!((deep.angle - LEAST_ANGLE).abs() < 1e-12 && deep.notes.contains(&AutoNote::DeflectionFeed), "{deep:?}");
+        assert!((deep.force.unwrap() - 134.04).abs() < 0.1 && deep.feed_per_tooth < 0.05, "{deep:?}");
+        // A typed angle stays; what cannot be held is said.
+        let typed = run(&tool(), &Typed { angle: Some(1.5), feed_per_tooth: Some(0.05), ..Default::default() });
+        assert!((typed.angle - 1.5).abs() < 1e-12 && typed.notes.contains(&AutoNote::DeflectionExceeded), "{typed:?}");
     }
 }

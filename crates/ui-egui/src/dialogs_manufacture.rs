@@ -202,6 +202,8 @@ pub struct Operation {
     pub stay_down: bool,
     pub lift_height: String,
     pub lift_at_feed: bool,
+    /// Every field is shown (detail) or only the few that matter (simple).
+    pub detail: bool,
     /// Pocket and adaptive: clear around the picked outlines, inside the setup's stock.
     pub outside: bool,
 }
@@ -665,6 +667,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         stay_down: false,
         lift_height: String::new(),
         lift_at_feed: false,
+        detail: false,
         outside: false,
     };
     c.heights.refresh(&app.session, levels::params(app, &c, &[]));
@@ -762,6 +765,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         stay_down: cut.stay_down,
         lift_height: cut.lift_height.as_ref().map_or_else(String::new, |e| length(e.as_str())),
         lift_at_feed: cut.lift_at_feed,
+        detail: cut.detail,
         outside: false,
     };
     match op {
@@ -999,7 +1003,9 @@ impl Operation {
 /// The rows of the page the strip shows, top to bottom.
 pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     c.normalise_decimals();
-    let entered = rows_page(app, host, c, inputs);
+    let modes = [tr!(app, "manufacture.mode_simple"), tr!(app, "manufacture.mode_detail")];
+    let mut entered = host.show([Field::binary("manufacture_detail", tr!(app, "manufacture.mode"), &mut c.detail, modes).with_help(tr!(app, "manufacture.mode_help"))]);
+    entered |= rows_page(app, host, c, inputs);
     c.normalise_decimals();
     entered
 }
@@ -1023,7 +1029,7 @@ fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs
         GEOMETRY => geometry_page(app, host, c, inputs),
         HEIGHTS => {
             let entered = levels::rows(app, host, c, inputs);
-            if c.kind.opening_heights() || matches!(c.kind, OpKind::Chamfer | OpKind::Rough) {
+            if c.kind.opening_heights() || matches!(c.kind, OpKind::Chamfer | OpKind::Rough) || !c.detail {
                 return entered;
             }
             entered
@@ -1134,13 +1140,16 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
         (Some(_), None) => Some(tr!(app, "manufacture.rz_no_catalog").to_owned()),
         _ => None,
     };
+    let detail = c.detail;
     let mut fields = vec![
         Field::expr("manufacture_cutting_speed", &labels[0], &mut c.cut.vc.text, "m/min"),
         Field::expr("manufacture_feed_per_tooth", &labels[1], &mut c.cut.fz.text, "mm"),
-        Field::expr("manufacture_spindle", &labels[2], &mut c.cut.n.text, "rpm"),
-        Field::expr("manufacture_feed", &labels[3], &mut c.cut.vf.text, "mm/min"),
     ];
-    if c.kind == OpKind::Contour {
+    if detail {
+        fields.push(Field::expr("manufacture_spindle", &labels[2], &mut c.cut.n.text, "rpm"));
+        fields.push(Field::expr("manufacture_feed", &labels[3], &mut c.cut.vf.text, "mm/min"));
+    }
+    if c.kind == OpKind::Contour && detail {
         fields.insert(2, Field::expr("manufacture_rz", tr!(app, "manufacture.rz"), &mut c.leads.rz, "µm").with_help(tr!(app, "manufacture.rz_help")));
     }
     if let Some(note) = &held {
@@ -1152,7 +1161,7 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
     if let Some(warning) = &too_fast {
         fields.push(Field::warning("manufacture_spindle_limit", warning));
     }
-    if c.kind != OpKind::Drill {
+    if c.kind != OpKind::Drill && detail {
         fields.push(Field::expr("manufacture_plunge_feed", tr!(app, "manufacture.plunge_feed"), &mut c.plunge_feed, "mm/min"));
     }
     let shown = host.show(fields);
@@ -1591,8 +1600,11 @@ fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bo
     if c.kind.takes_stepover() {
         fields.push(Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover, "").with_help(tr!(app, "manufacture.stepover_help")));
     }
-    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
-    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, "0 mm"));
+    if !c.detail {
+        return host.show(fields);
+    }
+    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "0 mm").with_help(tr!(app, "manufacture.stock_axial_help")));
     if c.kind == OpKind::Contour {
         let l = &mut c.leads;
         let several = number(&l.passes).is_some_and(|n| n > 1.0);
@@ -1626,18 +1638,35 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> 
     }
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
     let mut fields = vec![Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions)];
-    if c.kind.takes_ramp() {
+    if c.kind.takes_ramp() && c.detail {
         fields.push(Field::expr("manufacture_ramp", tr!(app, "manufacture.ramp_angle"), &mut c.ramp_angle, "").with_help(tr!(app, "manufacture.ramp_angle_help")));
     }
-    fields.push(Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, ""));
+    if c.detail {
+        fields.push(Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, "0.01 mm"));
+    }
     if matches!(c.kind, OpKind::Pocket | OpKind::Adaptive) {
         fields.push(Field::toggle("manufacture_outside", tr!(app, "manufacture.clear_outside"), &mut c.outside).with_help(tr!(app, "manufacture.clear_outside_help")));
     }
     let mut entered = host.show(fields);
-    if c.kind == OpKind::Contour {
+    if c.kind == OpKind::Contour && c.detail {
         entered |= lead_fields(app, host, c);
     }
     entered
+}
+
+/// An empty detail field is the automatic value: `default` stands in for it.
+pub(crate) fn or_value(text: &str, default: &str) -> String {
+    if text.trim().is_empty() { default.to_owned() } else { text.to_owned() }
+}
+
+/// The depth per pass: what was typed, else the tool's own (what roughing works out for it).
+pub(crate) fn stepdown_or_auto(c: &Operation) -> String {
+    if !c.stepdown.trim().is_empty() {
+        return c.stepdown.clone();
+    }
+    let tool = c.tools.get(c.chosen).and_then(|t| serde_json::from_value::<solidcraft_machining::Tool>(t.tool.clone()).ok());
+    let depth = tool.map(|t| solidcraft_machining::rough_stepdown(&t, c.material.as_ref().map(|m| m.0.as_str())));
+    mm(depth.unwrap_or(1.0))
 }
 
 /// The commands OK runs: copy a library tool into the design, then make the operation (or replace
@@ -1711,18 +1740,26 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         (None, OpKind::Rough) => json!("600 mm"),
         (None, _) => rate(cutting.vf, "", tr!(app, "manufacture.feed"))?,
     };
-    let plunge = if matches!(c.kind, OpKind::Drill | OpKind::Tap | OpKind::Rough) { json!("200 mm") } else { rate(None, &c.plunge_feed, tr!(app, "manufacture.plunge_feed"))? };
+    let plunge = if matches!(c.kind, OpKind::Drill | OpKind::Tap | OpKind::Rough) {
+        json!("200 mm")
+    } else if c.plunge_feed.trim().is_empty() {
+        // Empty: the tool's own, else a third of the feed, at most 200.
+        let own = tool.real("plunge_feed").or_else(|| cutting.vf.map(|f| (f / 3.0).min(200.0)).filter(|v| *v > 0.0)).unwrap_or(200.0);
+        json!(format!("{own} mm"))
+    } else {
+        rate(None, &c.plunge_feed, tr!(app, "manufacture.plunge_feed"))?
+    };
     let mut params = json!({
         "setup": c.setup, "name": c.name, "tool": tool.number(),
         "clearance": length(&c.clearance), "retract": length(&c.retract), "top": if c.kind.drills() { json!("0 mm") } else { json!(length(&c.top)) },
-        "bottom": if c.kind.drills() { json!("0 mm") } else { json!(length(&c.bottom)) }, "stepdown": length(&c.stepdown),
+        "bottom": if c.kind.drills() { json!("0 mm") } else { json!(length(&c.bottom)) }, "stepdown": length(&stepdown_or_auto(c)),
         "feed": feed, "plunge_feed": plunge,
-        "coolant": c.coolant, "climb": !c.conventional,
-        "stock_to_leave": length(&c.stock_to_leave), "tolerance": length(&c.tolerance),
+        "coolant": c.coolant, "climb": !c.conventional, "detail": c.detail,
+        "stock_to_leave": length(&or_value(&c.stock_to_leave, "0 mm")), "tolerance": length(&or_value(&c.tolerance, "0.01 mm")),
     });
     c.heights.write(app, c.kind, inputs, &mut params)?;
     if matches!(c.kind, OpKind::Contour | OpKind::Pocket | OpKind::Adaptive | OpKind::Rough) {
-        params["stock_to_leave_axial"] = json!(length(&c.stock_axial));
+        params["stock_to_leave_axial"] = json!(length(&or_value(&c.stock_axial, "0 mm")));
     }
     if !c.kind.drills() && !matches!(c.kind, OpKind::Chamfer | OpKind::Rough) {
         params["stay_down"] = json!(c.stay_down);

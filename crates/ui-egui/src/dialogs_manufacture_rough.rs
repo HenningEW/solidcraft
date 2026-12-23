@@ -43,6 +43,8 @@ pub(crate) struct RoughUi {
     entry_feed_per_tooth: String,
     link_feed: String,
     link_distance: String,
+    /// How far the cutter may bend (mm); empty: 0.01.
+    max_deflection: String,
     /// Percent, from lifting to staying down.
     pub(crate) stay_down: f64,
     /// The worked out data and what it was worked out for.
@@ -67,6 +69,7 @@ impl RoughUi {
             entry_feed_per_tooth: String::new(),
             link_feed: String::new(),
             link_distance: String::new(),
+            max_deflection: String::new(),
             stay_down: 80.0,
             asked: None,
             data: None,
@@ -91,6 +94,7 @@ impl RoughUi {
             entry_feed_per_tooth: plain(p.entry_feed_per_tooth),
             link_feed: plain(p.link_feed),
             link_distance: p.link_distance.as_ref().map(|e| shown_expr(e, ValueKind::Length)).unwrap_or_default(),
+            max_deflection: plain(p.max_deflection),
             stay_down: (p.stay_down.unwrap_or(0.8) * 100.0).round(),
             asked: None,
             data: None,
@@ -98,8 +102,8 @@ impl RoughUi {
     }
 
     /// The typed rows.
-    pub(crate) fn texts(&mut self) -> [&mut String; 9] {
-        [&mut self.step_up, &mut self.entry_angle, &mut self.taper, &mut self.speed, &mut self.feed_per_tooth, &mut self.entry_speed, &mut self.entry_feed_per_tooth, &mut self.link_feed, &mut self.link_distance]
+    pub(crate) fn texts(&mut self) -> [&mut String; 10] {
+        [&mut self.max_deflection, &mut self.step_up, &mut self.entry_angle, &mut self.taper, &mut self.speed, &mut self.feed_per_tooth, &mut self.entry_speed, &mut self.entry_feed_per_tooth, &mut self.link_feed, &mut self.link_distance]
     }
 }
 
@@ -140,6 +144,7 @@ pub(crate) fn write(app: &SolveApp, c: &Operation, params: &mut Value) -> Result
     }
     for (key, text, what) in [
         ("link_feed", &r.link_feed, "manufacture.link_feed"),
+        ("max_deflection", &r.max_deflection, "manufacture.max_deflection"),
         ("cutting_speed", &r.speed, "manufacture.cutting_speed"),
         ("feed_per_tooth", &r.feed_per_tooth, "manufacture.feed_per_tooth"),
         ("entry_speed", &r.entry_speed, "manufacture.entry_speed"),
@@ -159,7 +164,7 @@ fn refresh(app: &SolveApp, c: &mut Operation) {
         (c.rough.asked, c.rough.data) = (None, None);
         return;
     };
-    let mut params = json!({"setup": c.setup, "tool": tool.tool, "stepdown": crate::length_input::expression(&app.session.doc, &decimal(&c.stepdown), ValueKind::Length)});
+    let mut params = json!({"setup": c.setup, "tool": tool.tool, "stepdown": crate::length_input::expression(&app.session.doc, &decimal(&crate::dialogs_manufacture::stepdown_or_auto(c)), ValueKind::Length)});
     if let Err(error) = write(app, c, &mut params) {
         (c.rough.asked, c.rough.data) = (None, Some(Err(error)));
         return;
@@ -188,6 +193,9 @@ fn note(app: &SolveApp, note: AutoNote) -> &str {
         AutoNote::PowerLimited => tr!(app, "manufacture.note_power"),
         AutoNote::NoForce => tr!(app, "manufacture.note_no_force"),
         AutoNote::DeeperThanFlutes => tr!(app, "manufacture.note_flutes"),
+        AutoNote::DeflectionAngle => tr!(app, "manufacture.note_bend_angle"),
+        AutoNote::DeflectionFeed => tr!(app, "manufacture.note_bend_feed"),
+        AutoNote::DeflectionExceeded => tr!(app, "manufacture.note_bend_exceeded"),
     }
 }
 
@@ -216,13 +224,17 @@ pub(crate) fn tool_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
     let notes: Vec<&str> = data.iter().flat_map(|d| d.notes.iter().map(|n| note(app, *n))).collect();
     let ids: Vec<String> = (0..notes.len()).map(|i| format!("manufacture_rough_note_{i}")).collect();
     let error = c.rough.data.as_ref().and_then(|d| d.as_ref().err()).cloned();
+    let bend = data.as_ref().and_then(|d| d.deflection.map(|b| tr!(app, "manufacture.rough_bend", bend = &format!("{b:.4}"), limit = &format!("{:.4}", d.deflection_limit)).to_owned()));
+    let detail = c.detail;
     let r = &mut c.rough;
-    let mut fields = vec![
-        Field::expr("manufacture_rough_speed", tr!(app, "manufacture.cutting_speed"), &mut r.speed, &hints[0]).with_help(tr!(app, "manufacture.rough_auto_help")),
-        Field::expr("manufacture_rough_feed", tr!(app, "manufacture.feed_per_tooth"), &mut r.feed_per_tooth, &hints[1]).with_help(tr!(app, "manufacture.rough_auto_help")),
-        Field::expr("manufacture_entry_speed", tr!(app, "manufacture.entry_speed"), &mut r.entry_speed, &hints[2]).with_help(tr!(app, "manufacture.rough_auto_help")),
-        Field::expr("manufacture_entry_feed", tr!(app, "manufacture.entry_feed_per_tooth"), &mut r.entry_feed_per_tooth, &hints[3]).with_help(tr!(app, "manufacture.rough_auto_help")),
-    ];
+    let mut fields = Vec::new();
+    if detail {
+        fields.push(Field::expr("manufacture_rough_speed", tr!(app, "manufacture.cutting_speed"), &mut r.speed, &hints[0]).with_help(tr!(app, "manufacture.rough_auto_help")));
+        fields.push(Field::expr("manufacture_rough_feed", tr!(app, "manufacture.feed_per_tooth"), &mut r.feed_per_tooth, &hints[1]).with_help(tr!(app, "manufacture.rough_auto_help")));
+        fields.push(Field::expr("manufacture_entry_speed", tr!(app, "manufacture.entry_speed"), &mut r.entry_speed, &hints[2]).with_help(tr!(app, "manufacture.rough_auto_help")));
+        fields.push(Field::expr("manufacture_entry_feed", tr!(app, "manufacture.entry_feed_per_tooth"), &mut r.entry_feed_per_tooth, &hints[3]).with_help(tr!(app, "manufacture.rough_auto_help")));
+        fields.push(Field::expr("manufacture_max_deflection", tr!(app, "manufacture.max_deflection"), &mut r.max_deflection, "0.01 mm").with_help(tr!(app, "manufacture.max_deflection_help")));
+    }
     if let Some((base, entry, load, from)) = &summary {
         if let Some(from) = from {
             fields.push(Field::hint("manufacture_rough_catalogue", from));
@@ -232,6 +244,9 @@ pub(crate) fn tool_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
             fields.push(Field::hint("manufacture_rough_load", load));
         }
         fields.push(Field::hint("manufacture_rough_entry_values", entry));
+    }
+    if let Some(bend) = &bend {
+        fields.push(Field::hint("manufacture_rough_bend", bend));
     }
     for (id, text) in ids.iter().zip(&notes) {
         fields.push(Field::warning(id, text));
@@ -267,13 +282,20 @@ pub(crate) fn geometry_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Op
 /// The Steps page: depth of a cut, the stock left.
 pub(crate) fn step_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     refresh(app, c);
-    let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.rough_stepdown_help"))];
-    if c.rough.model {
+    let mut fields = Vec::new();
+    if c.detail {
+        fields.push(Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, tr!(app, "manufacture.automatic")).with_help(tr!(app, "manufacture.rough_stepdown_help")));
+    }
+    if c.rough.model && c.detail {
         fields.push(Field::expr("manufacture_step_up", tr!(app, "manufacture.step_up"), &mut c.rough.step_up, "").with_help(tr!(app, "manufacture.step_up_help")));
     }
-    fields.push(Field::toggle("manufacture_area_by_area", tr!(app, "manufacture.area_by_area"), &mut c.rough.area_by_area).with_help(tr!(app, "manufacture.area_by_area_help")));
-    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, ""));
-    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "").with_help(tr!(app, "manufacture.stock_axial_help")));
+    if c.detail {
+        fields.push(Field::toggle("manufacture_area_by_area", tr!(app, "manufacture.area_by_area"), &mut c.rough.area_by_area).with_help(tr!(app, "manufacture.area_by_area_help")));
+    }
+    fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, "0 mm"));
+    if c.detail {
+        fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "0 mm").with_help(tr!(app, "manufacture.stock_axial_help")));
+    }
     host.show(fields)
 }
 
@@ -283,6 +305,19 @@ pub(crate) fn option_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Oper
     let entries = ENTRIES.map(|(_, label, _)| app.tr_by_id(label));
     let angle = c.rough.data.as_ref().and_then(|d| d.as_ref().ok()).map_or_else(|| "3°".to_owned(), |d| format!("{}°", (d.entry_angle * 10.0).round() / 10.0));
     let mut fields = Vec::new();
+    if !c.detail {
+        fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions));
+        let mut moved = false;
+        let mut stay = c.rough.stay_down;
+        let mut entered = host.show(fields);
+        entered |= host.show([
+            Field::hint("manufacture_stay_down_label", tr!(app, "manufacture.rough_stay")),
+            Field::control("manufacture_stay_down", Control::Slider { label: "", value: &mut stay, range: 0.0..=100.0, logarithmic: false, format: pace_label, changed: &mut moved }),
+            Field::hint("manufacture_stay_down_hint", tr!(app, "manufacture.rough_stay_hint")),
+        ]);
+        c.rough.stay_down = stay.round().clamp(0.0, 100.0);
+        return entered;
+    }
     let (entry, plunge, winds) = (c.rough.entry, c.rough.entry == 4, matches!(c.rough.entry, 0 | 1));
     fields.push(Field::choice("manufacture_entry", tr!(app, "manufacture.entry"), &mut c.rough.entry, &entries).with_help(tr!(app, "manufacture.entry_help")));
     if plunge {
@@ -350,5 +385,35 @@ mod tests {
         let made = commands(&h.app, &faces, &inputs).unwrap();
         let params = &made.last().unwrap().1;
         assert!(params["bottom_from"] == "geometry" && params["region"] == "outside" && params["rest"] == false && params.get("step_up").is_none(), "{params}");
+    }
+
+    /// The mode is saved with the operation; the bend limit holds the cutter and a limit typed in the
+    /// detail mode lets it bend more; an empty depth per pass is the tool's own, not an error.
+    #[test]
+    fn manufacture_mode_and_bend_limit_are_saved_and_hold_the_cutter() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-2,-2,0],"max":[42,32,11]},"material":"C45"})).unwrap();
+        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":10.0,"flute_length":22.0,"flutes":4,
+            "presets":[{"name":"C45","material":"c45","cutting_speed":120.0,"feed_per_tooth":0.05}]})];
+        let Some((Kind::Manufacture(mut c), inputs)) = start(&h.app, "ui.manufacture.op.rough") else { panic!("no window") };
+        assert!(!c.detail, "a window starts simple");
+        c.rough.pace = 100.0;
+        refresh(&h.app, &mut c);
+        let held = c.rough.data.clone().unwrap().unwrap();
+        // Ø10 carbide reaching 22 mm: k = 3·600000·64π/22³ = 33987 N/mm, so at most 339.9 N for 0.01 mm.
+        assert!((held.deflection_limit - 0.01).abs() < 1e-12 && held.deflection.unwrap() <= 0.01 + 1e-9, "{held:?}");
+        assert!(held.force.unwrap() <= 339.9, "{held:?}");
+        c.rough.max_deflection = "0.5".into();
+        refresh(&h.app, &mut c);
+        let loose = c.rough.data.clone().unwrap().unwrap();
+        assert!((loose.deflection_limit - 0.5).abs() < 1e-12 && loose.angle >= held.angle);
+        c.detail = true;
+        c.stepdown = String::new();
+        for (id, params) in commands(&h.app, &c, &inputs).unwrap() {
+            h.app.run(&id, params).unwrap();
+        }
+        let Ok((Kind::Manufacture(again), _)) = for_operation(&h.app, &c.name) else { panic!("no window") };
+        assert!(again.detail && again.rough.max_deflection == "0.5" && !again.stepdown.trim().is_empty(), "{:?}", again.stepdown);
     }
 }

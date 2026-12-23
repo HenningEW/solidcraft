@@ -92,6 +92,7 @@ pub(super) fn params(cmd: &str, p: &Value, model: bool) -> Result<CamRoughParams
     ] {
         *slot = num(p, key);
     }
+    out.max_deflection = num(p, "max_deflection");
     out.link_feed = num(p, "link_feed");
     out.stay_down = num(p, "stay_down");
     out.link_distance = expr(p, "link_distance").filter(|e| !e.as_str().trim().is_empty());
@@ -138,6 +139,7 @@ fn data(s: &Session, setup: &CamSetup, tool: &Tool, p: &CamRoughParams, depth: f
         entry_feed_per_tooth: p.entry_feed_per_tooth,
         entry_angle: p.entry_angle.as_ref().map(|e| angle(s, e, "entry_angle").map(f64::to_degrees)).transpose()?,
         angle: None,
+        max_deflection: p.max_deflection,
     };
     rough_data(tool, material.as_ref(), setup.hardness, p.pace, depth, &typed, &machine(setup).0).map_err(|e| e.to_string())
 }
@@ -165,7 +167,8 @@ fn note(note: AutoNote) -> Option<&'static str> {
         AutoNote::HardnessOutside => "the hardness is beyond the material's table: check the cutting speed",
         AutoNote::PowerLimited => "the spindle's power limits this pass: a smaller depth per pass may be faster",
         AutoNote::DeeperThanFlutes => "the pass is deeper than the tool's flutes",
-        AutoNote::RpmLimited | AutoNote::FeedLimited | AutoNote::NoForce => return None,
+        AutoNote::DeflectionExceeded => "the cutter bends more than allowed: shorten its reach, take a smaller depth per pass or allow more bend",
+        AutoNote::RpmLimited | AutoNote::FeedLimited | AutoNote::NoForce | AutoNote::DeflectionAngle | AutoNote::DeflectionFeed => return None,
     })
 }
 

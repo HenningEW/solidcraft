@@ -56,6 +56,8 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "thread_teeth",
     "neck_diameter",
     "neck_length",
+    "overhang",
+    "tool_material",
     "diameter",
     "flute_length",
     "description",
@@ -210,6 +212,9 @@ struct Draft {
     thread_teeth: String,
     neck_diameter: String,
     neck_length: String,
+    /// How far it reaches out of the holder (mm; empty: the flutes), and what it is made of (0 carbide, 1 steel).
+    overhang: String,
+    material: usize,
     /// The tool these rows were filled from (null for a new one): what the editor does not show
     /// for its kind is saved as it was.
     stored: Value,
@@ -242,6 +247,8 @@ impl Draft {
             thread_teeth: String::new(),
             neck_diameter: String::new(),
             neck_length: String::new(),
+            overhang: String::new(),
+            material: 0,
             stored: Value::Null,
             sets: vec![CutDraft::default()],
             set: 0,
@@ -265,6 +272,8 @@ impl Draft {
             thread_teeth: tool["thread_teeth"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
             neck_diameter: exact(tool, "neck_diameter"),
             neck_length: exact(tool, "neck_length"),
+            overhang: exact(tool, "overhang"),
+            material: usize::from(tool["tool_material"].as_str() == Some("hss")),
             stored: tool.clone(),
             sets: std::iter::once(CutDraft::of(tool)).chain(tool["presets"].as_array().into_iter().flatten().map(CutDraft::of)).collect(),
             set: 0,
@@ -295,7 +304,7 @@ impl Draft {
             Value::Object(stored) if stored.get("kind").and_then(Value::as_str) == Some(kind.id) => {
                 let mut kept = stored.clone();
                 kept.retain(|key, value| !value.is_null() && TOOL_KEYS.contains(&key.as_str()));
-                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter"]) {
+                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter", "overhang", "tool_material"]) {
                     kept.remove(key);
                 }
                 for (key, shown) in [
@@ -341,6 +350,7 @@ impl Draft {
             ("flutes", &self.flutes, "manufacture.library.flutes", true),
             ("overall_length", &self.overall_length, "manufacture.library.overall_length", true),
             ("shank_diameter", &self.shank_diameter, "manufacture.library.shank_diameter", true),
+            ("overhang", &self.overhang, "manufacture.library.overhang", true),
             ("corner_radius", &self.corner_radius, "manufacture.library.corner_radius", kind.corner_radius),
             ("tip_angle", &self.tip_angle, "manufacture.library.tip_angle", kind.tip_angle.is_some()),
             ("tip_diameter", &self.tip_diameter, "manufacture.library.tip_diameter", kind.tip_diameter),
@@ -356,6 +366,9 @@ impl Draft {
             let zero = matches!(key, "corner_radius" | "tip_diameter") && crate::dialogs_manufacture::number(value) == Some(0.0);
             let parsed = if zero { 0.0 } else { number(value, app.tr_by_id(what))? };
             params[key] = if key == "flutes" { json!(parsed as u64) } else { json!(parsed) };
+        }
+        if self.material == 1 {
+            params["tool_material"] = json!("hss");
         }
         // Never guessed: thread milling steps the cutter by its teeth.
         if kind.thread {
@@ -821,6 +834,9 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
     ui_kit::text_row(ui, tr!(app, "manufacture.library.flute_length"), &mut d.flute_length, "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.library.overall_length"), &mut d.overall_length, "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.library.shank_diameter"), &mut d.shank_diameter, "mm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.overhang"), &mut d.overhang, "mm");
+    let materials = [tr!(app, "manufacture.library.material_carbide"), tr!(app, "manufacture.library.material_hss")];
+    ui_kit::choice_row(ui, tr!(app, "manufacture.library.tool_material"), "manufacture_tool_material", &mut d.material, &materials);
     ui_kit::text_row(ui, tr!(app, "manufacture.library.flutes"), &mut d.flutes, "");
     if kind.corner_radius {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.corner_radius"), &mut d.corner_radius, "mm");
@@ -1008,7 +1024,7 @@ mod tests {
             "thread_teeth": 3, "pitch": 1.5, "neck_diameter": 4.2, "neck_length": 20.0, "spindle_rpm": 4000.0, "feed": 72.0,
             "plunge_feed": 100.0, "stepdown": 1.0, "stepover": 0.5, "cutting_speed": 75.4, "feed_per_tooth": 0.006, "hmax": 0.012_345,
             "entry_speed": 60.0, "entry_feed_per_tooth": 0.004, "entry_angle": 3.0, "coolant": false, "overall_length": 57.0,
-            "shank_diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0, "tip_diameter": 1.0,
+            "shank_diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0, "tip_diameter": 1.0, "overhang": 25.0, "tool_material": "hss",
             "presets": [{"name": "Alu", "material": "aluminium", "trochoidal": false, "feed_per_tooth": 0.01234, "spindle_rpm": 8000.0}],
         });
         assert_eq!(tool.as_object().unwrap().len(), TOOL_KEYS.len(), "every key of a tool is covered");
