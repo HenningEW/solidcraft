@@ -112,7 +112,7 @@ pub(crate) fn fill(c: &mut Operation) {
         c.rough.step_up = mm(read.diameter * 0.1);
     }
     if let Some(coolant) = tool.tool["coolant"].as_bool() {
-        c.coolant = coolant;
+        c.coolant = if coolant { solidcraft_machining::Coolant::Water } else { solidcraft_machining::Coolant::Off };
     }
 }
 
@@ -239,8 +239,9 @@ pub(crate) fn tool_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
     if let Some(error) = &error {
         fields.push(Field::warning("manufacture_rough_error", error));
     }
-    fields.push(Field::toggle("manufacture_coolant", tr!(app, "manufacture.coolant"), &mut c.coolant));
-    host.show(fields)
+    let shown = host.show(fields);
+    let machine = c.setup_machine(app);
+    crate::dialogs_manufacture::coolant_rows(app, host, machine.as_deref(), &mut c.coolant) | shown
 }
 
 pub(crate) fn geometry_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {

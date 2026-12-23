@@ -52,7 +52,7 @@ Define the ones you need. `onRapid` and `onLinear` are required. The host calls 
 | `onOperationStart(op)` | at the start of each operation; every `modal()` value is reset just before |
 | `onToolChange(tool, op)` | when the tool differs from the one in use (always for the first operation); an active coolant is switched off first |
 | `onSpindle(rpm, op)` | when the speed differs from the current one, and after every tool change |
-| `onCoolant(on, op)` | when the operation's coolant differs from the current state, and with `on == false` before a tool change and at program end |
+| `onCoolant(on, op, mode)` | when the operation's coolant differs from the current state (a change of kind switches the old one off first; `mode` is `"water"`, `"water_through"`, `"air"`, `"air_through"`, `"high_pressure"` or `"high_pressure_through"`), and with `on == false` before a tool change and at program end |
 | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 | `onDwell(seconds)` | for each dwell |
 | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41) \| "right" (G42) \| "off" (G40), d: tool number, from }`; a post without it refuses a program that asks for compensation |
@@ -96,7 +96,7 @@ feeds (units per minute). Angles are radians.
 - `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`: the
   setup's program name or number and program comment (`comment` is `""` when there is none); write
   them in `onProgramStart`
-- `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant }`
+- `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant (true unless off), coolantMode ("off" or the kinds above) }`
 - `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter, fluteLength, flutes, description }`
 - `move`: `{ type, x, y, z, from, feed }`. `x, y, z` is the absolute target, `from` the position
   before it as `{ x, y, z }` (`null` for the first move of an operation), `feed` is `null` for a rapid.

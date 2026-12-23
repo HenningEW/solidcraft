@@ -4,6 +4,7 @@
 use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
+use crate::coolant::Coolant;
 use crate::cycle::{Cycle, CycleKind, expand as expand_cycle};
 use crate::path::{CompMode, Move, arc_sweep};
 use crate::post::{CommentStyle, Post, Values, fill};
@@ -217,7 +218,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     w.template(&post.header, &values)?;
     let mut tool: Option<u32> = None;
     let mut rpm: Option<String> = None;
-    let mut coolant = false;
+    let mut coolant = Coolant::Off;
     for op in &program.operations {
         op.tool.validate()?;
         if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
@@ -241,7 +242,16 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
             rpm = Some(speed);
         }
         if op.coolant != coolant {
-            w.template(if op.coolant { &post.coolant_on } else { &post.coolant_off }, &values)?;
+            if coolant == Coolant::Water {
+                w.template(&post.coolant_off, &values)?;
+            }
+            match op.coolant {
+                Coolant::Off => {}
+                // A declarative post knows the flood coolant only: anything else is said in a
+                // comment rather than written as a wrong code.
+                Coolant::Water => w.template(&post.coolant_on, &values)?,
+                other => w.comment(&format!("coolant {} is not supported by this post", other.key())),
+            }
             coolant = op.coolant;
         }
         w.reset();
@@ -294,7 +304,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
             }
         }
     }
-    if coolant {
+    if matches!(coolant, Coolant::Water) {
         w.template(&post.coolant_off, &values)?;
     }
     w.template(&post.spindle_off, &values)?;

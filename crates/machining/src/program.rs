@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::coolant::Coolant;
 use crate::cycle::Cycle;
 use crate::path::Toolpath;
 use crate::post::Post;
@@ -17,7 +18,9 @@ pub struct Operation {
     pub tool: Tool,
     /// Spindle speed (rev/min), clockwise.
     pub spindle_rpm: f64,
-    pub coolant: bool,
+    /// What cools the operation.
+    #[serde(default, skip_serializing_if = "Coolant::is_off")]
+    pub coolant: Coolant,
     pub path: Toolpath,
     /// The canned cycles inside `path` (drilling): which of its moves belong to which hole. A
     /// post that knows canned cycles writes these; every other writes the plain moves.

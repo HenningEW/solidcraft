@@ -82,8 +82,18 @@ function onSpindleReverse(reverse) {
   block(reverse ? "M4" : "M3");
 }
 
-function onCoolant(on) {
-  if (property("coolant")) block(on ? "M8" : "M9");
+// M8 is the flood coolant, M7 the second output (mist or air blast), M9 switches both off. Nothing
+// else has a code on GRBL: that is said in a comment instead of writing a wrong one. The property
+// `coolant` says whether the machine has the coolant pins wired at all.
+function onCoolant(on, op, mode) {
+  if (!property("coolant")) {
+    if (on) comment("coolant " + mode + " asked for, the post's coolant property is off");
+    return;
+  }
+  if (!on) block("M9");
+  else if (mode === "water") block("M8");
+  else if (mode === "air") block("M7");
+  else comment("coolant " + mode + " has no code on GRBL");
 }
 
 function onRapid(m) {

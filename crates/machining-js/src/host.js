@@ -19,7 +19,7 @@
     program: null,
     tool: null,
     rpm: null,
-    coolant: false,
+    coolant: "off",
     lastOp: null,
     post: null,
   };
@@ -245,10 +245,10 @@
     });
   }
 
-  function call(name, a, b) {
+  function call(name, a, b, c) {
     var f = H.ev[name];
     if (!f) { return false; }
-    f(a, b);
+    f(a, b, c);
     return true;
   }
 
@@ -267,7 +267,7 @@
       if (typeof defs[k] !== typeof H.cfg.props[k]) { throw new Error("post property `" + k + "` must be a " + typeof defs[k]); }
     });
     H.lines = []; H.bytes = 0;
-    H.tool = null; H.rpm = null; H.coolant = false; H.lastOp = null;
+    H.tool = null; H.rpm = null; H.coolant = "off"; H.lastOp = null;
     var ln = post.lineNumbers;
     H.lineNo = ln ? ln.start : null;
     H.lineStep = ln ? ln.step : 1;
@@ -290,7 +290,7 @@
     H.modals.forEach(function (m) { m.reset(); });
     call("onOperationStart", op);
     if (H.tool !== op.tool.number) {
-      if (H.coolant) { call("onCoolant", false, op); H.coolant = false; }
+      if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); H.coolant = "off"; }
       call("onToolChange", op.tool, op);
       H.tool = op.tool.number;
       H.rpm = null;
@@ -299,9 +299,10 @@
       call("onSpindle", op.spindleRpm, op);
       H.rpm = op.spindleRpm;
     }
-    if (H.coolant !== op.coolant) {
-      call("onCoolant", op.coolant, op);
-      H.coolant = op.coolant;
+    if (H.coolant !== op.coolantMode) {
+      if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
+      if (op.coolantMode !== "off") { call("onCoolant", true, op, op.coolantMode); }
+      H.coolant = op.coolantMode;
     }
     var from = null;
     var nextCycle = 0;
@@ -381,7 +382,7 @@
   }
 
   function end() {
-    if (H.coolant) { call("onCoolant", false, H.lastOp); H.coolant = false; }
+    if (H.coolant !== "off") { call("onCoolant", false, H.lastOp, H.coolant); H.coolant = "off"; }
     call("onProgramEnd", H.program);
     return H.lines.length ? H.lines.join("\n") + "\n" : "";
   }

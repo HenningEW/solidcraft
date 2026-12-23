@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 use cad_values::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
-use solidcraft_machining::{SidePasses, 
+use solidcraft_machining::{Coolant, SidePasses, 
     AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Cut, Cycle, CycleKind, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Lead, Linking, LeadKind, PathSide,
     Chain, MachineOutput, Material, MaterialLibrary, Operation, Planned, PocketParams, Post, Program, Side, Tool, ToolKind, adaptive, adaptive_outside, pocket_outside, chamfer, contour_chains, contour_notes, drill, drill_tool_warning, face, pocket,
     readback,
@@ -65,19 +65,19 @@ pub static COMMANDS: &[CommandSpec] = &[
          contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
          lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
          `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom (required unless cut given); stepdown?; \
-         feed?; plunge_feed?; spindle_rpm?; coolant?",
+         feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb? (default true); stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; ramp_angle?: deg; \
          region?: pocket|outside (default pocket; outside: clear around the picked outlines, inside the setup's stock outline, entered from the open side); \
-         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant?",
+         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
     ),
     CommandSpec::new("machining.op.adaptive", "Adaptive Clear", adaptive_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb?; stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; \
          region?: pocket|outside (default pocket; outside: roughing around the picked outlines from the stock boundary inwards, needs the setup's stock); \
-         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? \
+         clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through) \
          → constant-engagement clearing; narrow slots are crossed, not cleared",
     ),
     CommandSpec::new("machining.op.rough", "Roughing", rough_cmd).icon("cut").params(
@@ -98,7 +98,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          tool diameter); stock_to_leave? (on the floor, default 0); finish_stepdown? (depth of the last pass); climb? (default true: decides the direction \
          of one-way passes, spirals and the first zigzag pass); tolerance?; clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; \
          top? (default the stock's top in work Z); bottom? (default the model's top in work Z); stepdown? (default the whole depth when it is no more \
-         than the tool's stepdown, else the tool's); feed?; plunge_feed?; spindle_rpm?; coolant? \
+         than the tool's stepdown, else the tool's); feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through) \
          → the tool starts and ends outside the material and never plunges into it",
     ),
     CommandSpec::new("machining.op.drill", "Drilling", drill_cmd).icon("hole").params(
@@ -108,7 +108,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          depth_mode?: bottom|full_diameter|through|depth (default full_diameter: the full diameter reaches the hole's bottom, the drill point \
          goes deeper); breakthrough? (mm, mode through); depth? (mm below each opening, mode depth); peck? (default 3 mm); chip_retract? (default 0.5 mm); \
          dwell? (s); order?: bool (nearest first from the setup's zero, default true); return_to_r?: bool; output?: cycle|expanded (default cycle; expanded: single blocks, no canned cycle in any post); clearance? (default 10 mm); \
-         retract? (R plane, default 2 mm: above each hole's top by retract - top); top? (default 0); feed? (mm/min); spindle_rpm?; coolant? \
+         retract? (R plane, default 2 mm: above each hole's top by retract - top); top? (default 0); feed? (mm/min); spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through) \
          → holes are recognised from the model again at post time; the post writes canned cycles when it knows them",
     ),
     CommandSpec::new("machining.op.tap", "Tapping", tap_cmd).icon("hole").params(
@@ -121,7 +121,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          below the chamfer, default 0); angle? (the chamfer angle you want, default 45 deg: only a check against the tool's tip angle, the chamfer \
          follows the tool); side?: outside|inside (default outside: the picked outline is the part; inside: it is an opening); climb?; tolerance?; \
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); top? (height of the edge; default the first face's plane; holes use their own opening); feed?; plunge_feed?; \
-         spindle_rpm?; coolant?",
+         spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
     ),
     CommandSpec::new("machining.op.thread", "Thread Milling", crate::checked!("machining.op.thread", thread_cmd))
         .icon("hole")
@@ -142,7 +142,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&POST_CONTRACT)
         .output(output_schema_for::<PostResult>)
         .params(
-            "setup; post?: linuxcnc | grbl (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
+            "setup; post?: linuxcnc | grbl | mach3 | haas (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
              source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
              post's `post.properties` defaults; program?: name (default the setup's) → \
              {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead or a block rate is thinned (see Machine); the code is always read back \
@@ -522,6 +522,38 @@ enum OpKind {
     Thread,
 }
 
+/// The operation's coolant: `coolant` as `true` (water from outside), `false` or a key of
+/// [`Coolant`]; without it the tool's own on/off choice.
+fn coolant_param(cmd: &str, p: &Value, tool: Option<bool>) -> Result<Coolant> {
+    match p.get("coolant") {
+        None | Some(Value::Null) => Ok(if tool.unwrap_or(false) { Coolant::Water } else { Coolant::Off }),
+        Some(Value::Bool(b)) => Ok(if *b { Coolant::Water } else { Coolant::Off }),
+        Some(Value::String(key)) => Coolant::from_key(key.trim()).ok_or_else(|| {
+            let keys: Vec<&str> = Coolant::ALL.iter().map(|c| c.key()).collect();
+            bad(cmd, format!("unknown coolant `{key}` (true, false or one of {})", keys.join(", ")))
+        }),
+        Some(_) => Err(bad(cmd, "`coolant` must be true, false or the name of a coolant")),
+    }
+}
+
+fn op_label(name: &str) -> String {
+    format!("operation `{name}`")
+}
+
+/// A warning when the setup's machine is known and does not have `coolant`; nothing for a setup
+/// without a machine or one that is not in the list.
+pub(super) fn coolant_warning(setup: &CamSetup, what: &str, coolant: Coolant) -> Option<String> {
+    if coolant.is_off() {
+        return None;
+    }
+    let id = setup.machine.as_deref()?;
+    let machine = super::machining_machines::find(id)?;
+    if machine.coolants.has(coolant) {
+        return None;
+    }
+    Some(format!("{what}: the machine `{}` has no coolant `{}`; the program asks for it all the same", machine.name, coolant.key()))
+}
+
 fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> {
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
     let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
@@ -566,7 +598,8 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     }
     let mut warnings: Vec<String> = Vec::new();
     let spindle_rpm = num(p, "spindle_rpm").or(tool.spindle_rpm);
-    let coolant = bool_(p, "coolant").or(tool.coolant).unwrap_or(false);
+    let coolant = coolant_param(cmd, p, tool.coolant)?;
+    warnings.extend(coolant_warning(&setup, &op_label(&name), coolant));
     let op = match kind {
         OpKind::Rough => {
             let params = super::machining_rough::params(cmd, p, geometry == CamGeometry::Model)?;
@@ -1236,6 +1269,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut program = Program { name: program_name, comment, operations: Vec::new(), work_offset: Some(setup.work_offset) };
     let mut done = Done::default();
     let mut notes: Vec<crate::schema::machining::ThinNote> = Vec::new();
+    let mut notes_warnings: Vec<String> = Vec::new();
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     for (i, op) in setup.operations.iter().enumerate() {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
@@ -1250,7 +1284,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(note) = thin_rough(s, &setup, op, &mut built) {
             notes.push(note);
         }
-        let coolant = match op {
+        let coolant: Coolant = match op {
             CamOperation::Contour { coolant, .. }
             | CamOperation::Pocket { coolant, .. }
             | CamOperation::Adaptive { coolant, .. }
@@ -1265,6 +1299,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if let (Some(last), Some(height)) = (program.operations.last_mut(), built.path.start_height()) {
             last.path.rise_to(height);
         }
+        notes_warnings.extend(coolant_warning(&setup, &op_label(op.name()), coolant));
         program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path: built.path, cycles: built.cycles });
     }
     let (code, readback_post, post_name) = match &post {
@@ -1291,6 +1326,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             within: rb.within(),
         },
         thinning: notes,
+        warnings: notes_warnings,
     };
     serde_json::to_value(result).map_err(|e| bad(cmd, e.to_string()))
 }

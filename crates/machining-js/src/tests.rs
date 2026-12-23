@@ -3,13 +3,13 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
 use solidcraft_machining::{
-    ContourParams, Cut, Feeds, Heights, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
+    ContourParams, Coolant, Cut, Feeds, Heights, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
 };
 
 use super::*;
 
 /// The posts that ship as files in `assets/machining/posts/`; nothing is compiled in.
-const SHIPPED: [&str; 3] = ["linuxcnc", "grbl", "mach3"];
+const SHIPPED: [&str; 4] = ["linuxcnc", "grbl", "mach3", "haas"];
 
 fn bundled_source(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machining/posts").join(format!("{name}.js"));
@@ -37,7 +37,7 @@ fn cut(bottom: f64, stepdown: f64) -> Cut {
 }
 
 fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
-    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant, path, cycles: Vec::new() }
+    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new() }
 }
 
 /// A contour round a plate with a round island (true arcs) and a pocket, two tools.
@@ -698,4 +698,121 @@ fn cycles_written_as_single_blocks_have_no_canned_cycle_in_any_post() {
             }
         }
     }
+}
+
+/// `arc_program` with the coolant of its one operation set.
+fn cooled(coolant: Coolant) -> Program {
+    let mut p = arc_program();
+    p.operations[0].coolant = coolant;
+    p
+}
+
+/// The lines of `text` that are one of the coolant codes `codes` (a whole line, not a comment).
+fn coolant_lines<'a>(text: &'a str, codes: &[&str]) -> Vec<&'a str> {
+    text.lines().filter(|l| codes.contains(l)).collect()
+}
+
+#[test]
+fn haas_writes_header_tool_change_cycles_and_end_the_way_the_control_reads_them() {
+    let post = bundled("haas");
+    assert_eq!((post.info().name.as_str(), post.info().extension.as_str()), ("Haas NGC", "nc"));
+    let text = text_of(&post, &machining_program());
+    let lines: Vec<&str> = text.lines().collect();
+    // Program start: the percent line, the O number, the name, the safety line, the work offset.
+    assert_eq!(&lines[..3], ["%", "O00001", "(Plate rev 2)"]);
+    assert_eq!(lines[3], "G17 G21 G40 G49 G80 G90 G94");
+    assert_eq!(lines[4], "G55");
+    assert_eq!(lines[5], "(Contour: T1 D6 flat end mill)");
+    assert_eq!(&lines[6..11], ["M5", "M9", "T1 M6", "G43 H1", "S12000 M3"]);
+    assert_eq!(lines[11], "M8");
+    // Coolant off first, then the spindle stops for the next tool.
+    let pocket_at = lines.iter().position(|l| l.starts_with("(Pocket")).unwrap();
+    assert_eq!(&lines[pocket_at + 1..pocket_at + 7], ["M9", "M5", "M9", "T2 M6", "G43 H2", "S12000 M3"]);
+    assert_eq!(&lines[lines.len() - 5..], ["M5", "M9", "G53 G0 Z0", "M30", "%"]);
+    assert!(text.is_ascii());
+    // Arcs: incremental I and J.
+    let arcs = text_of(&post, &arc_program());
+    assert!(arcs.contains("G3 X0 Y10 I-10 J0 F600") && arcs.contains("G2 X10 Y20 I0 J10"), "{arcs}");
+    // Drilling: Haas syntax, G98, G83 with Q, then G80; a dwell word carries a decimal point.
+    use solidcraft_machining::CycleKind;
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    let peck = text_of(&post, &drilling_program(CycleKind::Peck, drill_tool.clone()));
+    assert_eq!(peck.lines().filter(|l| l.contains("G83")).count(), 1, "{peck}");
+    assert!(peck.contains("G83 X") && peck.contains(" Q") && peck.contains("G80"), "{peck}");
+    let dwell = text_of(&post, &drilling_program(CycleKind::Dwell, drill_tool));
+    assert!(dwell.contains("G82") && dwell.contains("P0.5"), "{dwell}");
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    let tapped = text_of(&post, &drilling_program(CycleKind::Tap, tap));
+    assert!(tapped.contains("G84") && tapped.contains("F400"), "{tapped}");
+    // The smoothing level and the end move are properties; a bad value is refused.
+    let mut props = Map::new();
+    props.insert("smoothness".into(), json!(3));
+    props.insert("programNumber".into(), json!(1234));
+    props.insert("endMove".into(), json!("g53zy"));
+    let smooth = post.encode_with(&arc_program(), &props).unwrap().text;
+    assert!(smooth.starts_with("%\nO01234\n(arcs)\nG17 G21 G40 G49 G80 G90 G94\nG54\nG187 P3\n"), "{smooth}");
+    assert!(smooth.ends_with("G53 G0 Z0\nG53 G0 Y0\nM30\n%\n"), "{smooth}");
+    for (key, bad) in [("smoothness", json!(4)), ("programNumber", json!(0)), ("endMove", json!("sideways"))] {
+        let mut props = Map::new();
+        props.insert(key.into(), bad);
+        assert!(post.encode_with(&arc_program(), &props).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn every_coolant_gets_its_own_code_or_a_comment_never_a_wrong_code() {
+    let haas = bundled("haas");
+    // (coolant, codes it writes on and off, comment said instead)
+    for (coolant, codes, said) in [
+        (Coolant::Water, vec!["M8", "M9"], false),
+        (Coolant::WaterThrough, vec!["M88", "M89"], false),
+        (Coolant::HighPressure, vec!["M8 P2", "M9"], false),
+        (Coolant::AirThrough, vec!["M73", "M74"], false),
+        // The auto air gun (M83) is not tool air, and there is no code for these:
+        (Coolant::Air, vec![], true),
+        (Coolant::HighPressureThrough, vec![], true),
+    ] {
+        let text = text_of(&haas, &cooled(coolant));
+        let found = coolant_lines(&text, &["M8", "M8 P2", "M88", "M89", "M73", "M74", "M83", "M84", "M7"]);
+        let expected: Vec<&str> = if codes.is_empty() { vec![] } else { codes.iter().copied().filter(|c| *c != "M9").collect() };
+        let mut codes_found = found.clone();
+        // The off code of the water kinds is M9 (written with the program end's own M9 too).
+        if coolant == Coolant::Water || coolant == Coolant::HighPressure {
+            assert!(text.matches("\nM9\n").count() >= 2, "{coolant:?}: {text}");
+        }
+        codes_found.sort();
+        let mut want = expected.clone();
+        want.sort();
+        assert_eq!(codes_found, want, "{coolant:?}: {text}");
+        assert_eq!(text.contains("has no code on a Haas"), said, "{coolant:?}: {text}");
+        assert!(!text.contains("M83") && !text.contains("M84") && !text.contains("M34") && !text.contains("M14"), "{coolant:?}: {text}");
+    }
+    // A change of kind between operations of one tool switches the old one off, then the new one on.
+    let mut two = arc_program();
+    let mut second = two.operations[0].clone();
+    second.name = "Second".into();
+    two.operations[0].coolant = Coolant::Water;
+    second.coolant = Coolant::WaterThrough;
+    two.operations.push(second);
+    let text = text_of(&haas, &two);
+    assert_eq!(coolant_lines(&text, &["M8", "M9", "M88", "M89"]), ["M9", "M8", "M9", "M88", "M89", "M9"], "{text}");
+    // The generic posts: M8 water, M7 air from outside, M9 off; the rest is a comment.
+    for name in ["linuxcnc", "mach3"] {
+        let post = bundled(name);
+        let water = text_of(&post, &cooled(Coolant::Water));
+        assert!(coolant_lines(&water, &["M8"]).len() == 1 && water.contains("\nM9\n"), "{name}: {water}");
+        let air = text_of(&post, &cooled(Coolant::Air));
+        assert!(coolant_lines(&air, &["M7"]).len() == 1 && !air.contains("M8"), "{name}: {air}");
+        let through = text_of(&post, &cooled(Coolant::WaterThrough));
+        assert!(through.contains("coolant water_through has no code") && !through.contains("M8") && !through.contains("M7"), "{name}: {through}");
+    }
+    let mut on = Map::new();
+    on.insert("coolant".into(), json!(true));
+    let grbl = bundled("grbl");
+    let text = grbl.encode_with(&cooled(Coolant::Water), &on).unwrap().text;
+    assert!(coolant_lines(&text, &["M8"]).len() == 1, "{text}");
+    let text = grbl.encode_with(&cooled(Coolant::AirThrough), &on).unwrap().text;
+    assert!(text.contains("coolant air_through has no code on GRBL") && !text.contains("M8") && !text.contains("M7"), "{text}");
 }

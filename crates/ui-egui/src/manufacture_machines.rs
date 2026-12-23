@@ -29,8 +29,8 @@ pub(crate) struct Draft {
     lookahead: String,
     block_rate: String,
     tool_positions: String,
-    /// Flood, mist, air, through the tool.
-    coolant: [bool; 4],
+    /// The kinds of [`COOLANTS`]: whether the machine has each.
+    coolant: [bool; 6],
     /// What the machine can do; a new machine mills.
     technologies: Technologies,
 }
@@ -38,6 +38,16 @@ pub(crate) struct Draft {
 fn text(machine: &Value, key: &str) -> String {
     machine[key].as_f64().map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
 }
+
+/// The coolants a machine can have, in the order of the draft's flags: the keys of the machine file.
+const COOLANTS: [(&str, solidcraft_machining::Coolant); 6] = [
+    ("water", solidcraft_machining::Coolant::Water),
+    ("water_through", solidcraft_machining::Coolant::WaterThrough),
+    ("air", solidcraft_machining::Coolant::Air),
+    ("air_through", solidcraft_machining::Coolant::AirThrough),
+    ("high_pressure", solidcraft_machining::Coolant::HighPressure),
+    ("high_pressure_through", solidcraft_machining::Coolant::HighPressureThrough),
+];
 
 const AXES: [&str; 3] = ["A", "B", "C"];
 /// The editor's tab symbols; the words stay the hover text.
@@ -63,7 +73,15 @@ impl Draft {
             lookahead: machine["lookahead"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
             block_rate: text(machine, "block_rate"),
             tool_positions: machine["tool_positions"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(),
-            coolant: ["flood", "mist", "air", "through_tool"].map(|k| c[k].as_bool().unwrap_or(false)),
+            // A file from before the six kinds says `flood` and `through_tool`.
+            coolant: COOLANTS.map(|(k, _)| {
+                let old = match k {
+                    "water" => "flood",
+                    "water_through" => "through_tool",
+                    _ => k,
+                };
+                c[k].as_bool().or_else(|| c[old].as_bool()).unwrap_or(false)
+            }),
             // Absent means milling only.
             technologies: serde_json::from_value(machine["technologies"].clone()).unwrap_or_default(),
         }
@@ -74,7 +92,7 @@ impl Draft {
         let mut params = json!({
             "name": self.name.trim(), "description": self.description.trim(), "post": self.post.trim(), "controller": self.controller.trim(),
             "rotary_axes": AXES.iter().zip(self.rotary).filter(|(_, on)| *on).map(|(a, _)| *a).collect::<Vec<_>>(),
-            "coolants": {"flood": self.coolant[0], "mist": self.coolant[1], "air": self.coolant[2], "through_tool": self.coolant[3]},
+            "coolants": COOLANTS.iter().zip(self.coolant).map(|((k, _), on)| ((*k).to_owned(), json!(on))).collect::<serde_json::Map<_, _>>(),
             "technologies": self.technologies,
         });
         if !self.id.is_empty() {
@@ -401,14 +419,8 @@ fn spindle_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
 
 fn changer_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
     ui_kit::text_row(ui, tr!(app, "manufacture.tool_positions"), &mut d.tool_positions, "");
-    let [flood, mist, air, through] = &mut d.coolant;
-    for (label, on) in [
-        (tr!(app, "manufacture.coolant_flood"), flood),
-        (tr!(app, "manufacture.coolant_mist"), mist),
-        (tr!(app, "manufacture.coolant_air"), air),
-        (tr!(app, "manufacture.coolant_through"), through),
-    ] {
-        ui_kit::checkbox(ui, label, on);
+    for ((_, kind), on) in COOLANTS.iter().zip(d.coolant.iter_mut()) {
+        ui_kit::checkbox(ui, crate::dialogs_manufacture::coolant_name(app, *kind), on);
     }
 }
 
@@ -428,7 +440,7 @@ mod tests {
         let mut draft = Draft { name: "Bench mill".into(), post: "grbl".into(), rotary: [true, false, false], ..Draft::default() };
         draft.travel[0] = "300 mm".into();
         draft.tool_positions = "8".into();
-        draft.coolant[1] = true;
+        draft.coolant[2] = true;
         assert!(draft.technologies.milling && !draft.technologies.turning, "a new machine mills");
         assert!(Draft::of(&json!({"id":"old","name":"Old"})).technologies.milling);
         draft.technologies.turning = true;
@@ -439,7 +451,7 @@ mod tests {
         assert_eq!((machine["id"].as_str(), machine["post"].as_str(), machine["travel_x"].as_f64(), machine["tool_positions"].as_u64()), (Some("bench-mill"), Some("grbl"), Some(300.0), Some(8)));
         let back = Draft::of(&machine);
         assert!(back.technologies.milling && back.technologies.turning && !back.technologies.cutting && !back.technologies.printing);
-        assert!(back.rotary[0] && !back.rotary[1] && back.coolant[1] && back.travel[0] == "300" && back.post == "grbl");
+        assert!(back.rotary[0] && !back.rotary[1] && back.coolant[2] && !back.coolant[0] && back.travel[0] == "300" && back.post == "grbl");
         draft.travel[1] = "wide".into();
         assert!(draft.params(&h.app).is_err());
         let removed = h.app.run("machining.machines.remove", json!({"path": path, "id": "bench-mill"})).unwrap();
@@ -449,7 +461,7 @@ mod tests {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts");
         let posts = h.app.run("machining.posts.list", json!({"posts_dir": folder})).unwrap();
         let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
-        assert_eq!(names, ["grbl", "linuxcnc", "mach3"]);
-        assert!(posts["posts"][1]["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert_eq!(names, ["grbl", "haas", "linuxcnc", "mach3"]);
+        assert!(posts["posts"][2]["description"].as_str().is_some_and(|d| !d.is_empty()));
     }
 }

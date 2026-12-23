@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::machining::{CamDepthMode, CamDrillCycle, CamGeometry, CamOperation, CamSide};
-use solidcraft_machining::Cutting;
+use solidcraft_machining::{Coolant, Coolants, Cutting};
 
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
@@ -165,7 +165,7 @@ pub struct Operation {
     /// Cutting speed, feed per tooth, spindle speed and feed rate: the empty ones fill themselves.
     pub(crate) cut: CuttingFields,
     pub plunge_feed: String,
-    pub coolant: bool,
+    pub coolant: Coolant,
     /// An index into outside, inside, on.
     pub side: usize,
     pub clearance: String,
@@ -534,7 +534,7 @@ impl Operation {
         self.stepdown = mm(stepdown);
         self.stepover = mm(stepover);
         if let Some(coolant) = coolant {
-            self.coolant = coolant;
+            self.coolant = if coolant { Coolant::Water } else { Coolant::Off };
         }
         if self.kind == OpKind::Face {
             // A facing pass is wide: three quarters of the diameter, and the tool leaves the
@@ -637,7 +637,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         material: workpiece(app, setup),
         cut: CuttingFields::default(),
         plunge_feed: String::new(),
-        coolant: false,
+        coolant: Coolant::Off,
         side: 0,
         clearance: "10 mm".into(),
         retract: "2 mm".into(),
@@ -1155,8 +1155,56 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
     if c.kind != OpKind::Drill {
         fields.push(Field::expr("manufacture_plunge_feed", tr!(app, "manufacture.plunge_feed"), &mut c.plunge_feed, "mm/min"));
     }
-    fields.push(Field::toggle("manufacture_coolant", tr!(app, "manufacture.coolant"), &mut c.coolant));
-    host.show(fields)
+    let shown = host.show(fields);
+    let machine = c.setup_machine(app);
+    coolant_rows(app, host, machine.as_deref(), &mut c.coolant) | shown
+}
+
+/// The words for a coolant in the operation's list.
+pub(crate) fn coolant_name(app: &SolveApp, coolant: Coolant) -> &str {
+    match coolant {
+        Coolant::Off => tr!(app, "manufacture.coolant_off"),
+        Coolant::Water => tr!(app, "manufacture.coolant_water"),
+        Coolant::WaterThrough => tr!(app, "manufacture.coolant_water_through"),
+        Coolant::Air => tr!(app, "manufacture.coolant_air"),
+        Coolant::AirThrough => tr!(app, "manufacture.coolant_air_through"),
+        Coolant::HighPressure => tr!(app, "manufacture.coolant_high_pressure"),
+        Coolant::HighPressureThrough => tr!(app, "manufacture.coolant_high_pressure_through"),
+    }
+}
+
+/// What the setup's machine offers as coolant: "off" and the kinds it has. A setup without a
+/// machine (or one the list does not know) says nothing about it, so every kind is offered.
+pub(crate) fn offered_coolants(app: &SolveApp, machine: Option<&str>) -> Vec<Coolant> {
+    let known = machine.and_then(|id| app.manufacture.machines.iter().find(|m| m["id"].as_str() == Some(id)));
+    match known {
+        Some(m) => serde_json::from_value::<Coolants>(m["coolants"].clone()).unwrap_or_default().offered(),
+        None => Coolant::ALL.to_vec(),
+    }
+}
+
+/// The coolant row: a list of what the machine has, and a warning when the operation holds a
+/// coolant the machine lacks (the choice stays visible rather than being swapped silently).
+pub(crate) fn coolant_rows(app: &SolveApp, host: &mut impl ToolBody, machine: Option<&str>, coolant: &mut Coolant) -> bool {
+    let mut kinds = offered_coolants(app, machine);
+    let missing = !kinds.contains(coolant);
+    if missing {
+        kinds.push(*coolant);
+    }
+    let names: Vec<&str> = kinds.iter().map(|k| coolant_name(app, *k)).collect();
+    let mut at = kinds.iter().position(|k| k == coolant).unwrap_or(0);
+    let before = at;
+    let label = tr!(app, "manufacture.coolant");
+    let warning = missing.then(|| tr!(app, "manufacture.coolant_missing", name = coolant_name(app, *coolant)).to_owned());
+    let mut fields = vec![Field::choice("manufacture_coolant", label, &mut at, &names)];
+    if let Some(w) = &warning {
+        fields.push(Field::warning("manufacture_coolant_missing", w));
+    }
+    let entered = host.show(fields);
+    if let Some(k) = kinds.get(at) {
+        *coolant = *k;
+    }
+    entered | (at != before)
 }
 
 /// The cutting data of a tap: the cutting speed and the spindle speed work each other out; the
@@ -1175,9 +1223,10 @@ fn tap_cutting_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation,
         Field::expr("manufacture_spindle", &labels[1], &mut c.cut.n.text, "rpm"),
         Field::value("manufacture_pitch", tr!(app, "manufacture.pitch"), &pitch_text),
         Field::value("manufacture_tap_feed", tr!(app, "manufacture.tap_feed"), &feed_text),
-        Field::toggle("manufacture_coolant", tr!(app, "manufacture.coolant"), &mut c.coolant),
     ];
-    host.show(fields)
+    let shown = host.show(fields);
+    let machine = c.setup_machine(app);
+    coolant_rows(app, host, machine.as_deref(), &mut c.coolant) | shown
 }
 
 /// The body and point of each face picked into input `index`.
@@ -1957,7 +2006,7 @@ mod tests {
         assert!((heights.top - 1.0).abs() < 1e-9 && heights.bottom.abs() < 1e-9 && (heights.clearance - 11.0).abs() < 1e-9, "{heights:?}");
         // Without faces nothing is made; with them the tool comes first, then the operation.
         c.bottom = "-4 mm".into();
-        c.coolant = true;
+        c.coolant = Coolant::Water;
         let made = commands(&h.app, &c, &inputs).unwrap();
         assert_eq!(made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["machining.tool.define", "machining.op.pocket"]);
         for (id, params) in made {
@@ -1966,7 +2015,7 @@ mod tests {
         assert_eq!(h.app.session.doc.machining.tool(7).map(|t| t.diameter), Some(6.0));
         let (kind, inputs) = for_operation(&h.app, &c.name).unwrap();
         let Kind::Manufacture(mut again) = kind else { panic!("not an operation window") };
-        assert!(again.editing && again.coolant && again.bottom == "-4 mm" && !again.tools[again.chosen].library);
+        assert!(again.editing && again.coolant == Coolant::Water && again.bottom == "-4 mm" && !again.tools[again.chosen].library);
         assert_eq!(inputs[0].items.len(), 1);
         again.bottom = "-5 mm".into();
         for (id, params) in commands(&h.app, &again, &inputs).unwrap() {
