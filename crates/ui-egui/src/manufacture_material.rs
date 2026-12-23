@@ -771,8 +771,11 @@ mod tests {
     #[test]
     fn manufacture_material_cell_follows_cutter_and_stock() {
         assert_eq!(cell_for(10.0, [100.0, 100.0]), 0.4);
-        assert_eq!(cell_for(1.0, [100.0, 100.0]), 0.1);
-        assert_eq!(cell_for(0.2, [100.0, 100.0]), 0.1);
+        // A 100 x 100 mm stock needs at least sqrt(10 000 / 360 000) = 0.1667 mm to stay within the columns: that wins over a fine cell.
+        assert!((cell_for(1.0, [100.0, 100.0]) - (10_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
+        // A 50 x 50 mm stock needs only 0.0833 mm, so the cutter's tenth (at least 0.1) decides.
+        assert_eq!(cell_for(1.0, [50.0, 50.0]), 0.1);
+        assert_eq!(cell_for(0.2, [50.0, 50.0]), 0.1);
         assert!((cell_for(10.0, [1000.0, 1000.0]) - (1_000_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
         assert_eq!(cell_for(f64::NAN, [10.0, 10.0]), TARGET_CELL);
         // And the grid really keeps to it.
@@ -843,7 +846,10 @@ mod tests {
         assert_eq!(t.rapid_lines, 1, "{t:?}");
         assert_eq!(t.rapid_marks.len(), 1);
         assert_eq!(t.rapid_marks[0].point, 1);
-        assert!(t.rapid_marks[0].at[2] < 10.0 && t.rapid_marks[0].at[2] >= 5.0);
+        // The hit is reported at the start of the sample step in which the cutter first touches the stock (z = 10): the
+        // vertical step is at most one cell (0.2 mm), so the tip is between the stock's top and one cell above it.
+        let z = t.rapid_marks[0].at[2];
+        assert!((5.0..=10.0 + 0.2 + 1e-9).contains(&z), "{z}");
         assert_eq!(t.shank_lines, 0);
     }
 
