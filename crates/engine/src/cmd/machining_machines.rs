@@ -196,4 +196,43 @@ mod tests {
         assert!(s.execute("machining.machines.remove", &json!({"path": at, "id": "ender-router"})).is_err());
         let _ = std::fs::remove_file(&path);
     }
+
+    /// The machines of the user's library (a copy in a temp folder) survive list → save with exactly
+    /// the listed data, `null` fields included, so that opening one in the editor and saving works.
+    #[test]
+    fn a_listed_library_machine_saves_again_unchanged() {
+        let path = std::env::temp_dir().join(format!("sc-machines-roundtrip-{}.json", std::process::id()));
+        let library = json!({"format": 1, "machines": [
+            {"id": "haas-vf2ssyt", "name": "Haas VF-2SSYT", "description": "30\" x 20\" x 20\"", "post": "", "controller": "Haas", "rotary_axes": [],
+             "travel_x": 762.0, "travel_y": 508.0, "travel_z": 508.0, "max_spindle_rpm": 12000.0, "max_feed": 21200.0, "max_rapid": 35600.0,
+             "spindle_power": 22.4, "acceleration": null, "tool_positions": 30,
+             "coolants": {"flood": true, "mist": false, "air": false, "through_tool": false},
+             "technologies": {"milling": true, "turning": false, "cutting": false, "printing": false}},
+            {"id": "minifr-se", "name": "Minifräse", "description": "3040", "post": "", "controller": "Mach3", "rotary_axes": ["B"],
+             "travel_x": 300.0, "travel_y": 400.0, "travel_z": 110.0, "max_spindle_rpm": 12000.0, "max_feed": 2000.0, "max_rapid": 2500.0,
+             "spindle_power": 0.3, "acceleration": null, "tool_positions": 0,
+             "coolants": {"flood": false, "mist": false, "air": false, "through_tool": false},
+             "technologies": {"milling": true, "turning": false, "cutting": false, "printing": false}}]});
+        let Ok(text) = serde_json::to_string(&library) else { return };
+        assert!(std::fs::write(&path, text).is_ok());
+        let at = path.to_string_lossy().into_owned();
+        let mut s = Session::default();
+        let listed = run(&mut s, "machining.machines.list", json!({"path": at}));
+        let machines = listed["machines"].as_array().cloned().unwrap_or_default();
+        assert_eq!(machines.len(), 2);
+        for machine in &machines {
+            let mut params = machine.clone();
+            params["path"] = json!(at);
+            let saved = run(&mut s, "machining.machines.save", params);
+            assert_eq!(saved["machines"], listed["machines"], "{}", machine["id"]);
+            // The same without the empty fields, as the editor sends them.
+            let mut params = machine.clone();
+            if let Some(map) = params.as_object_mut() {
+                map.retain(|_, v| !v.is_null());
+            }
+            params["path"] = json!(at);
+            assert_eq!(run(&mut s, "machining.machines.save", params)["machines"], listed["machines"]);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }
