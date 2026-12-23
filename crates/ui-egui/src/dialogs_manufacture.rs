@@ -2289,7 +2289,7 @@ mod tests {
         h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
-        assert_eq!(inputs.len(), 2 + levels::COUNT, "faces, edges and the points of the heights");
+        assert_eq!(inputs.len(), 4 + levels::COUNT, "faces, edges, the limit's faces and open edges, and the points of the heights");
         for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
             inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
         }
