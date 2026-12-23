@@ -82,6 +82,9 @@ pub struct Setup {
     design: DesignMaterial,
     /// The last of `materials` is the setup's own copy, not the library's.
     stored_material: bool,
+    /// How the machine the design stores compares with the machine list: 0 no copy or the same,
+    /// 1 not in the list, 2 the list's entry differs.
+    machine_note: u8,
     /// Kept from the setup being changed.
     multiple_offsets: bool,
 }
@@ -319,6 +322,7 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         hardness: String::new(),
         design,
         stored_material: false,
+        machine_note: 0,
         multiple_offsets: false,
     };
     let mut inputs = vec![
@@ -379,7 +383,20 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         c.hardness = setup.hardness.map(|h| h.to_string()).unwrap_or_default();
         c.multiple_offsets = setup.post_opts.multiple_wcs_offsets;
         if let Some(id) = &setup.machine {
-            c.machine = c.machines.iter().position(|m| m["id"].as_str() == Some(id)).map_or(0, |i| i + 1);
+            let mut at = c.machines.iter().position(|m| m["id"].as_str() == Some(id));
+            // The design carries the machine it was worked out with: a list without it must not lose it.
+            if let Some(own) = setup.machine_data.as_ref().filter(|m| &m.id == id).and_then(|m| serde_json::to_value(m).ok()) {
+                match at {
+                    None => {
+                        c.machines.push(own);
+                        at = Some(c.machines.len() - 1);
+                        c.machine_note = 1;
+                    }
+                    Some(i) if c.machines[i] != own => c.machine_note = 2,
+                    Some(_) => {}
+                }
+            }
+            c.machine = at.map_or(0, |i| i + 1);
         }
     }
     Ok((Kind::ManufactureSetup(Box::new(c)), inputs))
@@ -453,6 +470,11 @@ fn machine_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> bool
     if !any {
         fields.push(Field::hint("manufacture_no_machines", tr!(app, "manufacture.no_machines")));
         return host.show(fields);
+    }
+    match c.machine_note {
+        1 if chosen > 0 => fields.push(Field::hint("manufacture_machine_note", tr!(app, "manufacture.machine_not_in_library"))),
+        2 if chosen > 0 => fields.push(Field::hint("manufacture_machine_note", tr!(app, "manufacture.machine_differs"))),
+        _ => {}
     }
     match &info {
         Some((post, axes, controller)) => {
@@ -558,6 +580,10 @@ fn material_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> boo
     if c.material != before {
         // A measured hardness belongs to the material it was measured on.
         c.hardness.clear();
+    }
+    // The design's own copy next to a library entry of the same id: the library differs.
+    if c.stored_material && c.material == c.materials.len() && c.materials.len() > 1 && c.materials[..c.materials.len() - 1].iter().any(|m| m.id == c.materials[c.materials.len() - 1].id) {
+        changed |= host.show([Field::hint("manufacture_material_differs", tr!(app, "manufacture.material_differs"))]);
     }
     let Some(material) = c.workpiece().cloned() else {
         let why = match c.design.names.len() {

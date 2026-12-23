@@ -3,18 +3,20 @@
 //! writes its code and says what it can do (axes, travel, speeds, changer, coolant).
 
 use serde_json::{Value, json};
+use solidcraft_doc::machining::{CamSetup, DataSource};
 use solidcraft_machining::{Coolants, Machine, MachineLibrary, Technologies, valid_key};
 
 use super::CommandSpec;
 use super::machining_files::Library;
 use crate::params::{bad, str_};
-use crate::schema::machining::{MachinesListParams, MachinesRemoveParams, MachinesResult, MachinesSaveParams};
+use crate::schema::machining::{MachinesListParams, MachinesRemoveParams, MachinesResult, MachinesSaveParams, SetupRefreshParams};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
 const LIST: TypedContract<MachinesListParams> = TypedContract::new();
 const SAVE: TypedContract<MachinesSaveParams> = TypedContract::new();
 const REMOVE: TypedContract<MachinesRemoveParams> = TypedContract::new();
+const REFRESH: TypedContract<SetupRefreshParams> = TypedContract::new();
 
 const FILE: Library = Library { file: "machining-machines.json", what: "machine list" };
 
@@ -34,6 +36,13 @@ pub static COMMANDS: &[CommandSpec] = &[
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
              tool_positions? (0 = manual change); coolants?: {flood, mist, air, through_tool}; technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
+        ),
+    CommandSpec::new("machining.setup.refresh_library", "Update Setup from Library", crate::checked!("machining.setup.refresh_library", refresh_cmd))
+        .icon("library")
+        .contract(&REFRESH)
+        .params(
+            "setup: setup name; machine?, material?: true (both when neither is given) → replaces the design's copy of the setup's machine / material with the library's entry of the same id \
+             (the only way the design's data is changed from the library) → {setup, machine, material: \"updated\"|\"same\"|\"not_in_library\"|null}",
         ),
     CommandSpec::new("machining.machines.remove", "Remove Machine", crate::checked!("machining.machines.remove", remove_cmd))
         .icon("delete")
@@ -130,6 +139,72 @@ pub(super) fn find(id: &str) -> Option<Machine> {
     read("machining.post", &path).ok()?.machine(id).cloned()
 }
 
+/// The machine a setup is worked out with: the design's own copy when it has one, else the list's
+/// entry. A computer without the machine in its list therefore calculates the same as the one that
+/// made the design.
+pub(super) fn for_setup(setup: &CamSetup) -> Option<Machine> {
+    let id = setup.machine.as_deref()?;
+    setup.machine_data.as_ref().filter(|m| m.id == id).cloned().or_else(|| find(id))
+}
+
+/// How the design's copies compare with the libraries here: per machine and material `null` (the
+/// design has no copy), `same`, `differs` (the library's entry of that id is another one: the design
+/// keeps its copy and says so) or `not_in_library`.
+pub(super) fn library_state(setup: &CamSetup) -> Value {
+    fn compare<T: PartialEq>(mine: Option<&T>, library: Option<T>) -> Value {
+        match (mine, library) {
+            (None, _) => Value::Null,
+            (Some(_), None) => json!("not_in_library"),
+            (Some(a), Some(b)) => json!(if *a == b { "same" } else { "differs" }),
+        }
+    }
+    let machine = setup.machine_data.as_ref().map(|m| find(&m.id));
+    let material = setup.material.as_ref().map(|m| super::machining_materials::library().materials.into_iter().find(|x| x.id == m.id));
+    let differs = |v: &Value| v == "differs";
+    let (machine, material) = (
+        compare(setup.machine_data.as_ref(), machine.flatten()),
+        compare(setup.material.as_ref(), material.flatten()),
+    );
+    json!({"machine": machine, "material": material, "differs": differs(&machine) || differs(&material)})
+}
+
+fn refresh_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.setup.refresh_library";
+    let params: SetupRefreshParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let both = params.machine.is_none() && params.material.is_none();
+    let (want_machine, want_material) = (both || params.machine == Some(true), both || params.material == Some(true));
+    let mut setup = s.doc.machining.setup(&params.setup).cloned().ok_or_else(|| bad(cmd, format!("no setup `{}`", params.setup)))?;
+    let mut machine = Value::Null;
+    if want_machine && let Some(id) = setup.machine.clone() {
+        machine = match find(&id) {
+            None => json!("not_in_library"),
+            Some(m) if setup.machine_data.as_ref() == Some(&m) => json!("same"),
+            Some(m) => {
+                setup.machine_data = Some(m);
+                setup.machine_source = DataSource::Library;
+                json!("updated")
+            }
+        };
+    }
+    let mut material = Value::Null;
+    if want_material && let Some(own) = setup.material.clone() {
+        material = match super::machining_materials::library().materials.into_iter().find(|x| x.id == own.id) {
+            None => json!("not_in_library"),
+            Some(m) if m == own => json!("same"),
+            Some(m) => {
+                setup.material = Some(m);
+                setup.material_source = DataSource::Library;
+                json!("updated")
+            }
+        };
+    }
+    setup.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    if let Some(slot) = s.doc_mut().machining.setup_mut(&params.setup) {
+        *slot = setup;
+    }
+    Ok(json!({"setup": params.setup, "machine": machine, "material": material}))
+}
+
 fn resolve(cmd: &str, p: &Value) -> Result<std::path::PathBuf> {
     FILE.resolve(cmd, p)
 }
@@ -195,5 +270,65 @@ mod tests {
         assert_eq!(removed["machines"].as_array().map(Vec::len), Some(1));
         assert!(s.execute("machining.machines.remove", &json!({"path": at, "id": "ender-router"})).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The design is the evidence: its copies of machine and material calculate the same without the
+    /// libraries, a differing library entry is reported and never applied silently, and designs saved
+    /// before the copies existed open as before.
+    #[test]
+    fn the_design_keeps_the_machine_and_material_it_was_worked_out_with() {
+        use serde_json::Value;
+        let mut s = Session::default();
+        // The settings folder here is the test one (see `user_storage::native_settings_dir`).
+        run(&mut s, "machining.machines.save", json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 3000, "acceleration": 1.5, "lookahead": 40, "block_rate": 500}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "beleg-mill", "material": "C45"}));
+        let own = s.doc.machining.setups[0].machine_data.clone().expect("the machine is copied into the design");
+        assert_eq!((own.id.as_str(), own.max_spindle_rpm, own.lookahead, own.block_rate), ("beleg-mill", Some(12000.0), Some(40), Some(500.0)));
+        let at_start = (super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed, super::super::machining_rough::lookahead(&s.doc.machining.setups[0]));
+        assert_eq!(at_start.0, Some(3000.0));
+        // Saved and opened again: equal.
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert_eq!(cold.doc.machining, s.doc.machining);
+        // The machine is not in the list here: the design calculates the same.
+        run(&mut s, "machining.machines.remove", json!({"id": "beleg-mill"}));
+        assert!(find("beleg-mill").is_none());
+        let setup = &cold.doc.machining.setups[0];
+        assert_eq!((super::super::machining_rough::machine(setup).0.max_feed, super::super::machining_rough::lookahead(setup)), at_start);
+        assert_eq!(for_setup(setup).map(|m| m.max_spindle_rpm), Some(Some(12000.0)));
+        assert_eq!(library_state(setup)["machine"], "not_in_library");
+        // A later save of the setup keeps the design's copy, with the machine gone from the list.
+        let r = run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 2}));
+        assert_eq!(r["setup"]["machine_data"]["max_feed"], 3000.0);
+        // The list has another entry with the same id: the design keeps its copy and says so.
+        run(&mut s, "machining.machines.save", json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 1500}));
+        let r = run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 3}));
+        assert_eq!((r["setup"]["machine_data"]["max_feed"].as_f64(), &r["setup"]["library"]["machine"], &r["setup"]["library"]["differs"]), (Some(3000.0), &json!("differs"), &json!(true)), "{r}");
+        assert_eq!(super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed, Some(3000.0));
+        // Only the command takes the library's entry.
+        let r = run(&mut s, "machining.setup.refresh_library", json!({"setup": "Top"}));
+        assert_eq!((&r["machine"], &r["material"]), (&json!("updated"), &json!("same")), "{r}");
+        assert_eq!(s.doc.machining.setups[0].machine_data.as_ref().and_then(|m| m.max_feed), Some(1500.0));
+        let r = run(&mut s, "machining.setup.refresh_library", json!({"setup": "Top", "machine": true}));
+        assert_eq!(r["machine"], "same");
+        assert!(s.execute("machining.setup.refresh_library", &json!({"setup": "Nope"})).is_err());
+        // The material's copy: a changed library entry differs, the design keeps its data.
+        let mut c45 = s.doc.machining.setups[0].material.clone().expect("copy");
+        assert_eq!(s.doc.machining.setups[0].material_source, solidcraft_doc::machining::DataSource::Library);
+        c45.kc1 = Some(1234.0);
+        run(&mut s, "machining.materials.save", json!({"id": c45.id, "name": c45.name, "group": "unalloyed_steel", "kc1": 1234, "mc": c45.mc}));
+        let r = run(&mut s, "machining.setup", json!({"name": "Top"}));
+        assert_eq!((&r["setup"]["library"]["material"], r["setup"]["material"]["kc1"].as_f64() == c45.kc1), (&json!("differs"), false), "{r}");
+        run(&mut s, "machining.machines.remove", json!({"id": "beleg-mill"}));
+        // A design from before the copies: neither field, and it opens and reads its machine from the list.
+        let mut old = serde_json::to_value(&s.doc.machining).unwrap();
+        for setup in old["setups"].as_array_mut().unwrap() {
+            for key in ["machine_data", "machine_source", "material_source"] {
+                setup.as_object_mut().unwrap().remove(key);
+            }
+        }
+        let old: solidcraft_doc::machining::CamSettings = serde_json::from_value(old).unwrap();
+        assert!(old.setups[0].machine_data.is_none());
+        assert_eq!(library_state(&old.setups[0])["machine"], Value::Null);
+        assert!(for_setup(&old.setups[0]).is_none(), "nothing in the list, nothing in the design: as before");
     }
 }
