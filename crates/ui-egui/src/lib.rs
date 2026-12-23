@@ -96,6 +96,7 @@ pub mod dialogs_insert_design;
 pub mod dialogs_insert_drawing;
 pub mod dialogs_library;
 pub mod dialogs_manufacture;
+mod dialogs_manufacture_contour;
 mod dialogs_manufacture_heights;
 mod dialogs_manufacture_rough;
 pub mod dialogs_manufacture_setup;

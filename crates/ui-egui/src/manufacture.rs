@@ -58,6 +58,8 @@ pub struct State {
     pub(crate) materials_window: Option<crate::manufacture_materials::Window>,
     /// The post files of the posts folder, as `machining.posts.list` gave them.
     pub(crate) posts: Vec<Value>,
+    /// The toolpaths being planned off the window thread, while they are.
+    pub(crate) planning: Option<Planning>,
     /// The simulation of a setup's toolpaths, while it is on.
     pub(crate) sim: Option<crate::manufacture_sim::Sim>,
 }
@@ -86,20 +88,30 @@ pub fn enter(app: &mut SolveApp, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Remake the shown toolpaths when the design changed since they were made.
-fn refresh(app: &mut SolveApp) {
-    let revision = app.session.revision;
-    if app.manufacture.shown_revision == Some(revision) {
-        return;
+/// The toolpaths of the setups of one design revision, being planned off the window thread.
+pub(crate) struct Planning {
+    revision: u64,
+    started: f64,
+    done: std::sync::mpsc::Receiver<Vec<(String, Result<Value, String>)>>,
+    progress: std::sync::Arc<solidcraft_engine::doc::progress::Progress>,
+}
+
+impl Drop for Planning {
+    /// A newer design (or leaving the workspace) stops the plan nobody waits for.
+    fn drop(&mut self) {
+        self.progress.cancel();
     }
-    app.manufacture.shown_revision = Some(revision);
-    app.manufacture.shown.clear();
-    let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
+}
+
+/// What a `machining.toolpaths` reply of `setup` shows.
+fn shown_ops(setup: &str, reply: &Value) -> Vec<ShownOp> {
     let polylines = |v: &Value| -> Vec<Vec<[f64; 3]>> { serde_json::from_value(v.clone()).unwrap_or_default() };
-    for setup in setups {
-        let Ok(reply) = app.run("machining.toolpaths", json!({"setup": setup})) else { continue };
-        let ops = reply["operations"].as_array().into_iter().flatten().map(|op| ShownOp {
-            setup: setup.clone(),
+    reply["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|op| ShownOp {
+            setup: setup.to_owned(),
             name: op["name"].as_str().unwrap_or_default().to_owned(),
             error: op["error"].as_str().map(str::to_owned),
             warnings: op["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
@@ -110,9 +122,69 @@ fn refresh(app: &mut SolveApp) {
             plunge: polylines(&op["plunge"]),
             cut_length: op["cut_length"].as_f64().unwrap_or_default(),
             holes: polylines(&json!([op["holes"].clone()])).into_iter().next().unwrap_or_default(),
-        });
-        app.manufacture.shown.extend(ops);
+        })
+        .collect()
+}
+
+/// Remake the shown toolpaths when the design changed since they were made. A big part with a small
+/// cutter takes seconds to plan: with the app's off-thread waiting on (`apply_off_thread`) the planning
+/// runs on a copy of the session while the window stays alive, and the paths come in when it is done.
+fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
+    let revision = app.session.revision;
+    let stale = app.manufacture.planning.as_ref().is_some_and(|p| p.revision != revision) || app.manufacture.shown_revision != Some(revision);
+    if stale {
+        app.manufacture.planning = None;
     }
+    if let Some(got) = app.manufacture.planning.as_ref().map(|p| p.done.try_recv()) {
+        match got {
+            Ok(replies) => {
+                app.manufacture.planning = None;
+                for (setup, reply) in replies {
+                    match reply {
+                        Ok(reply) => app.manufacture.shown.extend(shown_ops(&setup, &reply)),
+                        Err(error) => app.manufacture.shown.push(ShownOp { setup, name: String::new(), error: Some(error), ..ShownOp::default() }),
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            // The worker died without an answer: nothing more to wait for.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => app.manufacture.planning = None,
+        }
+        return;
+    }
+    if app.manufacture.shown_revision == Some(revision) {
+        return;
+    }
+    app.manufacture.shown_revision = Some(revision);
+    app.manufacture.shown.clear();
+    let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.apply_off_thread.is_some() && !setups.is_empty() {
+        let commands: Vec<(String, Value)> = setups.iter().map(|setup| ("machining.toolpaths".to_owned(), json!({"setup": setup}))).collect();
+        let ahead = app.session.ahead();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
+        let watching = progress.clone();
+        let names = setups.clone();
+        let spawned = std::thread::Builder::new().name("toolpaths".into()).spawn(move || {
+            let replies = solidcraft_engine::doc::progress::watch(watching, || ahead.replies(&commands));
+            let _ = tx.send(names.into_iter().zip(replies).map(|(name, reply)| (name, reply.map_err(|e| e.to_string()))).collect());
+        });
+        if spawned.is_ok() {
+            app.manufacture.planning = Some(Planning { revision, started: crate::now_ms(), done: rx, progress });
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+    }
+    for setup in setups {
+        let Ok(reply) = app.run("machining.toolpaths", json!({"setup": setup})) else { continue };
+        app.manufacture.shown.extend(shown_ops(&setup, &reply));
+    }
+}
+
+/// Seconds the toolpaths have been planned for, while they are (for the note in the view).
+pub(crate) fn planning_seconds(app: &SolveApp) -> Option<f64> {
+    app.manufacture.planning.as_ref().map(|p| ((crate::now_ms() - p.started) / 1000.0).max(0.0))
 }
 
 /// The names of the operations of `setup` that are hidden in the Browser.
@@ -241,7 +313,7 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
 /// Keep the shown toolpaths up to date and show the workspace's windows. The setups and
 /// operations themselves are rows of the Browser ([`crate::manufacture_browser`]).
 pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
-    refresh(app);
+    refresh(app, ui.ctx());
     crate::manufacture_library::show(app, ui.ctx());
     crate::manufacture_machines::show(app, ui.ctx());
     crate::manufacture_materials::show(app, ui.ctx());
@@ -425,6 +497,10 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     }
     crate::manufacture_sim::paint(app, painter, proj);
     let t = solidcraft_theme::Tokens::get();
+    if let Some(seconds) = planning_seconds(app) {
+        let note = tr!(app, "manufacture.planning", seconds = &format!("{seconds:.0}"));
+        painter.text(painter.clip_rect().left_top() + vec2(t.space_12, t.space_12), egui::Align2::LEFT_TOP, note, egui::FontId::proportional(t.font_small), t.warning);
+    }
     if let Some((at, offset)) = zero_preview(app)
         && let Some(p) = proj.on_screen_at(at)
     {

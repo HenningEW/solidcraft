@@ -1558,7 +1558,7 @@ pub(super) fn resolve_geometry(s: &Session, setup: &CamSetup, source: &CamGeomet
             to_setup(&sketch.plane, &frame, &regions)
         }
         CamGeometry::Holes { .. } => Err("the operation works on holes, not on outlines".into()),
-        CamGeometry::Edges { .. } => Err("only a contour follows edges (the other operations need closed outlines)".into()),
+        CamGeometry::Edges { edges } => edge_regions(s, setup, edges),
         CamGeometry::Faces { faces } => {
             let mut regions = Vec::new();
             for face in faces {
@@ -1609,6 +1609,30 @@ fn drop_boss_loops(s: &Session, setup: &CamSetup, faces: &[CamFaceRef], regions:
 
 /// The picked body edges in the setup's work plane, joined end to end: lines and circle arcs
 /// exactly (arcs square to the tool axis stay arcs), every other curve as short chords.
+/// The regions picked edges make together, for the operations that clear an area (pocket, adaptive
+/// clearing, roughing): every chain must close; a closed chain inside another is its hole, one inside
+/// a hole is a region of its own again. An open chain is refused, never closed by a guess.
+fn edge_regions(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Region2>, String> {
+    let mut loops: Vec<(f64, Loop2)> = Vec::new();
+    for chain in resolve_chains(s, setup, edges)? {
+        if !chain.closed {
+            return Err("the picked edges do not close into an outline (Ctrl+click an edge picks its whole contour)".into());
+        }
+        let ring = Loop2 { segs: chain.segs };
+        loops.push((ring.signed_area().abs(), ring));
+    }
+    loops.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut regions: Vec<Region2> = Vec::new();
+    for (_, ring) in loops {
+        let Some(probe) = ring.segs.first().map(|g| g.start()) else { continue };
+        match regions.iter_mut().find(|r| r.outer.contains(probe) && !r.holes.iter().any(|h| h.contains(probe))) {
+            Some(parent) => parent.holes.push(ring),
+            None => regions.push(Region2 { outer: ring, holes: Vec::new() }),
+        }
+    }
+    Ok(regions)
+}
+
 fn resolve_chains(s: &Session, setup: &CamSetup, edges: &[CamEdgeRef]) -> std::result::Result<Vec<Chain>, String> {
     use solidcraft_kernel::EdgeCurveKind;
     let frame = work_frame(setup)?;
@@ -3077,6 +3101,34 @@ mod tests {
             assert!(run(&mut s, "machining.post", json!({"setup": "Top"}))["readback"]["within"].as_bool().unwrap());
         }
         assert_ne!(sides[0], sides[1]);
+    }
+
+    #[test]
+    fn picked_body_edges_that_close_are_the_area_a_pocket_clears() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}));
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        let edges = json!([[20, 0, 10], [40, 15, 10], [20, 30, 10], [0, 15, 10]]);
+        run(
+            &mut s,
+            "machining.op.pocket",
+            json!({"setup": "Top", "name": "Area", "tool": 1, "body": "Block", "edges": edges, "clearance": 20, "retract": 12, "top": 10, "bottom": 8, "stepdown": 2, "stepover": 3}),
+        );
+        let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+        let feed = shown["operations"][0]["feed"].as_array().unwrap();
+        assert!(!feed.is_empty(), "{shown}");
+        let (mut count, mut high, mut low) = (0, 0.0_f64, f64::INFINITY);
+        for p in feed.iter().flat_map(|r| r.as_array().unwrap()) {
+            let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+            // The tool centre keeps its 3 mm radius inside the four walls.
+            assert!(x >= 3.0 - 1e-3 && x <= 37.0 + 1e-3 && y >= 3.0 - 1e-3 && y <= 27.0 + 1e-3, "({x}, {y}) leaves the outline");
+            high = high.max(x);
+            low = low.min(x);
+            count += 1;
+        }
+        // And it reaches both ends: the area is cleared, not only a rim.
+        assert!(count > 20 && low < 3.5 && high > 36.5, "{count} points from x {low} to {high}");
     }
 
     fn axes_of(reply: &Value) -> [[f64; 3]; 3] {

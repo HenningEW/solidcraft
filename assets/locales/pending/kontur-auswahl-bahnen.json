@@ -1,0 +1,10 @@
+{
+  "de": {
+    "manufacture.contour_pick_help": "Klick: ein Kantenstück. Umschalt+Klick: alle Stücke bis zu diesem (bei geschlossener Kontur der kürzere Weg). Strg+Klick: die ganze Kontur; nochmal Strg+Klick auf sie nimmt sie wieder heraus.",
+    "manufacture.planning": "Bahnen werden berechnet … {seconds} s (das Fenster bleibt bedienbar)"
+  },
+  "en": {
+    "manufacture.contour_pick_help": "Click: one edge piece. Shift+click: every piece up to this one (on a closed contour the shorter way). Ctrl+click: the whole contour; Ctrl+click it again to take it out.",
+    "manufacture.planning": "Planning toolpaths … {seconds} s (the window stays usable)"
+  }
+}

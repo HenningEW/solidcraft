@@ -226,7 +226,7 @@ pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Resu
     } else if c.on_part() {
         params["model"] = json!(true);
     } else {
-        let edges = if c.kind == OpKind::Contour { list(picked_edges(inputs, 1)) } else { Vec::new() };
+        let edges = if c.kind.takes_edges() { list(picked_edges(inputs, 1)) } else { Vec::new() };
         let holes = if c.kind == OpKind::Chamfer { list(picked(inputs, 1)) } else { Vec::new() };
         let faces = list(picked(inputs, 0));
         for (key, picks) in [("edges", edges), ("seeds", holes), ("faces", faces)] {
