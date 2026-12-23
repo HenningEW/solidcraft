@@ -367,11 +367,15 @@ mod tests {
         assert!(held.notes.contains(&AutoNote::DeflectionAngle) && !held.notes.contains(&AutoNote::DeflectionFeed), "{held:?}");
         assert!((held.force.unwrap() - 134.04).abs() < 0.1 && (held.deflection.unwrap() - 0.01).abs() < 1e-5 && held.angle < wide.angle, "{held:?}");
         assert!((held.deflection_limit - 0.01).abs() < 1e-12);
-        // Half the stiffness at 30·2^(1/3) mm: not exactly testable by hand, so by ratio of the forces held.
+        // A reach of 60 mm is 8 times as soft (k = 13404/8 = 1675.5 N/mm): 16.76 N hold 0.01 mm. At 2 mm deep
+        // that is reached; at 5 mm even the thinnest chip (0.01 mm, the rubbing limit) asks for 29.70 N, so it
+        // bends 29.70/1675.5 = 0.0177 mm and says so.
         let mut long = tool();
         long.overhang = Some(60.0);
-        let weak = run(&long, &Typed::default());
-        assert!((weak.force.unwrap() - 134.04 / 8.0).abs() < 0.5, "{weak:?}");
+        let weak = rough_data(&long, c45, None, 1.0, 2.0, &Typed::default(), &free).unwrap();
+        assert!((weak.force.unwrap() - 134.04 / 8.0).abs() < 0.5 && !weak.notes.contains(&AutoNote::DeflectionExceeded), "{weak:?}");
+        let thin = run(&long, &Typed::default());
+        assert!((thin.deflection.unwrap() - 29.70 / 1675.5).abs() < 1e-4 && thin.notes.contains(&AutoNote::DeflectionExceeded), "{thin:?}");
         let mut steel = tool();
         steel.tool_material = Some(ToolMaterial::Hss);
         assert!((run(&steel, &Typed::default()).force.unwrap() - 134.04 * 0.35).abs() < 0.2);
