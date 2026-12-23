@@ -66,6 +66,23 @@ impl Shape {
         self.loops.iter().flatten()
     }
 
+    /// The boundary piece nearest to `p` and the distance to it.
+    pub(crate) fn nearest_piece(&self, p: Vec2) -> Option<(f64, Piece)> {
+        let mut best: Option<(f64, Piece)> = None;
+        for piece in self.pieces() {
+            let d = piece.dist(p);
+            if best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, *piece));
+            }
+        }
+        best
+    }
+
+    /// Every boundary piece.
+    pub(crate) fn all_pieces(&self) -> Vec<Piece> {
+        self.pieces().copied().collect()
+    }
+
     /// Distance from `p` to the boundary.
     pub fn dist(&self, p: Vec2) -> f64 {
         self.pieces().map(|piece| piece.dist(p)).fold(f64::INFINITY, f64::min)

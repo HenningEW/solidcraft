@@ -1475,6 +1475,40 @@ pub struct CamCut {
     /// The window shows every field (true) or only the few that matter with the sliders (false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detail: bool,
+    /// The area the tool must not leave (every operation): see [`CamLimit`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<CamLimit>,
+    /// The feed follows the cut: from the thickest chip the tool takes (`hmax`) and, for the wall of a
+    /// contour, the roughness `wall_rz`. Off: the feed is the one given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_feed: bool,
+    /// The roughness (Rz) asked of the wall of a contour; counts with `auto_feed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_rz: Option<Expr>,
+}
+
+/// Where the tool stands to the edge of a limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamLimitTool {
+    /// The whole tool stays inside.
+    #[default]
+    Inside,
+    /// The tool centre stays inside, it may run on the edge.
+    Center,
+    /// The tool may go over the edge until it only touches the area.
+    Outside,
+}
+
+/// The limit of an operation: its paths are cut off at the outline of the picked faces or sketch
+/// (only the outer loops count). Edges listed in `open` are no limit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamLimit {
+    pub geometry: CamGeometry,
+    #[serde(default)]
+    pub tool: CamLimitTool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<CamEdgeRef>,
 }
 
 fn true_val() -> bool {
@@ -1879,6 +1913,9 @@ pub fn default_cut(bottom: Expr, stepdown: Expr) -> CamCut {
         lift_height: None,
         lift_at_feed: false,
         detail: false,
+        limit: None,
+        auto_feed: false,
+        wall_rz: None,
     }
 }
 
