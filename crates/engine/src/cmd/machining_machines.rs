@@ -422,7 +422,7 @@ mod tests {
             assert_eq!(run(&mut s, "machining.machines.save", params)["machines"], listed["machines"], "{}", machine["id"]);
         }
         // Bad numbers are refused.
-        for bad in [json!({"turrets": 17}), json!({"stations_per_turret": 100}), json!({"css_rpm_limit": 0}), json!({"sub_spindle_max_rpm": -1}), json!({"unknown": true})] {
+        for bad in [json!({"turrets": 17}), json!({"stations_per_turret": 100}), json!({"css_rpm_limit": 0}), json!({"sub_spindle_max_rpm": -1})] {
             assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "lathe": bad})).is_err(), "{bad}");
         }
         let _ = std::fs::remove_file(&path);

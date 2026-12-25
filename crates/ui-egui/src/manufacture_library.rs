@@ -87,6 +87,10 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "tip_diameter",
     "pitch",
     "turning",
+    "turret",
+    "station",
+    "offset_x",
+    "offset_z",
     "presets",
 ];
 
@@ -214,7 +218,7 @@ fn list_index(ids: &[&str], value: &Value) -> usize {
 }
 
 /// What a typed row says: `None` when it is empty, the number, or the words of what is wrong.
-fn optional(app: &SolveApp, text: &str, what: &str) -> Result<Option<f64>, String> {
+fn maybe(app: &SolveApp, text: &str, what: &str) -> Result<Option<f64>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -322,8 +326,8 @@ impl TurnDraft {
                 map.insert(key.to_owned(), v);
             }
         }
-        let number = |text: &str, label: &str| optional(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v)));
-        let count = |text: &str, label: &str| optional(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v as u64)));
+        let number = |text: &str, label: &str| maybe(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v)));
+        let count = |text: &str, label: &str| maybe(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v as u64)));
         put(&mut insert, "code", Some(self.code.trim()).filter(|c| !c.is_empty()).map(|c| json!(c.to_uppercase())));
         put(&mut insert, "shape", id(&INSERT_SHAPES, self.shape));
         put(&mut insert, "clearance", number(&self.clearance, "manufacture.library.insert_clearance")?);
@@ -608,7 +612,7 @@ impl Draft {
         }
         // The offsets are measured values: zero and negative ones are real.
         for (key, value, what) in [("offset_x", &self.offset_x, "manufacture.library.offset_x"), ("offset_z", &self.offset_z, "manufacture.library.offset_z")] {
-            if let Some(v) = optional(app, value, app.tr_by_id(what))? {
+            if let Some(v) = maybe(app, value, app.tr_by_id(what))? {
                 params[key] = json!(v);
             }
         }
@@ -1172,7 +1176,8 @@ fn turning_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kind: &Kind) {
     }
     if let Some(depth) = d.max_cut_depth(app) {
         let shown = ((depth * 100.0).round() / 100.0).to_string();
-        ui_kit::caption(ui, tr!(app, "manufacture.library.insert_edge_length"), tr!(app, "manufacture.library.max_cut_depth", depth = shown));
+        let note = tr!(app, "manufacture.library.max_cut_depth", depth = shown.as_str()).to_string();
+        ui_kit::caption(ui, tr!(app, "manufacture.library.insert_edge_length"), &note);
     }
 }
 
@@ -1354,7 +1359,8 @@ mod tests {
         // The cutting data of a lathe: the cutting speed and a feed per revolution, no spindle speed or table feed.
         draft.sets[0].cut.vc.text = "200".into();
         draft.sets[0].cut.fz.text = "0.25".into();
-        draft.sets[0].cut.update(draft.size().0, draft.size().1);
+        let size = draft.size();
+        draft.sets[0].cut.update(size.0, size.1);
         assert_eq!(draft.size(), (None, None));
         let params = draft.params(&h.app).unwrap();
         assert_eq!((params["cutting_speed"].as_f64(), params["feed_per_tooth"].as_f64()), (Some(200.0), Some(0.25)));
@@ -1436,11 +1442,13 @@ mod tests {
             "plunge_feed": 100.0, "stepdown": 1.0, "stepover": 0.5, "cutting_speed": 75.4, "feed_per_tooth": 0.006, "hmax": 0.012_345,
             "entry_speed": 60.0, "entry_feed_per_tooth": 0.004, "entry_angle": 3.0, "coolant": false, "overall_length": 57.0,
             "shank_diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0, "tip_diameter": 1.0, "overhang": 25.0, "tool_material": "hss",
+            "turret": 2, "station": 7, "offset_x": -0.25, "offset_z": 1.5,
             "presets": [{"name": "Alu", "material": "aluminium", "trochoidal": false, "feed_per_tooth": 0.01234, "spindle_rpm": 8000.0}],
         });
-        assert_eq!(tool.as_object().unwrap().len(), TOOL_KEYS.len(), "every key of a tool is covered");
+        // `turning` is only for the turning kinds: their own test saves and reads it back.
+        assert_eq!(tool.as_object().unwrap().len() + 1, TOOL_KEYS.len(), "every key of a tool is covered");
         let saved = Draft::of(&tool).params(&h.app).unwrap();
-        for key in TOOL_KEYS.iter().filter(|key| **key != "presets") {
+        for key in TOOL_KEYS.iter().filter(|key| !matches!(**key, "presets" | "turning")) {
             assert_eq!(saved[*key], tool[*key], "{key}");
         }
         for (key, value) in tool["presets"][0].as_object().unwrap() {
