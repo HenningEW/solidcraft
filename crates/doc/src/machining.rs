@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
-use solidcraft_machining::{Machine, Material, Post, Tool};
+use solidcraft_machining::{Machine, Material, Post, Tool, workholding::Workholding};
 use solidcraft_geom::prelude::*;
 
 use crate::{DocError, Expr, ProfileSel, Result};
@@ -185,6 +185,10 @@ pub struct CamSetup {
     /// Where `material` came from. Written only when not the library.
     #[serde(default, skip_serializing_if = "DataSource::is_library")]
     pub material_source: DataSource,
+    /// How the workpiece is held (chuck, collet, center, vise): the clamped end and length, and the
+    /// holder's diameter. The same for every technology. Absent: not described.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workholding: Option<Workholding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<CamOperation>,
 }
@@ -253,6 +257,7 @@ impl CamSetup {
             machine_data: None,
             machine_source: DataSource::Library,
             material_source: DataSource::Library,
+            workholding: None,
             operations: Vec::new(),
         }
     }
@@ -301,6 +306,9 @@ impl CamSetup {
             stock.validate()?;
         }
         self.stock_spec.validate()?;
+        if let Some(hold) = &self.workholding {
+            hold.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
+        }
         self.wcs.validate()?;
         for op in &self.operations {
             op.validate()?;

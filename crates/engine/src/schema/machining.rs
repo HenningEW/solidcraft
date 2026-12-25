@@ -851,3 +851,113 @@ pub struct OpMoveResult {
     /// The place it is at now.
     pub to: u32,
 }
+
+/// The half section of a turned part: what `machining.turn.profile` reads from the model, the
+/// setup's stock and the setup's workholding. Read only.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TurnProfileParams {
+    /// The setup: its work Z axis is the turning axis, its work zero the face.
+    pub setup: String,
+    /// Only this body. Default: the setup's model bodies, else every body.
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// One line or arc of the profile, in `[r, z]` (mm) of the half section, in the direction of
+/// travel with the material on its left.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSegment {
+    /// `line` or `arc`.
+    pub kind: String,
+    /// `outer` (a wall facing away from the axis), `inner` (a bore wall), `face` (square to the
+    /// axis) or `axis` (the axis, where the part is solid on it: not a contour).
+    pub role: String,
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    /// An arc's centre, radius and signed sweep in radians (positive: counter-clockwise in `[r, z]`).
+    pub centre: Option<[f64; 2]>,
+    pub radius: Option<f64>,
+    pub sweep: Option<f64>,
+}
+
+/// A closed chain of segments.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnLoop {
+    pub segments: Vec<TurnSegment>,
+}
+
+/// Size of a profile.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnDimensions {
+    pub outer_diameter: f64,
+    pub length: f64,
+    pub z_min: f64,
+    pub z_max: f64,
+    /// The smallest bore wall's diameter; none without a bore.
+    pub min_inner_diameter: Option<f64>,
+}
+
+/// The stock as a profile.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnStock {
+    /// `cylinder`, `tube`, `relative_cylinder` (from the setup's stock kinds), or `hull_of_box`
+    /// (a box turned about the axis: its farthest corner decides the diameter).
+    pub kind: String,
+    pub profile: TurnLoop,
+    pub dimensions: TurnDimensions,
+}
+
+/// A locked zone of the workholding.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnZone {
+    /// `grip` (stock inside the holder: no cut), `jaws` (around it) or `body` (behind the stock end).
+    pub role: String,
+    pub r_min: f64,
+    pub r_max: f64,
+    pub z_min: f64,
+    pub z_max: f64,
+}
+
+/// The workholding on the stock.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnClamp {
+    pub kind: String,
+    pub end: String,
+    pub length: f64,
+    pub diameter: f64,
+    pub body_length: f64,
+    /// Everything the holder locks: no cut goes there, and the tool must not touch it.
+    pub zones: Vec<TurnZone>,
+    /// The stretch of the stock along Z that is free to cut, `[z_min, z_max]`.
+    pub free_z: Option<[f64; 2]>,
+}
+
+/// A face that is not turned about the work Z axis.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnOffFace {
+    pub body: String,
+    pub face: usize,
+    /// Its least and greatest distance from the axis (mm), sampled.
+    pub near: f64,
+    pub far: f64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnProfileResult {
+    pub setup: String,
+    pub bodies: Vec<String>,
+    /// Whether the part is a solid of revolution about the work Z axis.
+    pub symmetric: bool,
+    /// `section` (the exact lines and arcs of the faces) or `hull` (the farthest corner of the
+    /// part's box turned about the axis, when the faces make no closed profile).
+    pub profile_from: String,
+    /// The profile: closed loops, the widest first. Empty when there is none.
+    pub profile: Vec<TurnLoop>,
+    pub dimensions: Option<TurnDimensions>,
+    pub stock: Option<TurnStock>,
+    pub clamp: Option<TurnClamp>,
+    /// Faces that are not turned about the axis, with how far from it they reach.
+    pub off_axis_faces: Vec<TurnOffFace>,
+    pub warnings: Vec<String>,
+}

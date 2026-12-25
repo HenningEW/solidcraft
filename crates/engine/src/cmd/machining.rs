@@ -55,6 +55,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          (the third axis follows right-handed; the reply's `orientation.axes` has the resolved axes; stock is then in work coordinates relative to the zero, made around the model from stock_spec unless given); \
          work_origin?: [x,y,z] mm part zero in the model (default [0,0,0]); \
          stock?: {min:[x,y,z], max:[x,y,z]}; \
+         workholding?: {kind?: chuck|collet|center|vise|other (default chuck), end?: min|max (the held end of the stock along work Z, default min), length (mm held), diameter (mm, the holder's outer diameter), body_length? (mm behind the stock end, default 0)}, or null for none; kept when omitted (see machining.turn.profile); \
          material?: workpiece material by id or name in the material library (machining.materials.list), or a whole material {id, name, …}; null = the design's material of the setup's bodies (default); \
          hardness?: Brinell HB, 10…1000, null = the usual one of the material (default); delete?: bool \
          → the setup; its `workpiece` says which material counts, from where, and the hardness's factor for the cutting speed",
@@ -385,6 +386,7 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     setup.work_origin = work_origin;
     setup.stock = stock;
     setup.stock_spec = parse_value(cmd, p, "stock_spec", existing.as_ref().map(|e| e.stock_spec.clone()).unwrap_or_default())?;
+    setup.workholding = parse_value(cmd, p, "workholding", existing.as_ref().and_then(|e| e.workholding))?;
     setup.wcs = parse_value(cmd, p, "wcs", existing.as_ref().map(|e| e.wcs.clone()).unwrap_or_default())?;
     setup.wcs_orientation = parse_value(cmd, p, "wcs_orientation", existing.as_ref().map(|e| e.wcs_orientation).unwrap_or_default())?;
     setup.wcs_origin_mode =
@@ -1045,7 +1047,7 @@ pub(super) fn model_span(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Op
 
 /// The tight box of the setup's part in work coordinates: a height measured from it ends at the part
 /// itself, round undersides and turned setups included.
-fn part_box(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn part_box(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Option<([f64; 3], [f64; 3])> {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let square = [frame.x, frame.y, frame.z].iter().all(|a| [a.x, a.y, a.z].iter().any(|v| v.abs() > 1.0 - 1e-12));
     let WorkFrame { x, y, z, .. } = frame;
@@ -1121,7 +1123,7 @@ fn face_cut_defaults(s: &Session, cmd: &str, p: &Value, setup_name: &str, tool: 
     Ok(out)
 }
 
-fn box_corners(min: [f64; 3], max: [f64; 3]) -> [Vec3; 8] {
+pub(super) fn box_corners(min: [f64; 3], max: [f64; 3]) -> [Vec3; 8] {
     let c = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
     [
         c(min[0], min[1], min[2]),
@@ -2675,6 +2677,7 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
         "work_origin": setup.work_origin,
         "stock": setup.stock,
         "stock_spec": setup.stock_spec,
+        "workholding": setup.workholding,
         "wcs": setup.wcs,
         "orientation": {
             "mode": setup.wcs_orientation, "picks": setup.wcs_picks,
