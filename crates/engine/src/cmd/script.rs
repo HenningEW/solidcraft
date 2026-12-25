@@ -656,6 +656,8 @@ script_fields! {
         next_component_color_index, linked_bodies_left_out, plugin_data_omissions,
         // Additional weld and review records.
         weld_bodies, weld_sequence, markup_images,
+        // Fork: the Manufacture workspace's setups, operations and tools; not part of a design script.
+        machining,
     ],
 }
 script_fields! {
