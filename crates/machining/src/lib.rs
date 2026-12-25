@@ -55,8 +55,10 @@ mod stiffness;
 mod thin;
 mod thread;
 mod tool;
+pub mod turn_profile;
 pub mod turning;
 mod trochoid;
+pub mod workholding;
 
 pub use auto::{AutoData, AutoNote, MachineLimits, Typed, rough_data, rough_stepdown};
 pub use check::{verify, verify_linked};
