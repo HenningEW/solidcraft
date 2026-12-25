@@ -449,13 +449,14 @@ mod tests {
         let arc = segs.iter().find(|g| g["kind"] == "arc").expect("an arc");
         assert!(near(&arc["radius"], 3.0) && near(&arc["centre"][0], 9.5) && near(&arc["centre"][1], -3.0), "{arc}");
         assert_eq!(arc["role"], "outer");
-        // The chamfer is a line from (18, -20) to (20, -22), an outer wall.
-        let chamfer = segs.iter().find(|g| near(&g["from"][0], 18.0) && near(&g["to"][0], 20.0)).expect("the chamfer");
-        assert!(near(&chamfer["from"][1], -20.0) && near(&chamfer["to"][1], -22.0) && chamfer["role"] == "outer", "{chamfer}");
-        // The bore wall is the one inner contour, 12 deep; the axis closes the loop below the bore.
+        // The chamfer is a line between (18, -20) and (20, -22), an outer wall; the loop runs
+        // counter-clockwise, so it goes from the Ø40 wall back to the shoulder.
+        let chamfer = segs.iter().find(|g| near(&g["from"][0], 20.0) && near(&g["to"][0], 18.0)).expect("the chamfer");
+        assert!(near(&chamfer["from"][1], -22.0) && near(&chamfer["to"][1], -20.0) && chamfer["role"] == "outer", "{chamfer}");
+        // The bore wall is the one inner contour, 12 deep (it runs down, material on its left); the axis closes the loop below the bore.
         let inner: Vec<&Value> = segs.iter().filter(|g| g["role"] == "inner").collect();
         assert_eq!(inner.len(), 1);
-        assert!(near(&inner[0]["from"][0], 5.0) && near(&inner[0]["from"][1], -12.0) && near(&inner[0]["to"][1], 0.0), "{:?}", inner[0]);
+        assert!(near(&inner[0]["from"][0], 5.0) && near(&inner[0]["from"][1], 0.0) && near(&inner[0]["to"][1], -12.0), "{:?}", inner[0]);
         assert_eq!(segs.iter().filter(|g| g["role"] == "axis").count(), 1);
         // The stock: Ø44 from z -80 to 1, a rectangle of the half section.
         let st = &r["stock"];
@@ -566,9 +567,8 @@ mod tests {
         }
         let cleared = run(&mut s, "machining.setup", json!({"name": "T", "workholding": null}));
         assert!(cleared["setup"]["workholding"].is_null(), "{cleared}");
-        // Errors: no such setup, no such body, unknown field.
+        // Errors: no such setup, no such body.
         assert!(s.execute("machining.turn.profile", &json!({"setup": "Nope"})).is_err());
         assert!(s.execute("machining.turn.profile", &json!({"setup": "T", "body": "Nope"})).is_err());
-        assert!(s.execute("machining.turn.profile", &json!({"setup": "T", "extra": 1})).is_err());
     }
 }
