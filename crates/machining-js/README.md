@@ -96,8 +96,9 @@ feeds (units per minute). Angles are radians.
 - `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`: the
   setup's program name or number and program comment (`comment` is `""` when there is none); write
   them in `onProgramStart`
+- `program.machine` (only when the setup has a machine): `{ id, name, controller (when set), technologies: { milling, turning, cutting, printing }, rotaryAxes, maxSpindleRpm, toolPositions, travel: { x, y, z }, lathe: { drivenTools, cAxis, yAxis, subSpindle, tailstock, constantSurfaceSpeed, turrets, stationsPerTurret, subSpindleMaxRpm, cssRpmLimit } }`: what the machine can do, from the machine list (or the design's copy of it). Lengths are in the post's units; a number the machine record does not have is `undefined`. `lathe` is all off (0, `false`) unless the machine turns (`technologies.turning`) and has the abilities ticked.
 - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant (true unless off), coolantMode ("off" or the kinds above) }`
-- `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill"), kindLabel, diameter, fluteLength, flutes, description }`
+- `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill", ..., "turning_tool", "grooving_tool", "parting_tool", "thread_turning_tool"), kindLabel, diameter, fluteLength, flutes, description }`; a turning tool also has `turning`: `{ insertCode, insertShape, clearance, edgeLength, thickness, cornerRadius, insertMaterial, coating, holderStyle, hand, approachAngle, tipOrientation (1 to 9), internal, minBore, turret, station, offsetX, offsetZ, grooveWidth, threadProfile, maxCutDepth }` (only what is set)
 - `move`: `{ type, x, y, z, from, feed }`. `x, y, z` is the absolute target, `from` the position
   before it as `{ x, y, z }` (`null` for the first move of an operation), `feed` is `null` for a rapid.
   An arc adds `cx, cy` (absolute centre), `i, j` (centre relative to the start), `ccw`, `sweep`

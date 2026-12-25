@@ -185,6 +185,45 @@ pub struct MachinesSaveParams {
     /// What the machine can do, at least one. Default: milling only.
     #[serde(default)]
     pub technologies: Option<TechnologiesParams>,
+    /// What a lathe can do besides turning; only meaningful with `technologies.turning`. Default: none of it.
+    #[serde(default)]
+    pub lathe: Option<LatheParams>,
+}
+
+/// What a turning machine can do beyond turning itself. Everything is off or unknown unless given.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LatheParams {
+    /// Tool stations that drive their tool (milling and drilling on the lathe).
+    #[serde(default)]
+    pub driven_tools: bool,
+    /// A C axis: the spindle can be positioned and turned as a rotary axis.
+    #[serde(default)]
+    pub c_axis: bool,
+    /// A Y axis.
+    #[serde(default)]
+    pub y_axis: bool,
+    /// A counter (second) spindle.
+    #[serde(default)]
+    pub sub_spindle: bool,
+    /// A tailstock.
+    #[serde(default)]
+    pub tailstock: bool,
+    /// Constant surface speed (G96).
+    #[serde(default)]
+    pub constant_surface_speed: bool,
+    /// How many turrets (0 to 16).
+    #[serde(default)]
+    pub turrets: u32,
+    /// Stations of each turret (0 to 99).
+    #[serde(default)]
+    pub stations_per_turret: u32,
+    /// Highest speed of the counter spindle (rev/min).
+    #[serde(default)]
+    pub sub_spindle_max_rpm: Option<f64>,
+    /// The speed limit for constant surface speed (G50 or G92 S, rev/min).
+    #[serde(default)]
+    pub css_rpm_limit: Option<f64>,
 }
 
 /// Take a machine out of the list.
@@ -418,13 +457,16 @@ pub struct LibrarySaveToolParams {
     pub path: Option<String>,
     /// The tool number, 1 to 9999. It names the tool in the library and in the machine's changer.
     pub number: u32,
-    /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill`, `tap` or `thread_mill`.
+    /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill`, `tap`, `thread_mill`,
+    /// or for the lathe `turning_tool`, `grooving_tool`, `parting_tool` or `thread_turning_tool`.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Cutting diameter (mm).
-    pub diameter: f64,
-    /// Length of the cutting edges (mm).
-    pub flute_length: f64,
+    /// Cutting diameter (mm). Required, except for a turning tool, where it defaults to its shank size.
+    #[serde(default)]
+    pub diameter: Option<f64>,
+    /// Length of the cutting edges (mm). Required, except for a turning tool, where it defaults to its cutting edge length.
+    #[serde(default)]
+    pub flute_length: Option<f64>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -498,6 +540,11 @@ pub struct LibrarySaveToolParams {
     /// Cutting data for single materials, besides the general data above.
     #[serde(default)]
     pub presets: Option<Vec<CuttingPresetParams>>,
+    /// For a turning tool: `{insert: {code? (ISO 1832, e.g. CNMG120408), shape?, clearance?, tolerance?, edge_length?, thickness?, corner_radius?, material?, coating?, wiper?},
+    /// holder: {style?, hand?, approach_angle?, shank_width?, shank_height?, tip_orientation? (1-9), internal?, min_bore?}, turret?, station?, offset_x?, offset_z?,
+    /// groove_width?, thread_profile?}`. What the insert code gives is filled in where it is not typed.
+    #[serde(default)]
+    pub turning: Option<serde_json::Value>,
 }
 
 /// Take a tool out of the library.

@@ -34,6 +34,7 @@ pub fn check_tool(tool: &Tool, cycle: CycleKind) -> Result<()> {
         }
         (ToolKind::FaceMill, _) => invalid("a face mill cannot drill"),
         (ToolKind::ThreadMill, _) => invalid("a thread mill cannot drill"),
+        (ToolKind::TurningTool | ToolKind::GroovingTool | ToolKind::PartingTool | ToolKind::ThreadTurningTool, _) => invalid("a turning tool cannot drill: use a drill in the spindle"),
     }
 }
 

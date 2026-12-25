@@ -35,10 +35,13 @@ const THREAD_CONTRACT: TypedContract<ThreadOpParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.tool.define", "Define Tool", tool_cmd).icon("hole").params(
-        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap|thread_mill (default flat_endmill); \
+        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap|thread_mill|turning_tool|grooving_tool|parting_tool|thread_turning_tool (default flat_endmill); \
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
          cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
-         tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; overhang? (mm, how far it reaches out of the holder, default its flute length), tool_material? (carbide|hss, default carbide: for the bend limit of roughing); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
+         tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; overhang? (mm, how far it reaches out of the holder, default its flute length), tool_material? (carbide|hss, default carbide: for the bend limit of roughing); \
+         turning?: {insert: {code? (ISO 1832, e.g. CNMG120408: shape, clearance, tolerance, edge_length, thickness and corner_radius are read from it where not given), shape? (A|B|C|D|E|F|H|K|L|M|O|P|R|S|T|V|W), clearance? (deg), tolerance?, edge_length? (mm), thickness? (mm), corner_radius? (mm), material? (carbide|cermet|ceramic|cbn|pcd|hss), coating?, wiper?}, \
+         holder: {style? (straight|offset|boring_bar|blade), hand? (right|left|neutral), approach_angle? (deg, kappa), shank_width?, shank_height? (mm; a round bar uses shank_diameter), tip_orientation? (1-9), internal? (can work inside a bore), min_bore? (mm)}, turret?, station?, offset_x?, offset_z? (mm), groove_width? (mm), thread_profile? (iso_metric|unified|whitworth|trapezoid|acme|buttress|other)} \
+         for kind turning_tool|grooving_tool|parting_tool|thread_turning_tool (diameter and flute_length then default to the shank and the cutting edge; the deepest cut is worked out from the insert size); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
          feed?, plunge_feed?, stepdown?, stepover?, hmax?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}]: cutting data for single materials",
     ),
     CommandSpec::new("machining.tool.remove", "Remove Tool", tool_remove).icon("delete").params("number"),
@@ -172,16 +175,31 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
         "spot_drill" => ToolKind::SpotDrill,
         "tap" => ToolKind::Tap,
         "thread_mill" => ToolKind::ThreadMill,
+        "turning_tool" => ToolKind::TurningTool,
+        "grooving_tool" => ToolKind::GroovingTool,
+        "parting_tool" => ToolKind::PartingTool,
+        "thread_turning_tool" => ToolKind::ThreadTurningTool,
         other => {
             return Err(bad(
                 cmd,
-                format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap, thread_mill)"),
+                format!("unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap, thread_mill, turning_tool, grooving_tool, parting_tool, thread_turning_tool)"),
             ));
         }
     };
-    let diameter = num(p, "diameter").ok_or_else(|| bad(cmd, "`diameter` is required (mm)"))?;
-    let flute_length = num(p, "flute_length").ok_or_else(|| bad(cmd, "`flute_length` is required (mm)"))?;
+    let turning = turning_from_params(cmd, p, kind)?;
+    // A turning tool's size is worked out from its shank and insert when it is not given.
+    let (diameter, flute_length) = match (&turning, num(p, "diameter"), num(p, "flute_length")) {
+        (Some(t), d, f) => {
+            let (rd, rf) = t.reference_size(num(p, "shank_diameter"));
+            (d.unwrap_or(rd), f.unwrap_or(rf))
+        }
+        (None, d, f) => (
+            d.ok_or_else(|| bad(cmd, "`diameter` is required (mm)"))?,
+            f.ok_or_else(|| bad(cmd, "`flute_length` is required (mm)"))?,
+        ),
+    };
     let mut tool = Tool::new(number, kind, diameter, flute_length);
+    tool.turning = turning;
     if let Some(d) = str_(p, "description") {
         tool.description = d.chars().take(256).collect();
     }
@@ -222,6 +240,29 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     tool.presets = parse_value(cmd, p, "presets", Vec::new())?;
     tool.validate().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(tool)
+}
+
+/// The `turning` object of a turning tool, with the numbers its insert code gives filled in where
+/// they are not typed. A tool of another kind has none: giving one is an error.
+fn turning_from_params(cmd: &str, p: &Value, kind: ToolKind) -> Result<Option<solidcraft_machining::turning::TurningData>> {
+    use solidcraft_machining::turning::TurningData;
+    let given = p.get("turning").filter(|v| !v.is_null());
+    if !kind.turns() {
+        return match given {
+            Some(_) => Err(bad(cmd, "`turning` is for the turning kinds (turning_tool, grooving_tool, parting_tool, thread_turning_tool)")),
+            None => Ok(None),
+        };
+    }
+    let mut data: TurningData = parse_value(cmd, p, "turning", TurningData::default())?;
+    if !data.insert.code.trim().is_empty() {
+        data.insert.code = data.insert.code.trim().to_uppercase();
+        if let Err(why) = data.insert.fill_from_code()
+            && data.insert.edge_length.is_none()
+        {
+            return Err(bad(cmd, format!("`turning.insert.code`: {why}; or give `edge_length`")));
+        }
+    }
+    Ok(Some(data))
 }
 
 fn tool_cmd(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1365,7 +1406,10 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (code, readback_post, post_name) = match &post {
         ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
-        ResolvedPost::Js(post) => (post.encode_with(&program, &properties), post.readback_post(), post.info().name.clone()),
+        ResolvedPost::Js(post) => {
+            let machine = super::machining_machines::for_setup(&setup);
+            (post.encode_for(&program, machine.as_ref(), &properties), post.readback_post(), post.info().name.clone())
+        }
     };
     let code = code.map_err(|e| bad(cmd, e.to_string()))?;
     let rb = readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?;

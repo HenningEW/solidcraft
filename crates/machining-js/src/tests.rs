@@ -816,3 +816,46 @@ fn every_coolant_gets_its_own_code_or_a_comment_never_a_wrong_code() {
     let text = grbl.encode_with(&cooled(Coolant::AirThrough), &on).unwrap().text;
     assert!(text.contains("coolant air_through has no code on GRBL") && !text.contains("M8") && !text.contains("M7"), "{text}");
 }
+
+/// A post reads what the machine can do as `program.machine`; without a machine the field is absent
+/// and every shipped post writes the same code as before.
+#[test]
+fn a_post_reads_the_capabilities_of_the_machine() {
+    use solidcraft_machining::{LatheCaps, Machine};
+    let src = r#"
+        post = { name: "caps", extension: "nc" };
+        function onProgramStart(program) {
+          const m = program.machine;
+          comment(m ? "turrets=" + m.lathe.turrets + " stations=" + m.lathe.stationsPerTurret + " c=" + m.lathe.cAxis + " driven=" + m.lathe.drivenTools + " tail=" + m.lathe.tailstock + " css=" + m.lathe.constantSurfaceSpeed + " limit=" + m.lathe.cssRpmLimit + " sub=" + m.lathe.subSpindleMaxRpm + " turning=" + m.technologies.turning + " name=" + m.name + " travelX=" + m.travel.x : "none");
+        }
+        function onOperationStart(op) {}
+        function onToolChange(tool, op) {}
+        function onSpindle(rpm) {}
+        function onRapid(m) {}
+        function onLinear(m) {}
+        function onArc(m) {}
+        function onProgramEnd(program) {}
+    "#;
+    let post = JsPost::load(src).unwrap();
+    let program = arc_program();
+    let none = post.encode(&program).unwrap().text;
+    assert!(none.contains("none"), "{none}");
+    let mut machine = Machine::new("sprint", "Sprint");
+    machine.technologies.turning = true;
+    machine.travel_x = Some(254.0);
+    machine.lathe = LatheCaps { driven_tools: true, c_axis: true, constant_surface_speed: true, turrets: 3, stations_per_turret: 12, css_rpm_limit: Some(4000.0), ..LatheCaps::default() };
+    let with = post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text;
+    assert!(
+        with.contains("turrets=3 stations=12 c=true driven=true tail=false css=true limit=4000 sub=undefined turning=true name=Sprint travelX=254"),
+        "{with}"
+    );
+    // Without the capabilities in the record every one reads as off (the numbers are 0 or unset).
+    let plain = post.encode_for(&program, Some(&Machine::new("m", "Mill")), &Map::new()).unwrap().text;
+    assert!(plain.contains("turrets=0 stations=0 c=false driven=false") && plain.contains("turning=false"), "{plain}");
+    // The shipped posts ignore the field: their code is the same with a machine.
+    for name in SHIPPED {
+        let post = bundled(name);
+        let program = machining_program();
+        assert_eq!(post.encode(&program).unwrap().text, post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text, "{name}");
+    }
+}

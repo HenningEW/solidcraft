@@ -39,16 +39,100 @@ fn kind(k: ToolKind) -> &'static str {
         ToolKind::SpotDrill => "spot_drill",
         ToolKind::Tap => "tap",
         ToolKind::ThreadMill => "thread_mill",
+        ToolKind::TurningTool => "turning_tool",
+        ToolKind::GroovingTool => "grooving_tool",
+        ToolKind::PartingTool => "parting_tool",
+        ToolKind::ThreadTurningTool => "thread_turning_tool",
     }
 }
 
 fn tool_json(tool: &Tool, per: f64) -> Value {
-    json!({
+    let mut json = json!({
         "number": tool.number, "kind": kind(tool.kind), "kindLabel": tool.kind.label(),
         "diameter": tool.diameter / per, "fluteLength": tool.flute_length / per,
         "flutes": tool.flutes, "description": tool.description,
-    })
+    });
+    if let (Some(turning), Some(map)) = (&tool.turning, json.as_object_mut()) {
+        map.insert("turning".into(), turning_json(turning, per));
+    }
+    json
 }
+
+/// What a turning tool says to a post (lengths in the post's units, angles in degrees as the
+/// maker prints them): the insert, the holder, the turret place and the offsets. Only what is set.
+fn turning_json(t: &solidcraft_machining::turning::TurningData, per: f64) -> Value {
+    let (i, h) = (&t.insert, &t.holder);
+    let c = |v: Option<f64>| v.map(|v| v / per);
+    let name = |v: Option<serde_json::Value>| v.unwrap_or(Value::Null);
+    let mut map = Map::new();
+    let mut put = |key: &str, value: Value| {
+        if !value.is_null() {
+            map.insert(key.into(), value);
+        }
+    };
+    put("insertCode", Some(i.code.clone()).filter(|c| !c.is_empty()).map_or(Value::Null, Value::from));
+    put("insertShape", name(i.shape.and_then(|s| serde_json::to_value(s).ok())));
+    put("clearance", json!(i.clearance));
+    put("edgeLength", json!(c(i.edge_length)));
+    put("thickness", json!(c(i.thickness)));
+    put("cornerRadius", json!(c(i.corner_radius)));
+    put("insertMaterial", name(i.material.and_then(|m| serde_json::to_value(m).ok())));
+    put("coating", Some(i.coating.clone()).filter(|c| !c.is_empty()).map_or(Value::Null, Value::from));
+    put("holderStyle", name(h.style.and_then(|s| serde_json::to_value(s).ok())));
+    put("hand", name(h.hand.and_then(|s| serde_json::to_value(s).ok())));
+    put("approachAngle", json!(h.approach_angle));
+    put("tipOrientation", json!(h.tip_orientation));
+    put("internal", json!(h.internal));
+    put("minBore", json!(c(h.min_bore)));
+    put("turret", json!(t.turret));
+    put("station", json!(t.station));
+    put("offsetX", json!(c(t.offset_x)));
+    put("offsetZ", json!(c(t.offset_z)));
+    put("grooveWidth", json!(c(t.groove_width)));
+    put("threadProfile", name(t.thread_profile.and_then(|s| serde_json::to_value(s).ok())));
+    put("maxCutDepth", json!(c(t.max_cut_depth())));
+    without_nulls(Value::Object(map))
+}
+
+/// `value` with every `null` member of an object left out, so a post sees `undefined`.
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, without_nulls(v))).collect()),
+        other => other,
+    }
+}
+
+/// What a machine can do, for `program.machine` of a post: its name, technologies and axes, and for
+/// a lathe the capabilities, so a post can write what the control of this machine takes. Lengths in
+/// the post's units; a number the machine record does not have is left out.
+pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value {
+    let t = &m.technologies;
+    let l = &m.lathe;
+    let mut map = Map::new();
+    let mut put = |key: &str, value: Value| {
+        if !value.is_null() {
+            map.insert(key.into(), value);
+        }
+    };
+    put("id", json!(m.id));
+    put("name", json!(m.name));
+    put("controller", Some(m.controller.clone()).filter(|c| !c.is_empty()).map_or(Value::Null, Value::from));
+    put("technologies", json!({"milling": t.milling, "turning": t.turning, "cutting": t.cutting, "printing": t.printing}));
+    put("rotaryAxes", json!(m.rotary_axes));
+    put("maxSpindleRpm", json!(m.max_spindle_rpm));
+    put("toolPositions", json!(m.tool_positions));
+    put("travel", json!({"x": m.travel_x.map(|v| v / per), "y": m.travel_y.map(|v| v / per), "z": m.travel_z.map(|v| v / per)}));
+    put(
+        "lathe",
+        json!({
+            "drivenTools": l.driven_tools, "cAxis": l.c_axis, "yAxis": l.y_axis, "subSpindle": l.sub_spindle, "tailstock": l.tailstock,
+            "constantSurfaceSpeed": l.constant_surface_speed, "turrets": l.turrets, "stationsPerTurret": l.stations_per_turret,
+            "subSpindleMaxRpm": l.sub_spindle_max_rpm, "cssRpmLimit": l.css_rpm_limit,
+        }),
+    );
+    without_nulls(Value::Object(map))
+}
+
 
 fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64) -> Result<String, CamError> {
     op.tool.validate()?;
@@ -140,7 +224,14 @@ fn cycles_json(op: &Operation, per: f64) -> Result<Vec<Value>, CamError> {
     Ok(out)
 }
 
-pub(crate) fn encode(source: &str, info: &PostInfo, program: &Program, properties: &Map<String, Value>, limits: &Limits) -> Result<String, CamError> {
+pub(crate) fn encode(
+    source: &str,
+    info: &PostInfo,
+    program: &Program,
+    machine: Option<&solidcraft_machining::Machine>,
+    properties: &Map<String, Value>,
+    limits: &Limits,
+) -> Result<String, CamError> {
     if program.operations.is_empty() {
         return Err(CamError::Invalid("the program has no operation".into()));
     }
@@ -154,10 +245,13 @@ pub(crate) fn encode(source: &str, info: &PostInfo, program: &Program, propertie
     let offset = program.work_offset.unwrap_or(1);
     work_offset_code(offset)?;
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
-    let prog = json!({
+    let mut prog = json!({
         "name": program.name, "comment": program.comment, "workOffset": offset, "operationCount": program.operations.len(),
         "units": if per == 1.0 { "mm" } else { "inch" },
     });
+    if let (Some(machine), Some(map)) = (machine, prog.as_object_mut()) {
+        map.insert("machine".into(), machine_json(machine, per));
+    }
     let mut sandbox = boot(source, limits)?;
     sandbox.set_text("__cfg", &cfg.to_string())?;
     sandbox.set_text("__prog", &prog.to_string())?;

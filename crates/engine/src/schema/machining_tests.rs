@@ -44,7 +44,7 @@ fn posts_and_machines_reply_with_their_schemas() {
     assert_keys(
         input_schema_for::<MachinesSaveParams>(),
         &[
-            "acceleration", "block_rate", "controller", "coolants", "description", "id", "lookahead", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "technologies", "tool_positions",
+            "acceleration", "block_rate", "controller", "coolants", "description", "id", "lathe", "lookahead", "max_feed", "max_rapid", "max_spindle_rpm", "name", "path", "post", "rotary_axes", "spindle_power", "technologies", "tool_positions",
             "travel_x", "travel_y", "travel_z",
         ],
     );
@@ -100,7 +100,7 @@ fn the_tool_library_keeps_its_tools_in_a_file() {
         input_schema_for::<LibrarySaveToolParams>(),
         &[
             "coolant", "corner_radius", "cutting_speed", "description", "diameter", "entry_angle", "entry_feed_per_tooth", "entry_speed", "feed", "feed_per_tooth", "flute_length", "flutes", "kind", "neck_diameter", "neck_length", "number",
-            "overall_length", "overhang", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "thread_teeth", "tip_angle", "tip_diameter", "tool_material",
+            "overall_length", "overhang", "path", "pitch", "plunge_feed", "presets", "shank_diameter", "spindle_rpm", "stepdown", "stepover", "thread_teeth", "tip_angle", "tip_diameter", "tool_material", "turning",
         ],
     );
     assert_keys(input_schema_for::<LibraryRemoveToolParams>(), &["number", "path"]);
@@ -144,5 +144,57 @@ fn the_tool_library_keeps_its_tools_in_a_file() {
     std::fs::write(&file, "not json").unwrap();
     assert!(s.execute("machining.library.save_tool", &json!({"path": path, "number": 1, "diameter": 3, "flute_length": 10})).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn turning_tools_keep_their_insert_and_holder_in_the_library_and_the_design() {
+    let folder = std::env::temp_dir().join(format!("solidcraft-turning-library-{}", std::process::id()));
+    let file = folder.join("tools.json");
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session { param_check: ParamCheck::Warn, ..Session::default() };
+    let turning = json!({"insert": {"code": "CNMG 12 04 08"}, "holder": {"style": "straight", "hand": "right", "approach_angle": 95, "shank_width": 20, "shank_height": 20, "tip_orientation": 3},
+        "turret": 1, "station": 4, "offset_x": -0.12});
+    let saved = run(&mut s, "machining.library.save_tool", json!({"path": path, "number": 11, "kind": "turning_tool", "description": "CNMG right", "turning": turning}));
+    let tool = saved["tools"][0].clone();
+    // The size comes from the shank and the insert; the numbers the code gives are filled in.
+    assert_eq!((tool["kind"].as_str(), tool["diameter"].as_f64(), tool["flute_length"].as_f64()), (Some("turning_tool"), Some(20.0), Some(12.0)), "{tool}");
+    let insert = &tool["turning"]["insert"];
+    assert_eq!((insert["shape"].as_str(), insert["edge_length"].as_f64(), insert["thickness"].as_f64(), insert["corner_radius"].as_f64()), (Some("c"), Some(12.0), Some(4.76), Some(0.8)), "{insert}");
+    assert_eq!((insert["clearance"].as_f64(), insert["tolerance"].as_str()), (Some(0.0), Some("M")));
+    assert_eq!((tool["turning"]["turret"].as_u64(), tool["turning"]["offset_x"].as_f64()), (Some(1), Some(-0.12)));
+    // Typed numbers win over the code.
+    let typed = run(&mut s, "machining.library.save_tool", json!({"path": path, "number": 12, "kind": "grooving_tool", "turning": {"insert": {"code": "N151.2-300", "edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
+    let groove = typed["tools"].as_array().and_then(|t| t.iter().find(|t| t["number"] == 12)).cloned().unwrap_or_default();
+    assert_eq!((groove["turning"]["groove_width"].as_f64(), groove["diameter"].as_f64(), groove["flute_length"].as_f64()), (Some(3.0), Some(3.0), Some(3.0)), "{groove}");
+    let typed_over = run(&mut s, "machining.library.save_tool", json!({"path": path, "number": 13, "kind": "turning_tool", "turning": {"insert": {"code": "CNMG120408", "thickness": 5.0}}}));
+    let over = typed_over["tools"].as_array().and_then(|t| t.iter().find(|t| t["number"] == 13)).cloned().unwrap_or_default();
+    assert_eq!((over["turning"]["insert"]["thickness"].as_f64(), over["turning"]["insert"]["edge_length"].as_f64()), (Some(5.0), Some(12.0)));
+    // A listed tool saves again unchanged.
+    let listed = run(&mut s, "machining.library.list", json!({"path": path}));
+    for tool in listed["tools"].as_array().cloned().unwrap_or_default() {
+        let mut params = tool.clone();
+        params["path"] = json!(path);
+        assert_eq!(run(&mut s, "machining.library.save_tool", params)["tools"], listed["tools"], "{}", tool["number"]);
+    }
+    // What is refused.
+    let refuse = |s: &mut Session, p: Value| assert!(s.execute("machining.library.save_tool", &p).is_err(), "{p}");
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "turning_tool", "turning": {"insert": {"code": "N151.2-300"}}}));
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "turning_tool", "turning": {"insert": {"code": "CNMG120408"}, "holder": {"tip_orientation": 10}}}));
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "turning_tool", "turning": {"insert": {"edge_length": 12}, "turret": 0}}));
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "flat_endmill", "diameter": 6, "flute_length": 10, "turning": {"insert": {"code": "CNMG120408"}}}));
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "flat_endmill"}));
+    refuse(&mut s, json!({"path": path, "number": 20, "kind": "turning_tool", "turning": {"holder": {"unknown": 1}}}));
+    // A milling tool carries no `turning`, and the design keeps the whole of a turning tool.
+    let mill = run(&mut s, "machining.library.save_tool", json!({"path": path, "number": 1, "diameter": 6, "flute_length": 20}));
+    assert!(mill["tools"].as_array().and_then(|t| t.iter().find(|t| t["number"] == 1)).is_some_and(|t| t.get("turning").is_none()));
+    run(&mut s, "machining.tool.define", tool.clone());
+    assert_eq!(s.doc.machining.tools[0].turning.as_ref().and_then(|t| t.insert.edge_length), Some(12.0));
+    assert!((s.doc.machining.tools[0].turning.as_ref().and_then(|t| t.max_cut_depth()).unwrap_or(0.0) - 8.0 * cad_geom::det::sin(95.0_f64.to_radians())).abs() < 1e-9);
+    let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+    assert_eq!(cold.doc.machining.tools, s.doc.machining.tools, "saved and opened again: equal");
+    // A tool of a design from before has none of it and reads as it did.
+    let old: solidcraft_machining::Tool = serde_json::from_value(json!({"number": 3, "kind": "flat_endmill", "diameter": 6.0, "flute_length": 10.0})).unwrap();
+    assert!(old.turning.is_none());
     let _ = std::fs::remove_dir_all(&folder);
 }

@@ -37,6 +37,64 @@ impl Default for Technologies {
     }
 }
 
+/// What a turning machine can do beyond turning itself. Only meaningful where
+/// [`Technologies::turning`] is set; every flag and number is off or unknown by default, and a file
+/// without the field reads as that.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LatheCaps {
+    /// Tool stations that drive their tool (milling and drilling on the lathe).
+    pub driven_tools: bool,
+    /// A C axis: the spindle can be positioned and turned as a rotary axis.
+    pub c_axis: bool,
+    /// A Y axis (a tool station that moves across the spindle axis).
+    pub y_axis: bool,
+    /// A second (counter) spindle.
+    pub sub_spindle: bool,
+    /// A tailstock.
+    pub tailstock: bool,
+    /// Constant surface speed (G96): the spindle speed follows the diameter.
+    pub constant_surface_speed: bool,
+    /// How many turrets the machine has (0 where not known).
+    pub turrets: u32,
+    /// Stations of each turret (0 where not known).
+    pub stations_per_turret: u32,
+    /// Highest speed of the counter spindle (rev/min); `None` where not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_spindle_max_rpm: Option<f64>,
+    /// The speed limit for constant surface speed (G50 or G92 S, rev/min); `None` where not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub css_rpm_limit: Option<f64>,
+}
+
+/// Most turrets a machine record holds.
+pub const MAX_TURRETS: u32 = 16;
+/// Most stations one turret holds.
+pub const MAX_STATIONS: u32 = 99;
+
+impl LatheCaps {
+    pub fn is_default(&self) -> bool {
+        *self == LatheCaps::default()
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.turrets > MAX_TURRETS {
+            return invalid(format!("a machine has at most {MAX_TURRETS} turrets"));
+        }
+        if self.stations_per_turret > MAX_STATIONS {
+            return invalid(format!("a turret has at most {MAX_STATIONS} stations"));
+        }
+        for (what, value) in [("the counter spindle speed", self.sub_spindle_max_rpm), ("the constant surface speed limit", self.css_rpm_limit)] {
+            if let Some(v) = value
+                && !(v.is_finite() && v > 0.0 && v <= 1.0e7)
+            {
+                return invalid(format!("{what} must be a positive number"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One machine: what it is, which post writes its code, and what it can do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,6 +134,10 @@ pub struct Machine {
     pub coolants: Coolants,
     /// What the machine can do: milling, turning, cutting, 3D printing.
     pub technologies: Technologies,
+    /// What a lathe can do besides turning (driven tools, C and Y axis, counter spindle, tailstock,
+    /// constant surface speed, turrets and their stations). A file without it has none of it.
+    #[serde(skip_serializing_if = "LatheCaps::is_default")]
+    pub lathe: LatheCaps,
 }
 
 /// A name that can be a file name stem or a key: no separators, no dots, not empty.
@@ -148,6 +210,7 @@ impl Machine {
         if self.technologies == (Technologies { milling: false, turning: false, cutting: false, printing: false }) {
             return invalid("a machine supports at least one technology");
         }
+        self.lathe.validate()?;
         if self.tool_positions > 999 {
             return invalid("a tool changer has at most 999 positions");
         }
@@ -277,6 +340,40 @@ mod tests {
         assert!(none.validate().is_err());
         none.technologies.cutting = true;
         none.validate().unwrap();
+    }
+
+    #[test]
+    fn lathe_capabilities_default_off_read_old_files_and_round_trip() {
+        let old: MachineLibrary = serde_json::from_str(r#"{"format":1,"machines":[{"id":"a","name":"Mill","technologies":{"turning":true}}]}"#).unwrap();
+        old.validate().unwrap();
+        assert_eq!(old.machines[0].lathe, LatheCaps::default());
+        // Nothing is written for a machine without the capabilities: older files stay as they were.
+        assert!(!serde_json::to_string(&old.machines[0]).unwrap().contains("lathe"));
+        let mut m = Machine::new("sprint", "Sprint");
+        m.technologies.turning = true;
+        m.lathe = LatheCaps { driven_tools: true, c_axis: true, y_axis: true, sub_spindle: true, turrets: 3, stations_per_turret: 12, sub_spindle_max_rpm: Some(5000.0), css_rpm_limit: Some(4000.0), ..LatheCaps::default() };
+        m.validate().unwrap();
+        let text = serde_json::to_string(&m).unwrap();
+        let back: Machine = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, m);
+        assert!(text.contains(r#""turrets":3"#) && !text.contains("tailstock\":true"));
+        // A partly written block reads the rest as off.
+        let part: Machine = serde_json::from_str(r#"{"id":"a","name":"x","lathe":{"tailstock":true}}"#).unwrap();
+        assert!(part.lathe.tailstock && !part.lathe.c_axis && part.lathe.turrets == 0);
+        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
+            let mut x = m.clone();
+            x.lathe.css_rpm_limit = Some(bad);
+            assert!(x.validate().is_err(), "{bad}");
+            let mut x = m.clone();
+            x.lathe.sub_spindle_max_rpm = Some(bad);
+            assert!(x.validate().is_err(), "{bad}");
+        }
+        let mut x = m.clone();
+        x.lathe.turrets = MAX_TURRETS + 1;
+        assert!(x.validate().is_err());
+        x.lathe.turrets = 1;
+        x.lathe.stations_per_turret = MAX_STATIONS + 1;
+        assert!(x.validate().is_err());
     }
 
     #[test]

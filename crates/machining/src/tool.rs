@@ -27,9 +27,24 @@ pub enum ToolKind {
     Tap,
     /// Mills a thread on a helix, with one tooth or several (`Tool::thread_teeth`, `Tool::pitch`).
     ThreadMill,
+    /// A turning tool for roughing and finishing, outside or inside as its holder says
+    /// (`Tool::turning`).
+    TurningTool,
+    /// A turning tool that cuts grooves (`TurningData::groove_width`).
+    GroovingTool,
+    /// A turning tool that cuts the part off.
+    PartingTool,
+    /// A turning tool that cuts a thread (`Tool::pitch`, `TurningData::thread_profile`).
+    ThreadTurningTool,
 }
 
 impl ToolKind {
+    /// A tool for the lathe's turret that cuts with an insert (the drills and spot drills a lathe
+    /// holds in its spindle line are the ordinary kinds).
+    pub fn turns(self) -> bool {
+        matches!(self, ToolKind::TurningTool | ToolKind::GroovingTool | ToolKind::PartingTool | ToolKind::ThreadTurningTool)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ToolKind::FlatEndmill => "flat end mill",
@@ -41,6 +56,10 @@ impl ToolKind {
             ToolKind::SpotDrill => "spot drill",
             ToolKind::Tap => "tap",
             ToolKind::ThreadMill => "thread mill",
+            ToolKind::TurningTool => "turning tool",
+            ToolKind::GroovingTool => "grooving tool",
+            ToolKind::PartingTool => "parting tool",
+            ToolKind::ThreadTurningTool => "thread turning tool",
         }
     }
 
@@ -197,6 +216,11 @@ pub struct Tool {
     /// Cutting data for single materials, besides the general data above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<CuttingPreset>,
+    /// What a turning tool has: insert, holder, turret place, offsets. For such a tool the
+    /// `diameter` is the size of its shank (or its cutting edge) and the `flute_length` its cutting
+    /// edge, only to stand where a milling tool has its size. Absent for every other tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turning: Option<crate::turning::TurningData>,
 }
 
 fn two() -> u32 {
@@ -236,6 +260,7 @@ impl Tool {
             entry_feed_per_tooth: None,
             entry_angle: None,
             presets: Vec::new(),
+            turning: None,
         }
     }
 
@@ -309,6 +334,9 @@ impl Tool {
         }
         if self.overhang.is_some_and(|l| !(l > 0.0) || !(l <= 1.0e6)) {
             return invalid("a tool's overhang must be above 0");
+        }
+        if let Some(turning) = &self.turning {
+            turning.validate()?;
         }
         if self.presets.len() > MAX_PRESETS {
             return invalid(format!("a tool has at most {MAX_PRESETS} cutting data presets"));

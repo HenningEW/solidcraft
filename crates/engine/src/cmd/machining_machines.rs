@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_doc::machining::{CamSetup, DataSource};
-use solidcraft_machining::{Coolants, Machine, MachineLibrary, Technologies, valid_key};
+use solidcraft_machining::{Coolants, LatheCaps, Machine, MachineLibrary, Technologies, valid_key};
 
 use super::CommandSpec;
 use super::machining_files::Library;
@@ -35,7 +35,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params(
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
-             tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only) → adds the machine or replaces the one with its id",
+             tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only); \
+             lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed (G96): booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (G50/G92 S) (rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.setup.refresh_library", "Update Setup from Library", crate::checked!("machining.setup.refresh_library", refresh_cmd))
         .icon("library")
@@ -117,6 +118,20 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(t) = params.technologies {
         machine.technologies = Technologies { milling: t.milling, turning: t.turning, cutting: t.cutting, printing: t.printing };
+    }
+    if let Some(l) = params.lathe {
+        machine.lathe = LatheCaps {
+            driven_tools: l.driven_tools,
+            c_axis: l.c_axis,
+            y_axis: l.y_axis,
+            sub_spindle: l.sub_spindle,
+            tailstock: l.tailstock,
+            constant_surface_speed: l.constant_surface_speed,
+            turrets: l.turrets,
+            stations_per_turret: l.stations_per_turret,
+            sub_spindle_max_rpm: l.sub_spindle_max_rpm,
+            css_rpm_limit: l.css_rpm_limit,
+        };
     }
     list.upsert(machine).map_err(|e| bad(cmd, e.to_string()))?;
     write(cmd, &path, &list)?;
@@ -380,5 +395,61 @@ mod tests {
             assert_eq!(run(&mut s, "machining.machines.save", params)["machines"], listed["machines"]);
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// What a lathe can do is saved, listed, saved again unchanged, kept in the design's copy of the
+    /// machine and compared with the library's entry like every other value of the machine; a machine
+    /// without it writes nothing of it.
+    #[test]
+    fn lathe_capabilities_are_saved_listed_copied_and_compared() {
+        let path = std::env::temp_dir().join(format!("sc-machines-lathe-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let at = path.to_string_lossy().into_owned();
+        let mut s = Session::default();
+        let lathe = json!({"driven_tools": true, "c_axis": true, "y_axis": true, "constant_surface_speed": true, "turrets": 3, "stations_per_turret": 12, "sub_spindle": true, "sub_spindle_max_rpm": 5000, "css_rpm_limit": 4000});
+        let saved = run(&mut s, "machining.machines.save", json!({"path": at, "id": "lathe-a", "name": "Lathe A", "technologies": {"turning": true}, "lathe": lathe}));
+        let found = saved["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "lathe-a")).cloned().unwrap_or_default();
+        assert_eq!(found["lathe"]["turrets"], 3);
+        assert_eq!((found["lathe"]["c_axis"].as_bool(), found["lathe"]["tailstock"].as_bool(), found["lathe"]["css_rpm_limit"].as_f64()), (Some(true), Some(false), Some(4000.0)));
+        // A machine without the abilities writes no `lathe` at all, so older files stay as they are.
+        let plain = run(&mut s, "machining.machines.save", json!({"path": at, "id": "plain", "name": "Plain"}));
+        assert!(plain["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "plain")).is_some_and(|m| m.get("lathe").is_none()));
+        // List, then save with exactly the listed data: nothing changes.
+        let listed = run(&mut s, "machining.machines.list", json!({"path": at}));
+        for machine in listed["machines"].as_array().cloned().unwrap_or_default() {
+            let mut params = machine.clone();
+            params["path"] = json!(at);
+            assert_eq!(run(&mut s, "machining.machines.save", params)["machines"], listed["machines"], "{}", machine["id"]);
+        }
+        // Bad numbers are refused.
+        for bad in [json!({"turrets": 17}), json!({"stations_per_turret": 100}), json!({"css_rpm_limit": 0}), json!({"sub_spindle_max_rpm": -1}), json!({"unknown": true})] {
+            assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "lathe": bad})).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_file(&path);
+        // The design copies the machine with its abilities (the test settings folder holds this list)
+        // and says when the library's entry is another one; only the refresh command takes it over.
+        run(&mut s, "machining.machines.save", json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": lathe}));
+        run(&mut s, "machining.setup", json!({"name": "Dreh", "machine": "lathe-beleg"}));
+        let copy = s.doc.machining.setups[0].machine_data.clone().expect("the machine is copied into the design");
+        assert!(copy.lathe.c_axis && copy.lathe.driven_tools && copy.lathe.turrets == 3 && copy.lathe.css_rpm_limit == Some(4000.0));
+        assert_eq!(library_state(&s.doc.machining.setups[0])["machine"], "same");
+        let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert_eq!(cold.doc.machining, s.doc.machining, "saved and opened again: equal");
+        let mut changed = lathe.clone();
+        changed["tailstock"] = json!(true);
+        run(&mut s, "machining.machines.save", json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": changed}));
+        assert_eq!(library_state(&s.doc.machining.setups[0])["machine"], "differs");
+        assert!(!for_setup(&s.doc.machining.setups[0]).is_some_and(|m| m.lathe.tailstock), "the design keeps its own copy");
+        let r = run(&mut s, "machining.setup.refresh_library", json!({"setup": "Dreh", "machine": true}));
+        assert_eq!(r["machine"], "updated");
+        assert!(s.doc.machining.setups[0].machine_data.as_ref().is_some_and(|m| m.lathe.tailstock));
+        run(&mut s, "machining.machines.remove", json!({"id": "lathe-beleg"}));
+        // A design from before: its machine copy has no `lathe` and reads as none of it.
+        let mut old = serde_json::to_value(&s.doc.machining).unwrap();
+        if let Some(copy) = old["setups"][0]["machine_data"].as_object_mut() {
+            copy.remove("lathe");
+        }
+        let old: solidcraft_doc::machining::CamSettings = serde_json::from_value(old).unwrap();
+        assert!(old.setups[0].machine_data.as_ref().is_some_and(|m| m.lathe.is_default()));
     }
 }

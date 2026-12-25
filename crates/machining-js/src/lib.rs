@@ -183,7 +183,13 @@ impl JsPost {
     /// name, or a value of another type than the default, is an error). Every call runs in a
     /// fresh sandbox, so the same input always gives the same output.
     pub fn encode_with(&self, program: &Program, properties: &Map<String, Value>) -> Result<MachineCode, CamError> {
-        let text = run::encode(&self.source, &self.info, program, properties, &self.limits)?;
+        self.encode_for(program, None, properties)
+    }
+
+    /// Writes `program` for `machine`: the post reads what the machine can do as `program.machine`
+    /// (see the README), for example a lathe's driven tools, C axis or counter spindle.
+    pub fn encode_for(&self, program: &Program, machine: Option<&solidcraft_machining::Machine>, properties: &Map<String, Value>) -> Result<MachineCode, CamError> {
+        let text = run::encode(&self.source, &self.info, program, machine, properties, &self.limits)?;
         Ok(MachineCode { format: "gcode".into(), extension: self.info.extension.clone(), text })
     }
 

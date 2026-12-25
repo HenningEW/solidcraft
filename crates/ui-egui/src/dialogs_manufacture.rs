@@ -626,6 +626,8 @@ fn tool_choices(app: &SolveApp) -> Vec<ToolChoice> {
 fn tools_for(app: &SolveApp, kind: OpKind) -> Vec<ToolChoice> {
     let mut tools = tool_choices(app);
     let of = |t: &ToolChoice| t.tool["kind"].as_str().unwrap_or_default().to_owned();
+    // The milling operations take no insert tool of the lathe; the turning operations will take only those.
+    tools.retain(|t| !matches!(of(t).as_str(), "turning_tool" | "grooving_tool" | "parting_tool" | "thread_turning_tool"));
     match kind {
         OpKind::Face => tools.sort_by_key(|t| of(t) != "face_mill"),
         // Drills first, then what can drill with a warning or centre-drill.
