@@ -275,10 +275,10 @@ impl Insert {
         if self.edge_length.is_some_and(|v| !(v > 0.0 && v <= 200.0)) || self.thickness.is_some_and(|v| !(v > 0.0 && v <= 50.0)) {
             return invalid("an insert's cutting edge length is above 0 and at most 200 mm, its thickness above 0 and at most 50 mm");
         }
-        if self.corner_radius.is_some_and(|v| !(v >= 0.0 && v <= 20.0)) {
+        if self.corner_radius.is_some_and(|v| !(0.0..=20.0).contains(&v)) {
             return invalid("an insert's corner radius is 0 to 20 mm");
         }
-        if self.clearance.is_some_and(|v| !(v >= 0.0 && v < 45.0)) {
+        if self.clearance.is_some_and(|v| !(0.0..45.0).contains(&v)) {
             return invalid("an insert's clearance angle is 0 to 45 degrees");
         }
         if self.tolerance.is_some_and(|c| !c.is_ascii_alphabetic()) {

@@ -39,7 +39,7 @@ struct Kind {
 const TAB_ICONS: [&str; 2] = ["cam_tab_tool", "cam_tab_cutting"];
 
 /// The kinds a tool can be, in the order the type list shows them.
-const KINDS: [Kind; 13] = [
+const KINDS: &[Kind] = &[
     Kind { id: "flat_endmill", label: "manufacture.flat_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
     Kind { id: "bull_endmill", label: "manufacture.bull_endmill", corner_radius: true, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
     Kind { id: "ball_endmill", label: "manufacture.ball_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: true, thread: false, turn: false },
