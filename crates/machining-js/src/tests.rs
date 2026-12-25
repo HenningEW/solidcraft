@@ -816,3 +816,98 @@ fn every_coolant_gets_its_own_code_or_a_comment_never_a_wrong_code() {
     let text = grbl.encode_with(&cooled(Coolant::AirThrough), &on).unwrap().text;
     assert!(text.contains("coolant air_through has no code on GRBL") && !text.contains("M8") && !text.contains("M7"), "{text}");
 }
+
+/// A post reads what the machine can do as `program.machine`; without a machine the field is absent
+/// and every shipped post writes the same code as before.
+#[test]
+fn a_post_reads_the_capabilities_of_the_machine() {
+    use solidcraft_machining::{LatheCaps, Machine};
+    let src = r#"
+        const post = { name: "caps", extension: "nc", units: "mm", comment: { open: "(", close: ")" } };
+        function onProgramStart(program) {
+          const m = program.machine;
+          if (!m) { comment("none"); return; }
+          comment("turrets=" + m.lathe.turrets + " stations=" + m.lathe.stationsPerTurret + " c=" + m.lathe.cAxis + " driven=" + m.lathe.drivenTools + " tail=" + m.lathe.tailstock);
+          comment("css=" + m.lathe.constantSurfaceSpeed + " limit=" + m.lathe.cssRpmLimit + " sub=" + m.lathe.subSpindleMaxRpm + " turning=" + m.technologies.turning + " name=" + m.name + " travelX=" + m.travel.x);
+        }
+        function onOperationStart(op) {}
+        function onToolChange(tool, op) {}
+        function onSpindle(rpm) {}
+        function onRapid(m) {}
+        function onLinear(m) {}
+        function onArc(m) {}
+        function onProgramEnd(program) {}
+    "#;
+    let post = JsPost::load(src).unwrap();
+    let program = arc_program();
+    let none = post.encode(&program).unwrap().text;
+    assert!(none.contains("none"), "{none}");
+    let mut machine = Machine::new("sprint", "Sprint");
+    machine.technologies.turning = true;
+    machine.travel_x = Some(254.0);
+    machine.lathe = LatheCaps { driven_tools: true, c_axis: true, constant_surface_speed: true, turrets: 3, stations_per_turret: 12, css_rpm_limit: Some(4000.0), ..LatheCaps::default() };
+    let with = post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text;
+    assert!(with.contains("(turrets=3 stations=12 c=true driven=true tail=false)"), "{with}");
+    assert!(with.contains("(css=true limit=4000 sub=undefined turning=true name=Sprint travelX=254)"), "{with}");
+    // Without the capabilities in the record every one reads as off (the numbers are 0 or unset).
+    let plain = post.encode_for(&program, Some(&Machine::new("m", "Mill")), &Map::new()).unwrap().text;
+    assert!(plain.contains("turrets=0 stations=0 c=false driven=false") && plain.contains("turning=false"), "{plain}");
+    // The shipped posts ignore the field: their code is the same with a machine.
+    for name in SHIPPED {
+        let post = bundled(name);
+        let program = machining_program();
+        assert_eq!(post.encode(&program).unwrap().text, post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text, "{name}");
+    }
+}
+
+/// A post reads a turning tool's insert and holder and any tool's place on a lathe, in its own units.
+#[test]
+fn a_post_reads_a_turning_tool_and_its_place() {
+    use solidcraft_machining::turning::{Holder, Insert, InsertShape, TurningData};
+    let src = r#"
+        const post = { name: "tools", extension: "nc", units: "mm", comment: { open: "(", close: ")" } };
+        function onProgramStart(program) {}
+        function onOperationStart(op) {
+          const t = op.tool;
+          comment(t.kind + " edge=" + t.turning.edgeLength + " shape=" + t.turning.insertShape + " kappa=" + t.turning.approachAngle + " tip=" + t.turning.tipOrientation);
+          comment("depth=" + t.turning.maxCutDepth.toFixed(3) + " T=" + t.turret + "/" + t.station + " dz=" + t.offsetZ + " dx=" + t.offsetX);
+        }
+        function onToolChange(tool, op) {}
+        function onSpindle(rpm) {}
+        function onRapid(m) {}
+        function onLinear(m) {}
+        function onArc(m) {}
+        function onProgramEnd(program) {}
+    "#;
+    let post = JsPost::load(src).unwrap();
+    let mut program = arc_program();
+    let mut tool = Tool::new(4, ToolKind::TurningTool, 20.0, 12.0);
+    tool.turning = Some(TurningData {
+        insert: Insert { shape: Some(InsertShape::C), edge_length: Some(12.0), ..Insert::default() },
+        holder: Holder { approach_angle: Some(90.0), tip_orientation: Some(3), ..Holder::default() },
+        ..TurningData::default()
+    });
+    tool.turret = Some(1);
+    tool.station = Some(4);
+    tool.offset_z = Some(2.5);
+    program.operations[0].tool = tool.clone();
+    let text = text_of(&post, &program);
+    assert!(text.contains("(turning_tool edge=12 shape=c kappa=90 tip=3)") && text.contains("(depth=8.000 T=1/4 dz=2.5 dx=undefined)"), "{text}");
+    // In inches the lengths follow the post's unit; angles stay degrees.
+    let inch = JsPost::load(&src.replace(r#"units: "mm""#, r#"units: "inch""#)).unwrap();
+    let text = text_of(&inch, &program);
+    assert!(text.contains("edge=0.4724") && text.contains("kappa=90 tip=3") && text.contains("dz=0.0984"), "{text}");
+    // A drill keeps its place without any turning data.
+    let mut drill = Tool::new(5, ToolKind::Drill, 6.0, 30.0);
+    drill.turret = Some(2);
+    program.operations[0].tool = drill;
+    let src = r#"
+        const post = { name: "drill", extension: "nc", units: "mm", comment: { open: "(", close: ")" } };
+        function onOperationStart(op) { comment(op.tool.kind + " turning=" + (op.tool.turning !== undefined) + " T=" + op.tool.turret + "/" + op.tool.station); }
+        function onRapid(m) {}
+        function onLinear(m) {}
+        function onArc(m) {}
+    "#;
+    let text = text_of(&JsPost::load(&src).unwrap(), &program);
+    assert!(text.contains("drill turning=false T=2/undefined"), "{text}");
+}

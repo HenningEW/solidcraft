@@ -33,6 +33,66 @@ pub(crate) struct Draft {
     coolant: [bool; 6],
     /// What the machine can do; a new machine mills.
     technologies: Technologies,
+    /// What a lathe can do besides turning; shown and saved only with the turning technology.
+    lathe: LatheDraft,
+}
+
+/// The lathe capabilities as they are typed: flags, and numbers as text until they are saved.
+#[derive(Clone, Debug, Default)]
+struct LatheDraft {
+    /// Driven tools, C axis, Y axis, counter spindle, tailstock, constant surface speed.
+    flags: [bool; 6],
+    turrets: String,
+    stations: String,
+    sub_spindle_rpm: String,
+    css_limit: String,
+}
+
+/// The lathe flags in the order of [`LatheDraft::flags`]: the keys of the machine file and the
+/// words of the editor.
+const LATHE_FLAGS: [(&str, &str); 6] = [
+    ("driven_tools", "manufacture.machines.lathe_driven_tools"),
+    ("c_axis", "manufacture.machines.lathe_c_axis"),
+    ("y_axis", "manufacture.machines.lathe_y_axis"),
+    ("sub_spindle", "manufacture.machines.lathe_sub_spindle"),
+    ("tailstock", "manufacture.machines.lathe_tailstock"),
+    ("constant_surface_speed", "manufacture.machines.lathe_css"),
+];
+
+impl LatheDraft {
+    fn of(lathe: &Value) -> LatheDraft {
+        let count = |key: &str| lathe[key].as_u64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default();
+        LatheDraft {
+            flags: LATHE_FLAGS.map(|(key, _)| lathe[key].as_bool().unwrap_or(false)),
+            turrets: count("turrets"),
+            stations: count("stations_per_turret"),
+            sub_spindle_rpm: text(lathe, "sub_spindle_max_rpm"),
+            css_limit: text(lathe, "css_rpm_limit"),
+        }
+    }
+
+    /// The `lathe` parameter, or what is wrong with the typed numbers.
+    fn params(&self, app: &SolveApp) -> Result<Value, String> {
+        let mut out = serde_json::Map::new();
+        for ((key, _), on) in LATHE_FLAGS.iter().zip(self.flags) {
+            out.insert((*key).to_owned(), json!(on));
+        }
+        for (key, value, what) in [
+            ("turrets", &self.turrets, "manufacture.machines.lathe_turrets"),
+            ("stations_per_turret", &self.stations, "manufacture.machines.lathe_stations"),
+            ("sub_spindle_max_rpm", &self.sub_spindle_rpm, "manufacture.machines.lathe_sub_spindle_rpm"),
+            ("css_rpm_limit", &self.css_limit, "manufacture.machines.lathe_css_limit"),
+        ] {
+            // The two speeds are shown, and so written, only with the ability they belong to.
+            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3]) || (key == "css_rpm_limit" && !self.flags[5]);
+            if value.trim().is_empty() || hidden {
+                continue;
+            }
+            let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
+            out.insert(key.to_owned(), if key == "turrets" || key == "stations_per_turret" { json!(parsed as u64) } else { json!(parsed) });
+        }
+        Ok(Value::Object(out))
+    }
 }
 
 fn text(machine: &Value, key: &str) -> String {
@@ -84,6 +144,8 @@ impl Draft {
             }),
             // Absent means milling only.
             technologies: serde_json::from_value(machine["technologies"].clone()).unwrap_or_default(),
+            // Absent means none of it.
+            lathe: LatheDraft::of(&machine["lathe"]),
         }
     }
 
@@ -97,6 +159,10 @@ impl Draft {
         });
         if !self.id.is_empty() {
             params["id"] = json!(self.id);
+        }
+        // The lathe's capabilities belong to a machine that turns; without the technology none are saved.
+        if self.technologies.turning {
+            params["lathe"] = self.lathe.params(app)?;
         }
         for (key, value, what) in [
             ("travel_x", &self.travel[0], "manufacture.travel_x"),
@@ -408,6 +474,32 @@ fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
             ui_kit::checkbox(ui, axis, on);
         }
     });
+    if d.technologies.turning {
+        lathe_rows(app, ui, &mut d.lathe);
+    }
+}
+
+/// What a lathe can do: a checkbox for each ability and the numbers that go with them.
+fn lathe_rows(app: &SolveApp, ui: &mut egui::Ui, l: &mut LatheDraft) {
+    ui.separator();
+    ui.strong(tr!(app, "manufacture.machines.lathe"));
+    ui.weak(tr!(app, "manufacture.machines.lathe_help"));
+    ui_kit::row(ui, tr!(app, "manufacture.machines.lathe_abilities"), |ui| {
+        ui.vertical(|ui| {
+            for ((_, label), on) in LATHE_FLAGS.iter().zip(l.flags.iter_mut()) {
+                ui_kit::checkbox(ui, app.tr_by_id(label), on);
+            }
+        });
+    });
+    ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_turrets"), &mut l.turrets, "");
+    ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_stations"), &mut l.stations, "");
+    // The flags are in the order of LATHE_FLAGS: counter spindle (3), constant surface speed (5).
+    if l.flags[3] {
+        ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_sub_spindle_rpm"), &mut l.sub_spindle_rpm, "rpm");
+    }
+    if l.flags[5] {
+        ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_css_limit"), &mut l.css_limit, "rpm");
+    }
 }
 
 fn spindle_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
@@ -468,6 +560,40 @@ mod tests {
         let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
         assert_eq!(names, ["grbl", "haas", "haas-classic", "linuxcnc", "mach3"]);
         assert!(posts["posts"][3]["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+
+    /// The lathe's abilities are written only for a machine that turns, come back through the editor
+    /// unchanged, and a machine without them reads as none.
+    #[test]
+    fn manufacture_machines_lathe_abilities_follow_the_turning_technology() {
+        let mut h = Harness::new();
+        let file = std::env::temp_dir().join(format!("sc-ui-lathe-{}.json", std::process::id()));
+        let path = file.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&file);
+        let mut draft = Draft { name: "Lathe".into(), ..Draft::default() };
+        draft.lathe.flags = [true, true, false, true, false, true];
+        draft.lathe.turrets = "2".into();
+        draft.lathe.stations = "12".into();
+        draft.lathe.sub_spindle_rpm = "5000".into();
+        draft.lathe.css_limit = "4000".into();
+        // A milling machine saves none of it, even with the flags set in the draft.
+        assert!(draft.params(&h.app).unwrap().get("lathe").is_none());
+        draft.technologies.turning = true;
+        let mut params = draft.params(&h.app).unwrap();
+        assert_eq!((params["lathe"]["c_axis"].as_bool(), params["lathe"]["y_axis"].as_bool(), params["lathe"]["turrets"].as_u64()), (Some(true), Some(false), Some(2)));
+        params["path"] = json!(path);
+        let saved = h.app.run("machining.machines.save", params).unwrap();
+        let back = Draft::of(&saved["machines"][0]);
+        assert_eq!(back.lathe.flags, [true, true, false, true, false, true]);
+        assert_eq!((back.lathe.turrets.as_str(), back.lathe.stations.as_str(), back.lathe.sub_spindle_rpm.as_str(), back.lathe.css_limit.as_str()), ("2", "12", "5000", "4000"));
+        // A typed number that is none says so.
+        draft.lathe.turrets = "many".into();
+        assert!(draft.params(&h.app).is_err());
+        // A machine file without the field has none of it.
+        let old = Draft::of(&json!({"id": "old", "name": "Old", "technologies": {"turning": true}}));
+        assert_eq!(old.lathe.flags, [false; 6]);
+        assert!(old.lathe.turrets.is_empty());
+        let _ = std::fs::remove_file(&file);
     }
 
     /// A listed machine of the library file comes back through the editor draft unchanged.

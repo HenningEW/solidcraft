@@ -180,6 +180,9 @@ impl ToolShape {
                 flutes_top = flutes_top.max(cone);
                 pts.extend([(0.0, 0.0), (r, cone), (r, flutes_top)]);
             }
+            ToolKind::TurningTool | ToolKind::GroovingTool | ToolKind::PartingTool | ToolKind::ThreadTurningTool => {
+                return invalid("a turning tool has no milling shape: the simulation of turning works on the part's profile");
+            }
         }
         let total = tool.overall_length.unwrap_or(flutes_top);
         if total > flutes_top + 1e-9 {
