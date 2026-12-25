@@ -305,7 +305,7 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let box_of_part = part_box(s, &setup, &frame);
-    let stock = stock_rect(&setup, &frame, dims.as_ref(), box_of_part, &mut warnings).map(|(kind, rect)| (kind, rect));
+    let stock = stock_rect(&setup, &frame, dims.as_ref(), box_of_part, &mut warnings);
     if let (Some(d), Some((_, r))) = (&dims, &stock) {
         if 0.5 * d.outer_diameter > r.r1 + 1e-6 || d.z_min < r.z0 - 1e-6 || d.z_max > r.z1 + 1e-6 {
             warnings.push("the stock does not contain the part".into());

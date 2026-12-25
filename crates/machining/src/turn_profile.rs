@@ -193,7 +193,7 @@ fn clip(piece: Piece, out: &mut Vec<Piece>) {
             let ratio = -c.x / r;
             let mut cuts = vec![0.0];
             if ratio.abs() < 1.0 {
-                let base = ratio.acos();
+                let base = cad_geom::det::acos(ratio);
                 for angle in [base, -base] {
                     let t = if sweep >= 0.0 { wrap(angle - a0) / sweep } else { wrap(a0 - angle) / -sweep };
                     if t > 1e-9 && t < 1.0 - 1e-9 {
@@ -354,8 +354,7 @@ pub fn loops(sections: &[Section], inside: &dyn Fn([f64; 2]) -> bool) -> Result<
         // Walk each edge from `from` to the other end.
         let Some(start) = edges.get(first) else { continue };
         let mut from = start.a;
-        loop {
-            let Some(e) = edges.get(k) else { break };
+        while let Some(e) = edges.get(k) {
             if let Some(u) = used.get_mut(k) {
                 *u = true;
             }
