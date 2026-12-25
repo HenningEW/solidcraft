@@ -394,20 +394,29 @@ mod tests {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
         h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-2,-2,0],"max":[42,32,11]},"material":"C45"})).unwrap();
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":10.0,"flute_length":22.0,"flutes":4,
+        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":10.0,"flute_length":22.0,"overhang":40.0,"tool_material":"carbide","flutes":4,
             "presets":[{"name":"C45","material":"c45","cutting_speed":120.0,"feed_per_tooth":0.05}]})];
         let Some((Kind::Manufacture(mut c), inputs)) = start(&h.app, "ui.manufacture.op.rough") else { panic!("no window") };
         assert!(!c.detail, "a window starts simple");
         c.rough.pace = 100.0;
         refresh(&h.app, &mut c);
         let held = c.rough.data.clone().unwrap().unwrap();
-        // Ø10 carbide reaching 22 mm: k = 3·600000·64π/22³ = 33987 N/mm, so at most 339.9 N for 0.01 mm.
+        // Ø10 carbide, 40 mm out of the holder, flutes 22 mm, standard depth per pass ap = 20 mm (the window's
+        // "20 mm"). The force acts in the middle of the cut, so the cutter bends over
+        // L_eff = (L - ap/2).max(D/2).min(L) = 40 - 10 = 30 mm. Core d = 0.8·10 = 8 mm, I = π·8⁴/64 = 64π mm⁴,
+        // E = 600000 N/mm²: k = 3·E·I/L_eff³ = 3·600000·64π/27000 = 13404 N/mm, so 0.01 mm allows at most
+        // F = 0.01·k = 134.04 N. The planner reports 134.0413 N and 0.0100 mm for this tool, and notes DeflectionAngle and
+        // DeflectionFeed: the pace asked for (100 %) wants more than that, so the limit binds.
         assert!((held.deflection_limit - 0.01).abs() < 1e-12 && held.deflection.unwrap() <= 0.01 + 1e-9, "{held:?}");
-        assert!(held.force.unwrap() <= 339.9, "{held:?}");
+        let k = 3.0 * 600_000.0 * (std::f64::consts::PI * 8.0_f64.powi(4) / 64.0) / 30.0_f64.powi(3);
+        assert!((k - 13_404.1).abs() < 0.1, "{k}");
+        assert!(held.force.unwrap() <= 0.01 * k + 1e-6, "{held:?}");
+        // It binds: the cutter really sits at the limit, not far below it (a limit that does not bind proves nothing).
+        assert!(held.deflection.unwrap() > 0.0095 && held.force.unwrap() > 0.95 * 0.01 * k, "{held:?}");
         c.rough.max_deflection = "0.5".into();
         refresh(&h.app, &mut c);
         let loose = c.rough.data.clone().unwrap().unwrap();
-        assert!((loose.deflection_limit - 0.5).abs() < 1e-12 && loose.angle >= held.angle);
+        assert!((loose.deflection_limit - 0.5).abs() < 1e-12 && loose.angle >= held.angle && loose.force.unwrap() > held.force.unwrap(), "{loose:?} {held:?}");
         c.detail = true;
         c.stepdown = String::new();
         for (id, params) in commands(&h.app, &c, &inputs).unwrap() {
