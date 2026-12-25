@@ -246,10 +246,6 @@ struct TurnDraft {
     tip_orientation: String,
     internal: bool,
     min_bore: String,
-    turret: String,
-    station: String,
-    offset_x: String,
-    offset_z: String,
     groove_width: String,
     profile: usize,
 }
@@ -279,50 +275,53 @@ impl TurnDraft {
             tip_orientation: count(&h["tip_orientation"]),
             internal: h["internal"].as_bool().unwrap_or(false),
             min_bore: exact(h, "min_bore"),
-            turret: count(&turning["turret"]),
-            station: count(&turning["station"]),
-            offset_x: exact(turning, "offset_x"),
-            offset_z: exact(turning, "offset_z"),
             groove_width: exact(turning, "groove_width"),
             profile: list_index(&THREAD_PROFILES, &turning["thread_profile"]),
         }
     }
 
-    /// Read the code and fill every row of the insert that is still empty from it. A code that
-    /// cannot be read (yet) changes nothing.
-    fn fill_from_code(&mut self) {
+    /// Read the code and fill the rows of the insert from it: the empty ones, and the ones that
+    /// still hold what the `previous` code gave (so correcting a code corrects them), never one
+    /// typed otherwise. A code that cannot be read (yet) changes nothing.
+    fn fill_from_code(&mut self, previous: &str) {
         let Ok(parsed) = solidcraft_machining::turning::parse_insert_code(&self.code) else { return };
-        let fill = |text: &mut String, value: Option<f64>| {
-            if text.trim().is_empty()
-                && let Some(v) = value
+        let before = solidcraft_machining::turning::parse_insert_code(previous).ok();
+        let shown = |v: f64| ((v * 1.0e4).round() / 1.0e4).to_string();
+        let fill = |text: &mut String, new: Option<f64>, old: Option<f64>| {
+            let stale = old.is_some_and(|o| text.trim() == shown(o));
+            if (text.trim().is_empty() || stale)
+                && let Some(v) = new
             {
-                *text = ((v * 1.0e4).round() / 1.0e4).to_string();
+                *text = shown(v);
             }
         };
-        if self.shape == 0 {
-            let letter = parsed.shape.letter().to_ascii_lowercase().to_string();
-            self.shape = INSERT_SHAPES.iter().position(|id| *id == letter).map_or(0, |i| i + 1);
+        let index = |shape: solidcraft_machining::turning::InsertShape| {
+            let letter = shape.letter().to_ascii_lowercase().to_string();
+            INSERT_SHAPES.iter().position(|id| *id == letter).map_or(0, |i| i + 1)
+        };
+        if self.shape == 0 || before.as_ref().is_some_and(|b| index(b.shape) == self.shape) {
+            self.shape = index(parsed.shape);
         }
-        fill(&mut self.clearance, parsed.clearance);
-        if self.tolerance.trim().is_empty() {
+        fill(&mut self.clearance, parsed.clearance, before.as_ref().and_then(|b| b.clearance));
+        if self.tolerance.trim().is_empty() || before.as_ref().is_some_and(|b| self.tolerance.trim() == b.tolerance.to_string()) {
             self.tolerance = parsed.tolerance.to_string();
         }
-        fill(&mut self.edge_length, Some(parsed.edge_length));
-        fill(&mut self.thickness, Some(parsed.thickness));
-        fill(&mut self.insert_radius, parsed.corner_radius);
+        fill(&mut self.edge_length, Some(parsed.edge_length), before.as_ref().map(|b| b.edge_length));
+        fill(&mut self.thickness, Some(parsed.thickness), before.as_ref().map(|b| b.thickness));
+        fill(&mut self.insert_radius, parsed.corner_radius, before.as_ref().and_then(|b| b.corner_radius));
     }
 
     /// The `turning` parameter of the tool: only what is set.
-    fn value(&self, app: &SolveApp) -> Result<Value, String> {
+    fn value(&self, app: &SolveApp, kind_id: &str) -> Result<Value, String> {
         let id = |ids: &[&str], at: usize| at.checked_sub(1).and_then(|i| ids.get(i)).map(|id| json!(id));
         let mut insert = serde_json::Map::new();
         let mut holder = serde_json::Map::new();
         let mut turning = serde_json::Map::new();
-        let mut put = |map: &mut serde_json::Map<String, Value>, key: &str, value: Option<Value>| {
+        fn put(map: &mut serde_json::Map<String, Value>, key: &str, value: Option<Value>) {
             if let Some(v) = value {
                 map.insert(key.to_owned(), v);
             }
-        };
+        }
         let number = |text: &str, label: &str| optional(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v)));
         let count = |text: &str, label: &str| optional(app, text, app.tr_by_id(label)).map(|v| v.map(|v| json!(v as u64)));
         put(&mut insert, "code", Some(self.code.trim()).filter(|c| !c.is_empty()).map(|c| json!(c.to_uppercase())));
@@ -342,13 +341,16 @@ impl TurnDraft {
         put(&mut holder, "shank_height", number(&self.shank_height, "manufacture.library.shank_height")?);
         put(&mut holder, "tip_orientation", count(&self.tip_orientation, "manufacture.library.tip_orientation")?);
         put(&mut holder, "internal", self.internal.then(|| json!(true)));
-        put(&mut holder, "min_bore", number(&self.min_bore, "manufacture.library.min_bore")?);
-        put(&mut turning, "turret", count(&self.turret, "manufacture.library.turret")?);
-        put(&mut turning, "station", count(&self.station, "manufacture.library.station")?);
-        put(&mut turning, "offset_x", number(&self.offset_x, "manufacture.library.offset_x")?);
-        put(&mut turning, "offset_z", number(&self.offset_z, "manufacture.library.offset_z")?);
-        put(&mut turning, "groove_width", number(&self.groove_width, "manufacture.library.groove_width")?);
-        put(&mut turning, "thread_profile", id(&THREAD_PROFILES, self.profile));
+        // Only the rows the editor shows for the kind are written.
+        if self.internal {
+            put(&mut holder, "min_bore", number(&self.min_bore, "manufacture.library.min_bore")?);
+        }
+        if matches!(kind_id, "grooving_tool" | "parting_tool") {
+            put(&mut turning, "groove_width", number(&self.groove_width, "manufacture.library.groove_width")?);
+        }
+        if kind_id == "thread_turning_tool" {
+            put(&mut turning, "thread_profile", id(&THREAD_PROFILES, self.profile));
+        }
         turning.insert("insert".into(), Value::Object(insert));
         turning.insert("holder".into(), Value::Object(holder));
         Ok(Value::Object(turning))
@@ -422,6 +424,11 @@ struct Draft {
     material: usize,
     /// The rows of a turning tool; used only for the kinds that turn.
     turn: TurnDraft,
+    /// Where the tool sits on a lathe: turret, station and the X and Z offsets (any kind).
+    turret: String,
+    station: String,
+    offset_x: String,
+    offset_z: String,
     /// The tool these rows were filled from (null for a new one): what the editor does not show
     /// for its kind is saved as it was.
     stored: Value,
@@ -457,6 +464,10 @@ impl Draft {
             overhang: String::new(),
             material: 0,
             turn: TurnDraft::default(),
+            turret: String::new(),
+            station: String::new(),
+            offset_x: String::new(),
+            offset_z: String::new(),
             stored: Value::Null,
             sets: vec![CutDraft::default()],
             set: 0,
@@ -483,6 +494,10 @@ impl Draft {
             overhang: exact(tool, "overhang"),
             material: usize::from(tool["tool_material"].as_str() == Some("hss")),
             turn: TurnDraft::of(&tool["turning"]),
+            turret: tool["turret"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            station: tool["station"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+            offset_x: exact(tool, "offset_x"),
+            offset_z: exact(tool, "offset_z"),
             stored: tool.clone(),
             sets: std::iter::once(CutDraft::of(tool)).chain(tool["presets"].as_array().into_iter().flatten().map(CutDraft::of)).collect(),
             set: 0,
@@ -490,6 +505,10 @@ impl Draft {
     }
 
     fn size(&self) -> (Option<f64>, Option<u32>) {
+        // A turning tool has no diameter to turn by and one edge: its speeds are cutting speed and feed per revolution.
+        if KINDS.get(self.kind).is_some_and(|k| k.turn) {
+            return (None, None);
+        }
         (crate::dialogs_manufacture::number(&self.diameter), crate::dialogs_manufacture::number(&self.flutes).map(|z| z as u32))
     }
 
@@ -513,7 +532,7 @@ impl Draft {
             Value::Object(stored) if stored.get("kind").and_then(Value::as_str) == Some(kind.id) => {
                 let mut kept = stored.clone();
                 kept.retain(|key, value| !value.is_null() && TOOL_KEYS.contains(&key.as_str()));
-                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter", "overhang", "tool_material", "turning"]) {
+                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter", "overhang", "tool_material", "turning", "turret", "station", "offset_x", "offset_z"]) {
                     kept.remove(key);
                 }
                 // A turning tool's size is worked out from its shank and insert when it is saved.
@@ -541,7 +560,7 @@ impl Draft {
         params["number"] = json!(number(&self.number, tr!(app, "manufacture.library.number"))? as u64);
         params["kind"] = json!(kind.id);
         if kind.turn {
-            params["turning"] = self.turn.value(app)?;
+            params["turning"] = self.turn.value(app, kind.id)?;
         } else {
             params["diameter"] = json!(number(&self.diameter, tr!(app, "manufacture.library.diameter"))?);
             params["flute_length"] = json!(number(&self.flute_length, tr!(app, "manufacture.library.flute_length"))?);
@@ -569,6 +588,8 @@ impl Draft {
             ("overall_length", &self.overall_length, "manufacture.library.overall_length", true),
             ("shank_diameter", &self.shank_diameter, "manufacture.library.shank_diameter", true),
             ("overhang", &self.overhang, "manufacture.library.overhang", true),
+            ("turret", &self.turret, "manufacture.library.turret", true),
+            ("station", &self.station, "manufacture.library.station", true),
             ("corner_radius", &self.corner_radius, "manufacture.library.corner_radius", kind.corner_radius),
             ("tip_angle", &self.tip_angle, "manufacture.library.tip_angle", kind.tip_angle.is_some()),
             ("tip_diameter", &self.tip_diameter, "manufacture.library.tip_diameter", kind.tip_diameter),
@@ -583,7 +604,13 @@ impl Draft {
             // A sharp corner and a pointed tip are 0.
             let zero = matches!(key, "corner_radius" | "tip_diameter") && crate::dialogs_manufacture::number(value) == Some(0.0);
             let parsed = if zero { 0.0 } else { number(value, app.tr_by_id(what))? };
-            params[key] = if key == "flutes" { json!(parsed as u64) } else { json!(parsed) };
+            params[key] = if matches!(key, "flutes" | "turret" | "station") { json!(parsed as u64) } else { json!(parsed) };
+        }
+        // The offsets are measured values: zero and negative ones are real.
+        for (key, value, what) in [("offset_x", &self.offset_x, "manufacture.library.offset_x"), ("offset_z", &self.offset_z, "manufacture.library.offset_z")] {
+            if let Some(v) = optional(app, value, app.tr_by_id(what))? {
+                params[key] = json!(v);
+            }
         }
         if self.material == 1 && !kind.turn {
             params["tool_material"] = json!("hss");
@@ -1061,6 +1088,7 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
     ui_kit::text_row(ui, tr!(app, "manufacture.library.overhang"), &mut d.overhang, "mm");
     if kind.turn {
         turning_rows(app, ui, d, kind);
+        place_rows(app, ui, d);
         return;
     }
     let materials = [tr!(app, "manufacture.library.material_carbide"), tr!(app, "manufacture.library.material_hss")];
@@ -1086,6 +1114,15 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.neck_diameter"), &mut d.neck_diameter, "mm");
         ui_kit::text_row(ui, tr!(app, "manufacture.library.neck_length"), &mut d.neck_length, "mm");
     }
+    place_rows(app, ui, d);
+}
+
+/// Where the tool sits on a lathe: its turret and station, and its measured X and Z offsets.
+fn place_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.turret"), &mut d.turret, "");
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.station"), &mut d.station, "");
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.offset_x"), &mut d.offset_x, "mm");
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.offset_z"), &mut d.offset_z, "mm");
 }
 
 /// The rows of a turning tool: the insert (its ISO code fills the empty rows), the holder, the
@@ -1094,8 +1131,8 @@ fn turning_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kind: &Kind) {
     let t = &mut d.turn;
     ui_kit::text_row(ui, tr!(app, "manufacture.library.insert_code"), &mut t.code, "CNMG 12 04 08");
     if t.code != t.filled_for {
-        t.filled_for = t.code.clone();
-        t.fill_from_code();
+        let previous = std::mem::replace(&mut t.filled_for, t.code.clone());
+        t.fill_from_code(&previous);
     }
     let shapes: Vec<String> = std::iter::once("–".to_owned()).chain(INSERT_SHAPES.iter().map(|id| shape_name(id))).collect();
     let shapes: Vec<&str> = shapes.iter().map(String::as_str).collect();
@@ -1124,10 +1161,6 @@ fn turning_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kind: &Kind) {
     if t.internal {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.min_bore"), &mut t.min_bore, "mm");
     }
-    ui_kit::text_row(ui, tr!(app, "manufacture.library.turret"), &mut t.turret, "");
-    ui_kit::text_row(ui, tr!(app, "manufacture.library.station"), &mut t.station, "");
-    ui_kit::text_row(ui, tr!(app, "manufacture.library.offset_x"), &mut t.offset_x, "mm");
-    ui_kit::text_row(ui, tr!(app, "manufacture.library.offset_z"), &mut t.offset_z, "mm");
     if matches!(kind.id, "grooving_tool" | "parting_tool") {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.groove_width"), &mut t.groove_width, "mm");
     }
@@ -1146,7 +1179,7 @@ fn turning_rows(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kind: &Kind) {
 impl Draft {
     /// The deepest cut the insert and the approach angle allow (mm), an estimate, once they are typed.
     fn max_cut_depth(&self, app: &SolveApp) -> Option<f64> {
-        let data: solidcraft_machining::turning::TurningData = serde_json::from_value(self.turn.value(app).ok()?).ok()?;
+        let data: solidcraft_machining::turning::TurningData = serde_json::from_value(self.turn.value(app, KINDS.get(self.kind)?.id).ok()?).ok()?;
         data.max_cut_depth()
     }
 
@@ -1195,6 +1228,7 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
         draft.remove_preset();
     }
     let general = draft.set == 0;
+    let turn = KINDS.get(draft.kind).is_some_and(|k| k.turn);
     let Some(d) = draft.sets.get_mut(draft.set) else { return };
     if !general {
         let materials = crate::manufacture_materials::listed(app);
@@ -1230,6 +1264,14 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
         let text = app.tr_by_id(id);
         if cell.computed() { format!("{text} ({calculated})") } else { text.to_owned() }
     };
+    if turn {
+        // A lathe works with the cutting speed (the spindle follows the diameter) and a feed per revolution.
+        ui_kit::text_row(ui, &label("manufacture.cutting_speed", &d.cut.vc), &mut d.cut.vc.text, "m/min");
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.feed_per_rev"), &mut d.cut.fz.text, "mm");
+        ui_kit::text_row(ui, tr!(app, "manufacture.library.depth_of_cut"), &mut d.stepdown, "mm");
+        ui_kit::checkbox(ui, tr!(app, "manufacture.coolant"), &mut d.coolant);
+        return;
+    }
     ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_hint"));
     ui_kit::text_row(ui, &label("manufacture.cutting_speed", &d.cut.vc), &mut d.cut.vc.text, "m/min");
     ui_kit::text_row(ui, &label("manufacture.feed_per_tooth", &d.cut.fz), &mut d.cut.fz.text, "mm");
@@ -1287,22 +1329,36 @@ mod tests {
         let mut draft = Draft::new_tool(&[]);
         draft.set_kind(kind_index("turning_tool"));
         draft.turn.code = "cnmg 12 04 08".into();
-        draft.turn.fill_from_code();
+        draft.turn.fill_from_code("");
         assert_eq!((draft.turn.shape, draft.turn.edge_length.as_str(), draft.turn.thickness.as_str(), draft.turn.insert_radius.as_str()), (3, "12", "4.76", "0.8"));
         // A typed number stays when the code is read again.
         draft.turn.thickness = "5".into();
         draft.turn.edge_length.clear();
-        draft.turn.fill_from_code();
+        draft.turn.fill_from_code("CNMG 12 04 08");
         assert_eq!((draft.turn.thickness.as_str(), draft.turn.edge_length.as_str()), ("5", "12"));
+        // Correcting the code corrects the rows that still hold what the old one gave (the radius
+        // 0.8 of ...08), and leaves the typed thickness 5 alone.
+        draft.turn.code = "CNMG 12 04 04".into();
+        draft.turn.fill_from_code("CNMG 12 04 08");
+        assert_eq!((draft.turn.insert_radius.as_str(), draft.turn.thickness.as_str()), ("0.4", "5"));
+        draft.turn.code = "CNMG 12 04 08".into();
+        draft.turn.fill_from_code("CNMG 12 04 04");
         draft.turn.style = 1;
         draft.turn.hand = 1;
         draft.turn.approach_angle = "95".into();
         draft.turn.shank_width = "20".into();
         draft.turn.shank_height = "20".into();
         draft.turn.tip_orientation = "3".into();
-        draft.turn.turret = "1".into();
-        draft.turn.offset_x = "-0.12".into();
+        draft.turret = "1".into();
+        draft.offset_x = "-0.12".into();
+        // The cutting data of a lathe: the cutting speed and a feed per revolution, no spindle speed or table feed.
+        draft.sets[0].cut.vc.text = "200".into();
+        draft.sets[0].cut.fz.text = "0.25".into();
+        draft.sets[0].cut.update(draft.size().0, draft.size().1);
+        assert_eq!(draft.size(), (None, None));
         let params = draft.params(&h.app).unwrap();
+        assert_eq!((params["cutting_speed"].as_f64(), params["feed_per_tooth"].as_f64()), (Some(200.0), Some(0.25)));
+        assert!(params.get("spindle_rpm").is_none() && params.get("feed").is_none(), "{params}");
         assert_eq!(params["kind"], "turning_tool");
         assert!(params.get("diameter").is_none() && params.get("flute_length").is_none() && params.get("flutes").is_none() && params.get("tool_material").is_none());
         assert_eq!((params["turning"]["insert"]["shape"].as_str(), params["turning"]["holder"]["style"].as_str(), params["turning"]["holder"]["tip_orientation"].as_u64()), (Some("c"), Some("straight"), Some(3)));
@@ -1317,7 +1373,7 @@ mod tests {
         assert_eq!((tool["diameter"].as_f64(), tool["flute_length"].as_f64()), (Some(20.0), Some(12.0)));
         let again = Draft::of(&tool);
         assert_eq!(again.kind, kind_index("turning_tool"));
-        assert_eq!((again.turn.shape, again.turn.style, again.turn.hand, again.turn.edge_length.as_str(), again.turn.offset_x.as_str(), again.turn.turret.as_str()), (3, 1, 1, "12", "-0.12", "1"));
+        assert_eq!((again.turn.shape, again.turn.style, again.turn.hand, again.turn.edge_length.as_str(), again.offset_x.as_str(), again.turret.as_str()), (3, 1, 1, "12", "-0.12", "1"));
         // The same tool saved from the editor again is the same tool.
         let mut call = again.params(&h.app).unwrap();
         call["path"] = json!(file.to_string_lossy());
@@ -1340,7 +1396,7 @@ mod tests {
         let mut odd = Draft::new_tool(&[]);
         odd.set_kind(kind_index("grooving_tool"));
         odd.turn.code = "N151.2-300".into();
-        odd.turn.fill_from_code();
+        odd.turn.fill_from_code("");
         assert!(odd.turn.edge_length.is_empty() && odd.turn.shape == 0);
         let _ = std::fs::remove_file(&file);
     }

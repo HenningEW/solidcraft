@@ -83,7 +83,9 @@ impl LatheDraft {
             ("sub_spindle_max_rpm", &self.sub_spindle_rpm, "manufacture.machines.lathe_sub_spindle_rpm"),
             ("css_rpm_limit", &self.css_limit, "manufacture.machines.lathe_css_limit"),
         ] {
-            if value.trim().is_empty() {
+            // The two speeds are shown, and so written, only with the ability they belong to.
+            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3]) || (key == "css_rpm_limit" && !self.flags[5]);
+            if value.trim().is_empty() || hidden {
                 continue;
             }
             let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;

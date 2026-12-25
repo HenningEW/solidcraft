@@ -39,8 +39,9 @@ pub static COMMANDS: &[CommandSpec] = &[
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
          cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
          tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; overhang? (mm, how far it reaches out of the holder, default its flute length), tool_material? (carbide|hss, default carbide: for the bend limit of roughing); \
-         turning?: {insert: {code? (ISO 1832, e.g. CNMG120408: shape, clearance, tolerance, edge_length, thickness and corner_radius are read from it where not given), shape? (A|B|C|D|E|F|H|K|L|M|O|P|R|S|T|V|W), clearance? (deg), tolerance?, edge_length? (mm), thickness? (mm), corner_radius? (mm), material? (carbide|cermet|ceramic|cbn|pcd|hss), coating?, wiper?}, \
-         holder: {style? (straight|offset|boring_bar|blade), hand? (right|left|neutral), approach_angle? (deg, kappa), shank_width?, shank_height? (mm; a round bar uses shank_diameter), tip_orientation? (1-9), internal? (can work inside a bore), min_bore? (mm)}, turret?, station?, offset_x?, offset_z? (mm), groove_width? (mm), thread_profile? (iso_metric|unified|whitworth|trapezoid|acme|buttress|other)} \
+         turret?, station? (1-99: where the tool sits on a lathe; any kind), offset_x?, offset_z? (mm: the tool's measured offsets); \
+         turning?: {insert: {code? (ISO 1832, e.g. CNMG120408: shape, clearance, tolerance, edge_length, thickness and corner_radius are read from it where not given), shape? (letter A|B|C|D|E|F|H|K|L|M|O|P|R|S|T|V|W, case does not matter), clearance? (deg), tolerance?, edge_length? (mm), thickness? (mm), corner_radius? (mm), material? (carbide|cermet|ceramic|cbn|pcd|hss), coating?, wiper?}, \
+         holder: {style? (straight|offset|boring_bar|blade), hand? (right|left|neutral), approach_angle? (deg, kappa), shank_width?, shank_height? (mm; a round bar uses shank_diameter), tip_orientation? (1-9), internal? (can work inside a bore), min_bore? (mm)}, groove_width? (mm), thread_profile? (iso_metric|unified|whitworth|trapezoid|acme|buttress|other)} \
          for kind turning_tool|grooving_tool|parting_tool|thread_turning_tool (diameter and flute_length then default to the shank and the cutting edge; the deepest cut is worked out from the insert size); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
          feed?, plunge_feed?, stepdown?, stepover?, hmax?, entry_speed?, entry_feed_per_tooth?, entry_angle?, coolant?}]: cutting data for single materials",
     ),
@@ -199,7 +200,15 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
         ),
     };
     let mut tool = Tool::new(number, kind, diameter, flute_length);
+    // A turning tool has one cutting edge: its feed per tooth is the feed per revolution.
+    if turning.is_some() {
+        tool.flutes = 1;
+    }
     tool.turning = turning;
+    tool.turret = num(p, "turret").filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= 1000.0).map(|n| n as u32);
+    tool.station = num(p, "station").filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= 1000.0).map(|n| n as u32);
+    tool.offset_x = num(p, "offset_x");
+    tool.offset_z = num(p, "offset_z");
     if let Some(d) = str_(p, "description") {
         tool.description = d.chars().take(256).collect();
     }
@@ -242,8 +251,24 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     Ok(tool)
 }
 
+/// The keys a `turning` object, its `insert` and its `holder` may hold: anything else is a typing
+/// mistake the file format would otherwise swallow.
+const TURNING_KEYS: &[&str] = &["insert", "holder", "groove_width", "thread_profile"];
+const INSERT_KEYS: &[&str] = &["code", "shape", "clearance", "tolerance", "edge_length", "thickness", "corner_radius", "material", "coating", "wiper"];
+const HOLDER_KEYS: &[&str] = &["style", "hand", "approach_angle", "shank_width", "shank_height", "tip_orientation", "internal", "min_bore"];
+
+fn only_keys(cmd: &str, what: &str, value: &Value, allowed: &[&str]) -> Result<()> {
+    let Some(map) = value.as_object() else { return Ok(()) };
+    match map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(bad(cmd, format!("`{what}` has no `{key}` (it takes {})", allowed.join(", ")))),
+        None => Ok(()),
+    }
+}
+
 /// The `turning` object of a turning tool, with the numbers its insert code gives filled in where
-/// they are not typed. A tool of another kind has none: giving one is an error.
+/// they are not typed. A tool of another kind has none: giving one is an error. The insert of a
+/// turning tool must have a code that can be read or an edge length; the inserts of grooving,
+/// parting and thread tools often have codes that are no ISO 1832 ones and stay free text.
 fn turning_from_params(cmd: &str, p: &Value, kind: ToolKind) -> Result<Option<solidcraft_machining::turning::TurningData>> {
     use solidcraft_machining::turning::TurningData;
     let given = p.get("turning").filter(|v| !v.is_null());
@@ -253,10 +278,21 @@ fn turning_from_params(cmd: &str, p: &Value, kind: ToolKind) -> Result<Option<so
             None => Ok(None),
         };
     }
-    let mut data: TurningData = parse_value(cmd, p, "turning", TurningData::default())?;
+    let mut value = given.cloned().unwrap_or_else(|| json!({}));
+    only_keys(cmd, "turning", &value, TURNING_KEYS)?;
+    only_keys(cmd, "turning.insert", &value["insert"], INSERT_KEYS)?;
+    only_keys(cmd, "turning.holder", &value["holder"], HOLDER_KEYS)?;
+    // The shape is a letter, written as the maker prints it (C) or in lower case.
+    if let Some(shape) = value.pointer_mut("/insert/shape")
+        && let Some(letter) = shape.as_str().map(str::to_lowercase)
+    {
+        *shape = json!(letter);
+    }
+    let mut data: TurningData = serde_json::from_value(value).map_err(|e| bad(cmd, format!("`turning`: {e}")))?;
     if !data.insert.code.trim().is_empty() {
         data.insert.code = data.insert.code.trim().to_uppercase();
         if let Err(why) = data.insert.fill_from_code()
+            && kind == ToolKind::TurningTool
             && data.insert.edge_length.is_none()
         {
             return Err(bad(cmd, format!("`turning.insert.code`: {why}; or give `edge_length`")));
@@ -622,6 +658,9 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     let tool_n =
         num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
     let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
+    if tool.kind.turns() {
+        return Err(bad(cmd, format!("tool {tool_n} is a turning tool ({}): the milling operations cannot use it", tool.kind.label())));
+    }
     let face_defaults = if kind == OpKind::Face { Some(face_cut_defaults(s, cmd, p, &setup_name, &tool)?) } else { None };
     let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
     let picks_holes = ["seed", "seeds"].iter().any(|k| p.get(*k).is_some());
@@ -1375,6 +1414,9 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     for (i, op) in setup.operations.iter().enumerate() {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
+        if tool.kind.turns() {
+            return Err(bad(cmd, format!("operation `{}` uses a turning tool ({}): only milling operations are posted so far", op.name(), tool.kind.label())));
+        }
         let mut built = build_path(s, &setup, op, &done).map_err(|e| bad(cmd, e))?;
         if i < last_rough {
             built.keep(s, op, &mut done);

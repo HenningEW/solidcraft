@@ -221,6 +221,18 @@ pub struct Tool {
     /// edge, only to stand where a milling tool has its size. Absent for every other tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turning: Option<crate::turning::TurningData>,
+    /// Where the tool sits on a lathe: the turret (1 and up) and the station in it. Any kind of
+    /// tool can have a place (a drill in the spindle line, a driven mill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turret: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station: Option<u32>,
+    /// The measured offsets of the tool against the reference (mm): X as the machine counts it
+    /// (diameter or radius, as its control does), and Z.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_z: Option<f64>,
 }
 
 fn two() -> u32 {
@@ -261,6 +273,10 @@ impl Tool {
             entry_angle: None,
             presets: Vec::new(),
             turning: None,
+            turret: None,
+            station: None,
+            offset_x: None,
+            offset_z: None,
         }
     }
 
@@ -337,6 +353,12 @@ impl Tool {
         }
         if let Some(turning) = &self.turning {
             turning.validate()?;
+        }
+        if self.turret.is_some_and(|n| !(1..=99).contains(&n)) || self.station.is_some_and(|n| !(1..=99).contains(&n)) {
+            return invalid("a tool's turret and station are 1 to 99");
+        }
+        if [self.offset_x, self.offset_z].iter().flatten().any(|v| !v.is_finite() || v.abs() > 1.0e4) {
+            return invalid("a tool's X and Z offsets are numbers within 10000 mm");
         }
         if self.presets.len() > MAX_PRESETS {
             return invalid(format!("a tool has at most {MAX_PRESETS} cutting data presets"));

@@ -389,23 +389,13 @@ impl ThreadProfile {
 
 /// The data a turning tool has beyond the common ones of [`crate::Tool`]. The thread pitch is the
 /// tool's `pitch`, the reach out of the holder its `overhang`, a round bar's diameter its
-/// `shank_diameter`.
+/// `shank_diameter`, its place in the turret and its offsets are the tool's `turret`, `station`,
+/// `offset_x` and `offset_z` (a drill in the lathe has them too).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TurningData {
     pub insert: Insert,
     pub holder: Holder,
-    /// The turret the tool sits in (1 and up) and its station there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub turret: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub station: Option<u32>,
-    /// The tool's measured offset against the reference (mm): X as the machine counts it
-    /// (diameter or radius, as its control does), and Z.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_x: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset_z: Option<f64>,
     /// Width of the groove a grooving or parting insert cuts (mm).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groove_width: Option<f64>,
@@ -414,36 +404,35 @@ pub struct TurningData {
     pub thread_profile: Option<ThreadProfile>,
 }
 
-/// Most turrets and stations the tool's place can name.
-const MAX_PLACE: u32 = 99;
-
 impl TurningData {
     pub fn validate(&self) -> Result<()> {
         self.insert.validate()?;
         self.holder.validate()?;
-        if self.turret.is_some_and(|n| !(1..=MAX_PLACE).contains(&n)) || self.station.is_some_and(|n| !(1..=MAX_PLACE).contains(&n)) {
-            return invalid("a tool's turret and station are 1 to 99");
-        }
-        if [self.offset_x, self.offset_z].iter().flatten().any(|v| !v.is_finite() || v.abs() > 1.0e4) {
-            return invalid("a tool's X and Z offsets are numbers within 10000 mm");
-        }
         if self.groove_width.is_some_and(|w| !(w > 0.0 && w <= 100.0)) {
             return invalid("the width of a grooving insert is above 0 and at most 100 mm");
         }
         Ok(())
     }
 
-    /// The deepest cut one pass may take (mm), estimated from the insert: two thirds of the cutting
-    /// edge for the effective edge length `ap / sin(kappa)` (kappa 90° when the holder gives none),
-    /// a quarter of a round insert's diameter. A rule of thumb, not a maker's value: makers publish
-    /// their own limit per insert. `None` without a cutting edge length.
+    /// The deepest cut one pass may take (mm), estimated from the insert: the effective cutting edge
+    /// `ap / sin(kappa)` may use a share of the edge length that depends on the shape (kappa 90°
+    /// when the holder gives none): two thirds for the strong shapes (80° and more), a half for the
+    /// 55° to 75° ones and the triangle, a third for the slender 35° and 50° ones; a quarter of a
+    /// round insert's diameter. Conservative rules of thumb of this program, not a maker's value
+    /// (makers publish their own limit for each insert). `None` without the shape and the edge length.
     pub fn max_cut_depth(&self) -> Option<f64> {
         let length = self.insert.edge_length.filter(|l| *l > 0.0)?;
-        if self.insert.shape == Some(InsertShape::R) {
+        let shape = self.insert.shape?;
+        if shape == InsertShape::R {
             return Some(length * 0.25);
         }
+        let share = match shape {
+            InsertShape::F | InsertShape::V => 1.0 / 3.0,
+            InsertShape::D | InsertShape::E | InsertShape::K | InsertShape::T => 0.5,
+            _ => 2.0 / 3.0,
+        };
         let kappa = self.holder.approach_angle.filter(|a| *a > 0.0 && *a < 180.0).unwrap_or(90.0);
-        Some(length * (2.0 / 3.0) * det::sin(kappa.to_radians()))
+        Some(length * share * det::sin(kappa.to_radians()))
     }
 
     /// A size to show where a milling tool has its diameter: the round bar or the larger side of
@@ -505,17 +494,31 @@ mod tests {
     }
 
     #[test]
-    fn the_deepest_cut_comes_from_the_edge_length_and_the_approach_angle() {
-        let mut data = TurningData { insert: Insert { shape: Some(InsertShape::C), edge_length: Some(12.0), ..Insert::default() }, ..TurningData::default() };
+    fn the_deepest_cut_comes_from_the_edge_length_the_shape_and_the_approach_angle() {
+        let insert = |shape, length| Insert { shape: Some(shape), edge_length: Some(length), ..Insert::default() };
+        let mut data = TurningData { insert: insert(InsertShape::C, 12.0), ..TurningData::default() };
         // kappa unknown: 90 degrees, two thirds of 12 mm.
         assert!((data.max_cut_depth().unwrap() - 8.0).abs() < 1e-9);
         data.holder.approach_angle = Some(95.0);
         assert!((data.max_cut_depth().unwrap() - 8.0 * det::sin(95.0_f64.to_radians())).abs() < 1e-9);
         data.holder.approach_angle = Some(45.0);
         assert!((data.max_cut_depth().unwrap() - 8.0 * det::sin(45.0_f64.to_radians())).abs() < 1e-9);
-        // A round insert: a quarter of its diameter.
-        data.insert = Insert { shape: Some(InsertShape::R), edge_length: Some(12.0), ..Insert::default() };
-        assert!((data.max_cut_depth().unwrap() - 3.0).abs() < 1e-9);
+        // The slender shapes take a smaller share of their edge: a V insert of 16 mm edge is far from 2/3.
+        data.holder.approach_angle = None;
+        for (shape, length, depth) in [
+            (InsertShape::W, 8.0, 8.0 * 2.0 / 3.0),
+            (InsertShape::S, 12.0, 8.0),
+            (InsertShape::D, 15.0, 7.5),
+            (InsertShape::T, 16.0, 8.0),
+            (InsertShape::V, 16.0, 16.0 / 3.0),
+            (InsertShape::R, 12.0, 3.0),
+        ] {
+            data.insert = insert(shape, length);
+            assert!((data.max_cut_depth().unwrap() - depth).abs() < 1e-9, "{shape:?}");
+        }
+        // Without the shape or the edge nothing is claimed.
+        data.insert = Insert { edge_length: Some(12.0), ..Insert::default() };
+        assert!(data.max_cut_depth().is_none());
         assert!(TurningData::default().max_cut_depth().is_none());
     }
 
@@ -524,9 +527,6 @@ mod tests {
         let data = TurningData {
             insert: Insert { code: "CNMG120408".into(), shape: Some(InsertShape::C), edge_length: Some(12.0), material: Some(InsertMaterial::Carbide), coating: "TiAlN".into(), ..Insert::default() },
             holder: Holder { style: Some(HolderStyle::Straight), hand: Some(Hand::Right), approach_angle: Some(95.0), shank_width: Some(20.0), shank_height: Some(20.0), tip_orientation: Some(3), ..Holder::default() },
-            turret: Some(1),
-            station: Some(4),
-            offset_x: Some(-0.12),
             thread_profile: Some(ThreadProfile::IsoMetric),
             ..TurningData::default()
         };
@@ -542,14 +542,12 @@ mod tests {
         assert!(bad.validate().is_err());
         bad.holder.tip_orientation = Some(10);
         assert!(bad.validate().is_err());
-        let cases: [(fn(&mut TurningData), &str); 8] = [
+        let cases: [(fn(&mut TurningData), &str); 6] = [
             (|d: &mut TurningData| d.holder.approach_angle = Some(180.0), "kappa"),
             (|d: &mut TurningData| d.holder.min_bore = Some(0.0), "bore"),
             (|d: &mut TurningData| d.insert.edge_length = Some(f64::NAN), "edge"),
             (|d: &mut TurningData| d.insert.corner_radius = Some(-1.0), "radius"),
             (|d: &mut TurningData| d.groove_width = Some(0.0), "groove"),
-            (|d: &mut TurningData| d.turret = Some(0), "turret"),
-            (|d: &mut TurningData| d.offset_z = Some(f64::INFINITY), "offset"),
             (|d: &mut TurningData| d.insert.clearance = Some(60.0), "clearance"),
         ];
         for (set, name) in cases {
@@ -560,6 +558,30 @@ mod tests {
         // A stored tool of a design that predates it has none of this and reads fine.
         let none: TurningData = serde_json::from_str("{}").unwrap();
         none.validate().unwrap();
+    }
+
+    #[test]
+    fn any_tool_can_have_a_place_in_the_turret_and_offsets() {
+        use crate::{Tool, ToolKind};
+        let mut drill = Tool::new(5, ToolKind::Drill, 8.0, 40.0);
+        drill.turret = Some(2);
+        drill.station = Some(12);
+        drill.offset_x = Some(-0.3);
+        drill.offset_z = Some(1.25);
+        drill.validate().unwrap();
+        let text = serde_json::to_string(&drill).unwrap();
+        assert_eq!(serde_json::from_str::<Tool>(&text).unwrap(), drill);
+        assert!(!serde_json::to_string(&Tool::new(5, ToolKind::Drill, 8.0, 40.0)).unwrap().contains("turret"));
+        for set in [
+            (|t: &mut Tool| t.turret = Some(0)) as fn(&mut Tool),
+            |t| t.station = Some(100),
+            |t| t.offset_x = Some(f64::NAN),
+            |t| t.offset_z = Some(1.0e5),
+        ] {
+            let mut t = drill.clone();
+            set(&mut t);
+            assert!(t.validate().is_err());
+        }
     }
 
     #[test]

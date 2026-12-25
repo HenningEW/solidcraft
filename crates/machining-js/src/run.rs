@@ -52,8 +52,16 @@ fn tool_json(tool: &Tool, per: f64) -> Value {
         "diameter": tool.diameter / per, "fluteLength": tool.flute_length / per,
         "flutes": tool.flutes, "description": tool.description,
     });
-    if let (Some(turning), Some(map)) = (&tool.turning, json.as_object_mut()) {
-        map.insert("turning".into(), turning_json(turning, per));
+    if let Some(map) = json.as_object_mut() {
+        if let Some(turning) = &tool.turning {
+            map.insert("turning".into(), turning_json(turning, per));
+        }
+        // Where the tool sits on a lathe, only what is set.
+        for (key, value) in [("turret", tool.turret.map(f64::from)), ("station", tool.station.map(f64::from)), ("offsetX", tool.offset_x.map(|v| v / per)), ("offsetZ", tool.offset_z.map(|v| v / per))] {
+            if let Some(v) = value {
+                map.insert(key.into(), json!(v));
+            }
+        }
     }
     json
 }
@@ -84,10 +92,6 @@ fn turning_json(t: &solidcraft_machining::turning::TurningData, per: f64) -> Val
     put("tipOrientation", json!(h.tip_orientation));
     put("internal", json!(h.internal));
     put("minBore", json!(c(h.min_bore)));
-    put("turret", json!(t.turret));
-    put("station", json!(t.station));
-    put("offsetX", json!(c(t.offset_x)));
-    put("offsetZ", json!(c(t.offset_z)));
     put("grooveWidth", json!(c(t.groove_width)));
     put("threadProfile", name(t.thread_profile.and_then(|s| serde_json::to_value(s).ok())));
     put("maxCutDepth", json!(c(t.max_cut_depth())));

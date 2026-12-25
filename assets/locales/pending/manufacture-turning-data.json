@@ -2,6 +2,8 @@
   "en": {
     "manufacture.grooving_tool": "Grooving tool",
     "manufacture.library.approach_angle": "Approach angle (kappa)",
+    "manufacture.library.depth_of_cut": "Depth of cut",
+    "manufacture.library.feed_per_rev": "Feed per revolution",
     "manufacture.library.groove_width": "Groove width",
     "manufacture.library.hand_left": "Left",
     "manufacture.library.hand_neutral": "Neutral",
@@ -58,6 +60,8 @@
   "de": {
     "manufacture.grooving_tool": "Einstechwerkzeug",
     "manufacture.library.approach_angle": "Einstellwinkel (Kappa)",
+    "manufacture.library.depth_of_cut": "Schnitttiefe",
+    "manufacture.library.feed_per_rev": "Vorschub je Umdrehung",
     "manufacture.library.groove_width": "Einstechbreite",
     "manufacture.library.hand_left": "Links",
     "manufacture.library.hand_neutral": "Neutral",

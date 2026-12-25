@@ -9,7 +9,11 @@ use crate::{Result, invalid};
 
 /// The file format version [`ToolLibrary`] writes. A file with a higher one is refused rather than
 /// read wrongly.
-pub const LIBRARY_FORMAT: u32 = 2;
+pub const LIBRARY_FORMAT: u32 = 3;
+/// The format of a library with cutting data presets; one with turning tools writes
+/// [`LIBRARY_FORMAT`], so a version without turning refuses the file instead of failing on a
+/// kind it does not know.
+const PRESETS_FORMAT: u32 = 2;
 /// Most tools one library holds.
 pub const MAX_LIBRARY_TOOLS: usize = 2048;
 
@@ -54,9 +58,15 @@ impl ToolLibrary {
     }
 
     /// The lowest format that holds these tools. Format 1 knows no presets: a version that reads only
-    /// that one refuses the file instead of saving it without them.
+    /// that one refuses the file instead of saving it without them. Format 2 knows no turning tools.
     fn set_format(&mut self) {
-        self.format = if self.tools.iter().any(|t| !t.presets.is_empty()) { LIBRARY_FORMAT } else { 1 };
+        self.format = if self.tools.iter().any(|t| t.kind.turns() || t.turning.is_some()) {
+            LIBRARY_FORMAT
+        } else if self.tools.iter().any(|t| !t.presets.is_empty()) {
+            PRESETS_FORMAT
+        } else {
+            1
+        };
     }
 
     pub fn tool(&self, number: u32) -> Option<&Tool> {
@@ -128,7 +138,8 @@ mod tests {
         assert_eq!((tool.preset_for("c45", false), tool.preset_for("c45", true)), (Some(0), Some(1)));
         assert_eq!((tool.preset_for("aluminium", true), tool.preset_for("1.4301", false)), (Some(2), None));
         lib.upsert(tool.clone()).unwrap();
-        assert_eq!(lib.format, LIBRARY_FORMAT);
+        // Presets alone write the format that introduced them (2); the newest one is for turning tools.
+        assert_eq!(lib.format, PRESETS_FORMAT);
         let again: ToolLibrary = serde_json::from_str(&serde_json::to_string(&lib).unwrap()).unwrap();
         assert_eq!(again, lib);
         for bad in [preset("C45", "c45", 1.0, false), preset("", "c45", 1.0, false), preset("x", "a b", 1.0, false), preset("x", "c45", -1.0, false)] {
@@ -137,6 +148,21 @@ mod tests {
             assert!(lib.upsert(t).is_err());
         }
         assert!(lib.remove(5));
+        assert_eq!(lib.format, 1);
+    }
+
+    #[test]
+    fn turning_tools_raise_the_format_so_an_older_version_refuses_the_file() {
+        let mut lib = ToolLibrary::default();
+        lib.upsert(Tool::new(1, ToolKind::FlatEndmill, 6.0, 20.0)).unwrap();
+        assert_eq!(lib.format, 1);
+        lib.upsert(Tool::new(2, ToolKind::TurningTool, 20.0, 12.0)).unwrap();
+        assert_eq!(lib.format, LIBRARY_FORMAT);
+        let text = serde_json::to_string(&lib).unwrap();
+        assert!(text.contains("\"format\":3") && text.contains("turning_tool"), "{text}");
+        let again: ToolLibrary = serde_json::from_str(&text).unwrap();
+        assert_eq!(again, lib);
+        assert!(lib.remove(2));
         assert_eq!(lib.format, 1);
     }
 

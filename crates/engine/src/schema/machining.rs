@@ -540,8 +540,18 @@ pub struct LibrarySaveToolParams {
     /// Cutting data for single materials, besides the general data above.
     #[serde(default)]
     pub presets: Option<Vec<CuttingPresetParams>>,
+    /// Where the tool sits on a lathe: the turret and the station in it (1 to 99). Any kind of tool can have a place.
+    #[serde(default)]
+    pub turret: Option<u32>,
+    #[serde(default)]
+    pub station: Option<u32>,
+    /// The tool's measured offsets (mm): X as the machine counts it, and Z.
+    #[serde(default)]
+    pub offset_x: Option<f64>,
+    #[serde(default)]
+    pub offset_z: Option<f64>,
     /// For a turning tool: `{insert: {code? (ISO 1832, e.g. CNMG120408), shape?, clearance?, tolerance?, edge_length?, thickness?, corner_radius?, material?, coating?, wiper?},
-    /// holder: {style?, hand?, approach_angle?, shank_width?, shank_height?, tip_orientation? (1-9), internal?, min_bore?}, turret?, station?, offset_x?, offset_z?,
+    /// holder: {style?, hand?, approach_angle?, shank_width?, shank_height?, tip_orientation? (1-9), internal?, min_bore?},
     /// groove_width?, thread_profile?}`. What the insert code gives is filled in where it is not typed.
     #[serde(default)]
     pub turning: Option<serde_json::Value>,
