@@ -256,7 +256,8 @@ mod native {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(bad(cmd, format!("cannot read {}: {e}", folder.display()))),
         };
-        files.sort();
+        // By post name, as `machining.post` takes it: `haas` before `haas-classic` (the file names differ at `.` vs `-`).
+        files.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()).then_with(|| a.cmp(b)));
         files.truncate(MAX_POSTS);
         let posts = files
             .into_iter()

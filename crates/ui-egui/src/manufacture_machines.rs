@@ -466,8 +466,8 @@ mod tests {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts");
         let posts = h.app.run("machining.posts.list", json!({"posts_dir": folder})).unwrap();
         let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
-        assert_eq!(names, ["grbl", "haas", "linuxcnc", "mach3"]);
-        assert!(posts["posts"][2]["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert_eq!(names, ["grbl", "haas", "haas-classic", "linuxcnc", "mach3"]);
+        assert!(posts["posts"][3]["description"].as_str().is_some_and(|d| !d.is_empty()));
     }
 
     /// A listed machine of the library file comes back through the editor draft unchanged.
