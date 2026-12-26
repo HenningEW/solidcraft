@@ -1649,6 +1649,257 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
         coolant: solidcraft_machining::Coolant,
     },
+    /// Facing on a lathe: passes square to the axis down to the end face of the part.
+    TurnFace {
+        name: String,
+        tool: u32,
+        params: CamTurnParams,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
+    },
+    /// Roughing on a lathe: longitudinal passes or passes parallel to the contour.
+    TurnRough {
+        name: String,
+        tool: u32,
+        params: CamTurnParams,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
+    },
+    /// Finishing on a lathe: the contour itself with the corner radius taken off.
+    TurnFinish {
+        name: String,
+        tool: u32,
+        params: CamTurnParams,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
+    },
+}
+
+/// Which side of the turning contour is worked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamTurnSide {
+    #[default]
+    Outside,
+    Inside,
+}
+
+/// Which way the tool travels: towards the chuck or away from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamTurnDirection {
+    #[default]
+    Forward,
+    Backward,
+}
+
+/// How a roughing operation takes its material off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamTurnStrategy {
+    #[default]
+    Longitudinal,
+    ContourParallel,
+}
+
+/// What the path does where the insert's edges cannot follow the contour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamTurnRelief {
+    Ignore,
+    Follow,
+    #[default]
+    FollowOffset,
+}
+
+/// The kind of a lead of a turning contour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamTurnLeadKind {
+    #[default]
+    Auto,
+    None,
+    Arc,
+    Line,
+}
+
+/// A lead-in or lead-out of a turning contour; no size: the planner chooses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CamTurnLead {
+    #[serde(default)]
+    pub kind: CamTurnLeadKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+}
+
+/// A section's feed: a value in mm/rev or a percentage of the operation's feed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum CamTurnSectionFeed {
+    Absolute { value: f64 },
+    Percent { value: f64 },
+}
+
+/// A stretch of the turning contour with its own direction and/or feed. It is named by lengths along
+/// the contour (`from`/`to`, mm), by pieces (`piece_from`/`piece_to`) or by the slope of the contour
+/// (`angle_from`/`angle_to`, degrees); exactly one of the three ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CamTurnSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_from: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_to: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_to: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<CamTurnDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<CamTurnSectionFeed>,
+}
+
+/// Parameters of the turning operations. Every number left out is worked out by the planner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamTurnParams {
+    #[serde(default)]
+    pub side: CamTurnSide,
+    #[serde(default)]
+    pub direction: CamTurnDirection,
+    #[serde(default)]
+    pub strategy: CamTurnStrategy,
+    #[serde(default)]
+    pub relief: CamTurnRelief,
+    /// The margin of `follow_offset` (degrees).
+    #[serde(default = "turn_relief_offset")]
+    pub relief_offset: f64,
+    /// Depth of a pass (mm); none: from the insert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    /// What is left on the contour (mm): across the axis and along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_axial: Option<f64>,
+    /// Feed per revolution (mm/rev) and cutting speed (m/min); none: from tool and material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retract: Option<f64>,
+    #[serde(default)]
+    pub lead_in: CamTurnLead,
+    #[serde(default)]
+    pub lead_out: CamTurnLead,
+    /// The profile pieces to work on (first, last, inclusive); none: the whole finished contour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contour: Option<[u32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<CamTurnSection>,
+    /// Z of the face to turn to (facing); none: the end of the part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_z: Option<f64>,
+}
+
+fn turn_relief_offset() -> f64 {
+    3.0
+}
+
+impl Default for CamTurnParams {
+    fn default() -> Self {
+        CamTurnParams {
+            side: CamTurnSide::Outside,
+            direction: CamTurnDirection::Forward,
+            strategy: CamTurnStrategy::Longitudinal,
+            relief: CamTurnRelief::FollowOffset,
+            relief_offset: 3.0,
+            depth: None,
+            allowance: None,
+            allowance_axial: None,
+            feed: None,
+            speed: None,
+            clearance: None,
+            retract: None,
+            lead_in: CamTurnLead::default(),
+            lead_out: CamTurnLead::default(),
+            contour: None,
+            sections: Vec::new(),
+            face_z: None,
+        }
+    }
+}
+
+impl CamTurnParams {
+    pub fn validate(&self) -> Result<()> {
+        let bad = |what: &str| Err(DocError::Invalid(format!("turning: {what}")));
+        for (v, label) in [
+            (self.depth, "depth"),
+            (self.allowance, "allowance"),
+            (self.allowance_axial, "axial allowance"),
+            (self.feed, "feed"),
+            (self.speed, "speed"),
+            (self.clearance, "clearance"),
+            (self.retract, "retract"),
+            (self.face_z, "face_z"),
+            (self.lead_in.size, "lead-in size"),
+            (self.lead_out.size, "lead-out size"),
+        ] {
+            if let Some(v) = v
+                && !v.is_finite()
+            {
+                return bad(&format!("{label} must be a number"));
+            }
+        }
+        for (v, label) in [(self.depth, "depth"), (self.feed, "feed"), (self.speed, "speed")] {
+            if v.is_some_and(|v| v <= 0.0) {
+                return bad(&format!("{label} must be above 0"));
+            }
+        }
+        for (v, label) in [(self.allowance, "allowance"), (self.allowance_axial, "axial allowance"), (self.clearance, "clearance"), (self.retract, "retract")] {
+            if v.is_some_and(|v| v < 0.0 || v > 1.0e4) {
+                return bad(&format!("{label} must be 0 to 10000"));
+            }
+        }
+        if !self.relief_offset.is_finite() || !(0.0..=28.0).contains(&self.relief_offset) {
+            return bad("the relief offset is 0 to 28 degrees");
+        }
+        if self.contour.is_some_and(|c| c[0] > c[1]) {
+            return bad("the contour range runs from a lower to a higher piece");
+        }
+        if self.sections.len() > 64 {
+            return bad("at most 64 sections");
+        }
+        for (i, sec) in self.sections.iter().enumerate() {
+            let n = u8::from(sec.from.is_some() || sec.to.is_some()) + u8::from(sec.piece_from.is_some() || sec.piece_to.is_some()) + u8::from(sec.angle_from.is_some() || sec.angle_to.is_some());
+            if n != 1 {
+                return bad(&format!("section {}: name the stretch by lengths, by pieces or by angles (exactly one way)", i + 1));
+            }
+            if (sec.from.is_some() != sec.to.is_some()) || (sec.piece_from.is_some() != sec.piece_to.is_some()) || (sec.angle_from.is_some() != sec.angle_to.is_some()) {
+                return bad(&format!("section {}: give both ends of the stretch", i + 1));
+            }
+            for v in [sec.from, sec.to, sec.angle_from, sec.angle_to] {
+                if v.is_some_and(|v| !v.is_finite()) {
+                    return bad(&format!("section {}: the ends must be numbers", i + 1));
+                }
+            }
+            if sec.direction.is_none() && sec.feed.is_none() {
+                return bad(&format!("section {}: it sets neither a direction nor a feed", i + 1));
+            }
+            if let Some(CamTurnSectionFeed::Absolute { value } | CamTurnSectionFeed::Percent { value }) = sec.feed
+                && !(value.is_finite() && value > 0.0 && value <= 1.0e4)
+            {
+                return bad(&format!("section {}: the feed must be above 0", i + 1));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl CamOperation {
@@ -1661,7 +1912,10 @@ impl CamOperation {
             | CamOperation::Face { name, .. }
             | CamOperation::Drill { name, .. }
             | CamOperation::Chamfer { name, .. }
-            | CamOperation::Thread { name, .. } => name,
+            | CamOperation::Thread { name, .. }
+            | CamOperation::TurnFace { name, .. }
+            | CamOperation::TurnRough { name, .. }
+            | CamOperation::TurnFinish { name, .. } => name,
         }
     }
 
@@ -1674,11 +1928,28 @@ impl CamOperation {
             | CamOperation::Face { tool, .. }
             | CamOperation::Drill { tool, .. }
             | CamOperation::Chamfer { tool, .. }
-            | CamOperation::Thread { tool, .. } => *tool,
+            | CamOperation::Thread { tool, .. }
+            | CamOperation::TurnFace { tool, .. }
+            | CamOperation::TurnRough { tool, .. }
+            | CamOperation::TurnFinish { tool, .. } => *tool,
         }
     }
 
-    pub fn geometry(&self) -> &CamGeometry {
+    /// The turning parameters of a turning operation.
+    pub fn turn(&self) -> Option<&CamTurnParams> {
+        match self {
+            CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => Some(params),
+            _ => None,
+        }
+    }
+
+    /// A lathe operation: it works on the turning profile of its setup, not on picked geometry.
+    pub fn is_turning(&self) -> bool {
+        self.turn().is_some()
+    }
+
+    /// The geometry a milling operation works on; none for a turning operation.
+    pub fn geometry(&self) -> Option<&CamGeometry> {
         match self {
             CamOperation::Contour { geometry, .. }
             | CamOperation::Pocket { geometry, .. }
@@ -1687,11 +1958,13 @@ impl CamOperation {
             | CamOperation::Face { geometry, .. }
             | CamOperation::Drill { geometry, .. }
             | CamOperation::Chamfer { geometry, .. }
-            | CamOperation::Thread { geometry, .. } => geometry,
+            | CamOperation::Thread { geometry, .. } => Some(geometry),
+            CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => None,
         }
     }
 
-    pub fn cut(&self) -> &CamCut {
+    /// The heights and feeds of a milling operation; none for a turning operation.
+    pub fn cut(&self) -> Option<&CamCut> {
         match self {
             CamOperation::Contour { cut, .. }
             | CamOperation::Pocket { cut, .. }
@@ -1700,7 +1973,8 @@ impl CamOperation {
             | CamOperation::Face { cut, .. }
             | CamOperation::Drill { cut, .. }
             | CamOperation::Chamfer { cut, .. }
-            | CamOperation::Thread { cut, .. } => cut,
+            | CamOperation::Thread { cut, .. } => Some(cut),
+            CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => None,
         }
     }
 
@@ -1709,8 +1983,11 @@ impl CamOperation {
         if name.is_empty() || name.len() > 128 {
             return Err(DocError::Invalid("a CAM operation name must be 1 to 128 characters".into()));
         }
-        self.geometry().validate()?;
-        let cut = self.cut();
+        if let Some(turn) = self.turn() {
+            return turn.validate();
+        }
+        let (Some(geometry), Some(cut)) = (self.geometry(), self.cut()) else { return Ok(()) };
+        geometry.validate()?;
         cut.from.validate()?;
         check_expr(&cut.clearance, "clearance")?;
         check_expr(&cut.retract, "retract")?;
@@ -1720,6 +1997,7 @@ impl CamOperation {
         check_expr(&cut.feed, "feed")?;
         check_expr(&cut.plunge_feed, "plunge_feed")?;
         match self {
+            CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => {}
             CamOperation::Contour { params, spindle_rpm, .. } => {
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
                 check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
@@ -1941,5 +2219,51 @@ mod tests {
     #[test]
     fn empty_settings_skip_serialize() {
         assert!(CamSettings::default().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod turn_ops_tests {
+    use super::*;
+
+    #[test]
+    fn turning_operations_round_trip_and_older_operations_load_unchanged() {
+        let op = CamOperation::TurnRough {
+            name: "rough".into(),
+            tool: 3,
+            params: CamTurnParams {
+                direction: CamTurnDirection::Backward,
+                depth: Some(2.0),
+                sections: vec![CamTurnSection { angle_from: Some(80.0), angle_to: Some(100.0), feed: Some(CamTurnSectionFeed::Percent { value: 50.0 }), ..CamTurnSection::default() }],
+                ..CamTurnParams::default()
+            },
+            coolant: solidcraft_machining::Coolant::default(),
+        };
+        assert!(op.validate().is_ok());
+        let json = serde_json::to_string(&op).unwrap();
+        assert!(json.contains("\"type\":\"turn_rough\"") && json.contains("\"backward\""));
+        let back: CamOperation = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, op);
+        // Only the type and what differs from the defaults are needed.
+        let min: CamOperation = serde_json::from_str(r#"{"type":"turn_finish","name":"f","tool":1,"params":{}}"#).unwrap();
+        assert_eq!(min.turn(), Some(&CamTurnParams::default()));
+        assert!(min.geometry().is_none() && min.cut().is_none());
+    }
+
+    #[test]
+    fn hostile_turning_parameters_are_refused() {
+        let with = |f: &dyn Fn(&mut CamTurnParams)| {
+            let mut p = CamTurnParams::default();
+            f(&mut p);
+            CamOperation::TurnFinish { name: "f".into(), tool: 1, params: p, coolant: solidcraft_machining::Coolant::default() }.validate()
+        };
+        assert!(with(&|p| p.depth = Some(f64::NAN)).is_err());
+        assert!(with(&|p| p.feed = Some(-1.0)).is_err());
+        assert!(with(&|p| p.relief_offset = 45.0).is_err());
+        assert!(with(&|p| p.contour = Some([3, 1])).is_err());
+        assert!(with(&|p| p.sections = vec![CamTurnSection::default()]).is_err());
+        assert!(with(&|p| p.sections = vec![CamTurnSection { from: Some(0.0), to: Some(1.0), piece_from: Some(0), piece_to: Some(1), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_err());
+        assert!(with(&|p| p.sections = vec![CamTurnSection { from: Some(0.0), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_err());
+        assert!(with(&|p| p.sections = vec![CamTurnSection { from: Some(0.0), to: Some(5.0), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_ok());
     }
 }

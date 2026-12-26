@@ -227,7 +227,6 @@ struct Ctx<'a> {
     warnings: Vec<String>,
     relief_notes: Vec<ReliefNote>,
     runs: usize,
-    margin: f64,
     /// The distance the centre keeps from the part where it cuts (mm), for the gouge check.
     keep: f64,
 }
@@ -804,7 +803,6 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         warnings: tt.notes.clone(),
         relief_notes: Vec::new(),
         runs: 0,
-        margin: if params.relief == Relief::FollowOffset { params.relief_offset } else { 0.0 },
         keep: rho,
     };
     let _ = ctx.tool_rec;
