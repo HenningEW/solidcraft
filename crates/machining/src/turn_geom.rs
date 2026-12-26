@@ -33,12 +33,12 @@ impl Frame {
         Frame { s: if side == TurnSide::Outside { 1.0 } else { -1.0 }, cz: if chuck_at_max_z { 1.0 } else { -1.0 } }
     }
 
-    pub(crate) fn to_plane(&self, r: f64, z: f64) -> Vec2 {
+    pub(crate) fn to_plane(self, r: f64, z: f64) -> Vec2 {
         Vec2::new(self.cz * z, self.s * r)
     }
 
     /// `(r, z)` of a point of the plane.
-    pub(crate) fn to_machine(&self, p: Vec2) -> (f64, f64) {
+    pub(crate) fn to_machine(self, p: Vec2) -> (f64, f64) {
         (self.s * p.y, self.cz * p.x)
     }
 
@@ -71,23 +71,6 @@ impl Chain {
             self.roles.pop();
             self.cum.pop();
         }
-    }
-
-    /// The point at length `s` (clamped).
-    pub(crate) fn point_at(&self, s: f64) -> Option<Vec2> {
-        let j = self.piece_at(s)?;
-        let len = self.pieces[j].length();
-        let t = if len > 0.0 { ((s - self.cum[j]) / len).clamp(0.0, 1.0) } else { 0.0 };
-        Some(self.pieces[j].point_at(t))
-    }
-
-    /// The index of the piece that holds length `s`.
-    pub(crate) fn piece_at(&self, s: f64) -> Option<usize> {
-        if self.pieces.is_empty() {
-            return None;
-        }
-        let j = self.cum.iter().skip(1).position(|c| s <= *c + 1e-12).unwrap_or(self.pieces.len() - 1);
-        Some(j.min(self.pieces.len() - 1))
     }
 }
 

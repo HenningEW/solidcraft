@@ -215,7 +215,6 @@ struct Ctx<'a> {
     frame: Frame,
     shape: Shape,
     tool: &'a TurnTool,
-    tool_rec: &'a Tool,
     cut: TurnCutting,
     params: &'a TurnParams,
     rho: f64,
@@ -479,13 +478,11 @@ impl Ctx<'_> {
             self.feed(p0, 0.5 * *f0);
         }
         if let Some(shape) = &entry_shape {
-            let mut at = shape.start;
             for step in &shape.steps {
                 match *step {
                     Step::Line(to) => self.feed(to, *f0),
                     Step::Arc { to, center, ccw } => self.arc(to, center, ccw, *f0),
                 }
-                at = self.pos.unwrap_or(at);
             }
         }
         for (el, f) in elems {
@@ -911,7 +908,6 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         frame,
         shape,
         tool: &tt,
-        tool_rec: req.tool,
         cut,
         params,
         rho,
@@ -929,7 +925,6 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         keep: rho,
         orig_cum: None,
     };
-    let _ = ctx.tool_rec;
     for n in ctx.cut.notes.clone() {
         push_note(&mut ctx.warnings, n);
     }

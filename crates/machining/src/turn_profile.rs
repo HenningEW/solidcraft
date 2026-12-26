@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn a_rectangle_is_the_half_section_of_a_cylinder_or_a_tube() {
         let cyl = rect_loop(&Rect { r0: 0.0, r1: 20.0, z0: -50.0, z1: 2.0 });
-        let d = dimensions(&[cyl.clone()]).unwrap();
+        let d = dimensions(std::slice::from_ref(&cyl)).unwrap();
         assert!(near(d.outer_diameter, 40.0) && near(d.length, 52.0) && d.min_inner_diameter.is_none());
         assert_eq!(cyl.iter().filter(|s| s.role == Role::Axis).count(), 1);
         let tube = rect_loop(&Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 2.0 });

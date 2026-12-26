@@ -318,7 +318,7 @@ pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bo
     if !(speed > 0.0) || !speed.is_finite() {
         return invalid("the cutting speed must be above 0");
     }
-    let feed_limit = (wedge.rho > 0.0).then(|| 0.8 * wedge.rho);
+    let feed_limit = (wedge.rho > 0.0).then_some(0.8 * wedge.rho);
     let listed = preset.and_then(|p| p.feed_per_tooth).or(tool.feed_per_tooth);
     let feed = match (typed.feed, listed) {
         (Some(v), _) => v,
@@ -337,7 +337,7 @@ pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bo
             }
         }
         (None, None) => {
-            let worked = if finishing { finish_feed(wedge) } else { (wedge.rho > 0.0).then(|| 0.5 * wedge.rho) };
+            let worked = if finishing { finish_feed(wedge) } else { (wedge.rho > 0.0).then_some(0.5 * wedge.rho) };
             match worked {
                 Some(v) => {
                     notes.push(format!("the feed per revolution ({v:.3} mm) is worked out from the corner radius: the tool has none"));

@@ -225,19 +225,6 @@ impl Sim {
         }
         None
     }
-
-    /// Cells of material left farther from the part than `beyond`.
-    pub(crate) fn left_beyond(&self, beyond: f64) -> usize {
-        let mut n = 0;
-        for i in 0..self.nx {
-            for j in 0..self.ny {
-                if self.cells[i * self.ny + j] && self.signed(self.cell_centre(i, j)) > beyond {
-                    n += 1;
-                }
-            }
-        }
-        n
-    }
 }
 
 trait Trig {

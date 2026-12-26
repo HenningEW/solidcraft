@@ -192,7 +192,7 @@ impl Toolpath {
                         let start = Vec2::new(p.x, p.z) - center;
                         let (r, sweep) = (start.len(), arc_sweep_xz(p, to, center, ccw));
                         let tol = tol.max(1e-6);
-                        let step = if tol < r { 2.0 * (1.0 - tol / r).acos() } else { TAU / 8.0 };
+                        let step = if tol < r { 2.0 * cad_geom::det::acos(1.0 - tol / r) } else { TAU / 8.0 };
                         let n = ((sweep.abs() / step.max(1e-3)).ceil() as usize).clamp(1, 4096);
                         for i in 1..n {
                             let t = i as f64 / n as f64;
