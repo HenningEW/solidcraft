@@ -1000,6 +1000,67 @@ mod tests {
         assert!(!m.incomplete);
     }
 
+    /// A lathe setup shows the rotation body: one picture of the stock and one after each operation, the sim's position picks the
+    /// one after the operation reached, the collisions are markers, and no dexel machine or swept ground is made.
+    #[test]
+    fn manufacture_simulation_shows_the_turned_part() {
+        let mut h = Harness::new();
+        for (id, p) in [
+            ("sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]}})),
+            ("sketch.line", json!({"points": [[0, 0], [12.5, 0], [12.5, -20], [20, -20], [20, -50], [0, -50]], "closed": true})),
+            ("sketch.finish", json!({})),
+            ("solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"})),
+            (
+                "machining.setup",
+                json!({"name": "Turn", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
+                       "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
+            ),
+            (
+                "machining.tool.define",
+                json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93, "shank_width": 20, "shank_height": 20}}}),
+            ),
+            ("machining.turn.face", json!({"setup": "Turn", "name": "Face", "tool": 1})),
+            ("machining.turn.rough", json!({"setup": "Turn", "name": "Rough", "tool": 1, "depth": 2.5, "allowance": 0.5})),
+            ("machining.turn.finish", json!({"setup": "Turn", "name": "Finish", "tool": 1})),
+        ] {
+            h.app.run(id, p).unwrap();
+        }
+        let shown = h.app.run("machining.toolpaths", json!({"setup": "Turn", "sim": true})).unwrap();
+        assert!(material_inputs(&shown).is_some(), "frame/stock missing: {}", shown.to_string().chars().take(300).collect::<String>());
+        let turned = h.app.run("machining.turn.simulate", json!({"setup": "Turn", "steps": true, "max_runs": 300})).unwrap();
+        assert!(turned["stock"]["rings"].is_array(), "{}", turned.to_string().chars().take(300).collect::<String>());
+        let mut sim = Sim::build(&mut h.app, "Turn").unwrap();
+        assert!(sim.ground.is_none(), "a lathe has no swept ground seen from above");
+        assert_eq!(sim.ops.len(), 3);
+        // The time is the plan's, not mm/min of a feed per revolution: minutes, not days.
+        assert!(sim.total > 10.0 && sim.total < 3.0 * 3600.0, "{}", sim.total);
+        let ctx = egui::Context::default();
+        let m = sim.material.as_mut().expect("material");
+        assert!(m.done && !m.incomplete);
+        let points: usize = sim.ops.iter().map(|op| op.points.len()).sum();
+        assert_eq!(m.total, points);
+        // The stock before anything: a plain cylinder (outside, two ends); after the last operation the stepped shaft, more faces.
+        m.want(0);
+        m.poll(&ctx);
+        let stock = m.mesh.clone().expect("picture of the stock");
+        m.want(points);
+        m.poll(&ctx);
+        let done = m.mesh.clone().expect("picture after the last operation");
+        assert!(done.quads.len() > stock.quads.len(), "{} vs {}", done.quads.len(), stock.quads.len());
+        assert!(m.revision >= 2);
+        // After the facing alone the stock has lost its front mm: the picture is in between.
+        m.want(sim.ops[0].points.len());
+        m.poll(&ctx);
+        let faced = m.mesh.clone().expect("picture after the first operation");
+        assert!(!std::sync::Arc::ptr_eq(&faced, &stock) && !std::sync::Arc::ptr_eq(&faced, &done));
+        // The material that is left is coloured against the part: the shoulder's corner is rest, the rest is on size.
+        assert!(done.quads.iter().any(|q| q.class == mat::Class::OnSize), "no quad on size");
+        // The collisions of the plan (the nose runs up to its radius past the held end) are markers at the reached operations.
+        let hits = m.totals.rapid_marks.len() + m.totals.shank_marks.len();
+        assert_eq!(hits, m.totals.rapid_lines + m.totals.shank_lines);
+        assert!(m.totals.removed_volume > 20_000.0);
+    }
+
     /// The ribbon button starts the simulation and, pressed again, stops it.
     #[test]
     fn manufacture_simulate_button_starts_and_stops() {

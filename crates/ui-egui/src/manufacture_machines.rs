@@ -558,8 +558,9 @@ mod tests {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts");
         let posts = h.app.run("machining.posts.list", json!({"posts_dir": folder})).unwrap();
         let names: Vec<&str> = posts["posts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
-        assert_eq!(names, ["grbl", "haas", "haas-classic", "linuxcnc", "mach3"]);
-        assert!(posts["posts"][3]["description"].as_str().is_some_and(|d| !d.is_empty()));
+        // The folder holds one file per post (D6 added the two for lathes): sorted by name, linuxcnc is the fifth.
+        assert_eq!(names, ["grbl", "haas", "haas-classic", "haas-lathe", "linuxcnc", "mach3", "sinumerik-iso-turn"]);
+        assert!(posts["posts"][4]["description"].as_str().is_some_and(|d| !d.is_empty()));
     }
 
     /// The lathe's abilities are written only for a machine that turns, come back through the editor

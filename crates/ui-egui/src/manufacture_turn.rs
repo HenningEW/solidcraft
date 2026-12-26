@@ -118,7 +118,7 @@ pub(crate) fn revolve(runs: &[TurnRun], frame: &Frame, class: &dyn Fn(f64, f64) 
 
 /// The nearest of `points` (work coordinates `[x, y, z, feed]`) to the collision at `[r, z]`.
 fn nearest(points: &[[f64; 4]], at: [f64; 2]) -> usize {
-    let d = |p: &[f64; 4]| (p[0] - at[0]).powi(2) + (p[2] - at[1]).powi(2);
+    let d = |p: &[f64; 4]| (p[0] - at[0]) * (p[0] - at[0]) + (p[2] - at[1]) * (p[2] - at[1]);
     points.iter().enumerate().min_by(|a, b| d(a.1).total_cmp(&d(b.1))).map_or(0, |(i, _)| i)
 }
 
@@ -226,7 +226,8 @@ mod tests {
 
     #[test]
     fn the_quads_stay_within_the_limit_and_say_so() {
-        let runs: Vec<TurnRun> = (0..3000).map(|i| TurnRun { z0: f64::from(i), z1: f64::from(i) + 1.0, rings: vec![(0.0, 10.0 + f64::from(i % 2))] }).collect();
+        // 20 000 runs of at least 8 outer quads each are over the limit of 100 000 whatever the angular steps.
+        let runs: Vec<TurnRun> = (0..20000).map(|i| TurnRun { z0: f64::from(i), z1: f64::from(i) + 1.0, rings: vec![(0.0, 10.0 + f64::from(i % 2))] }).collect();
         let mesh = revolve(&runs, &frame(), &|_, _| Class::Stock);
         assert!(mesh.quads.len() <= MOST_QUADS);
         assert!(mesh.truncated);

@@ -1105,6 +1105,7 @@ pub struct TurnOpResult {
 /// Simulation of the turning operations of a setup on the stock as a solid of revolution.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TurnSimulateParams {
     /// The setup whose turning operations run in order on its stock.
     pub setup: String,
