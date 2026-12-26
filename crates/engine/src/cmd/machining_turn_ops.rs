@@ -389,8 +389,13 @@ mod tests {
         let back = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
         assert_eq!(back.doc.machining.setups[0].operations.len(), 2);
         assert!(back.doc.format_pending.iter().any(|n| n == "machining-turn-ops"));
-        // Posting is refused clearly.
-        let e = s.execute("machining.post", &json!({"setup": "Turn"})).unwrap_err().to_string();
+        // Posting: a lathe post writes it (without a machine the speed is fixed, so G97), a milling post says it cannot.
+        // (It was refused before the lathe posts existed; the lathe's G-code is the point of the operations.)
+        let posted = run(&mut s, "machining.post", json!({"setup": "Turn", "post": "haas-lathe"}));
+        let text = posted["code"].as_str().unwrap();
+        assert!(text.contains("G97 S") && text.contains("G99") && text.contains("T0101"), "{text}");
+        assert!(posted["readback"]["within"].as_bool().unwrap(), "{}", posted["readback"]);
+        let e = s.execute("machining.post", &json!({"setup": "Turn", "post": "haas"})).unwrap_err().to_string();
         assert!(e.contains("turning operation"), "{e}");
     }
 

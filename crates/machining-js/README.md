@@ -63,6 +63,29 @@ Define the ones you need. `onRapid` and `onLinear` are required. The host calls 
 A move without a handler (an arc, but no `onArc`) is an error, never silently dropped. An
 `onSpindle` or `onCoolant` you do not define writes nothing.
 
+## Lathe posts
+
+A post with `lathe: true` (and `feedDecimals`, default 4) writes turning operations and only those; every other post
+refuses them, and a lathe post refuses milling operations. A turning move has `x` as the **radius** (the post
+doubles it for diameter programming) and `y` 0. Feeds are mm per revolution (inch: inch per revolution). Events:
+
+| event | called |
+|---|---|
+| `onSpindleCss(c, op)` | when an operation runs at constant surface speed (G96): `c` is `{ speed, speedMetric, limit }` (`speed` in m/min, in feet per minute in an inch program; `limit` the highest rev/min, always set: the post must write it, e.g. `G50 S`). Instead of `onSpindle` for that operation |
+| `onSpindle(rpm, op)` | as before, for a fixed speed (G97): threads, drills, machines without G96 |
+| `onToolChange(tool, op)` | as before; `tool.turret`, `tool.station`, `tool.offsetX`, `tool.offsetZ` say where the tool sits (T0101) |
+| `onTurnArc(m)` | an arc in the X-Z plane: `m.x`, `m.z`, `m.i` (radius distance from the start to the centre), `m.k` (along Z), `m.ccw` (the sense of increasing angle from +X towards +Z, which is **G2** with Z to the right and X up), `m.feed` |
+| `onThread(m)` | one pass of a thread: `m.x`, `m.z`, `m.lead` (mm per revolution), written as `G32 X Z F` (single blocks) |
+
+`op.lathe` is `{ css, speed, rpmLimit }` for a turning operation. The read-back needs to know how X is written: it reads
+the property `diameterProgramming` (default true) of the lathe post. A machine that cannot turn, or has no constant
+surface speed where an operation asks for it, is refused. A multi-start thread is shifted along Z by the planner, so no
+start angle is written. The tool nose radius is already in the path: no G41/G42.
+
+Shipped lathe posts: `haas-lathe.js` (after the Haas NGC lathe manual) and `sinumerik-iso-turn.js` (Sinumerik ISO
+dialect, no ShopTurn). **The Sinumerik post is NOT checked against a Siemens manual**; its codes are the common Fanuc-T
+ones as properties with named defaults, to be checked on the machine with the spindle off.
+
 ## Canned cycles
 
 A drilling operation (drill, tap) hands the post one cycle per hole besides its plain moves. A post

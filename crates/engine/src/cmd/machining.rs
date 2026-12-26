@@ -151,7 +151,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
              post's `post.properties` defaults; program?: name (default the setup's) → \
              {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead or a block rate is thinned (see Machine); the code is always read back \
-             and checked against the toolpaths (the thinned ones).",
+             and checked against the toolpaths (the thinned ones). Turning operations are written by a lathe post only (haas-lathe, sinumerik-iso-turn: G18, G96/G97 with a speed limit, feed per revolution, G32 threads, T station and offset; property diameterProgramming, default true); the read-back also checks feed kind, thread lead and spindle state. A milling post refuses them, a lathe post refuses milling; a machine that cannot turn (or has no constant surface speed where an operation uses it) is refused.",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
         "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, thinning?: {before, after, tolerance, max_deviation, warning?}, sim?: [[x,y,z,feed],…]}]} \
@@ -1418,12 +1418,6 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     for (i, op) in setup.operations.iter().enumerate() {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
-        if op.is_turning() {
-            return Err(bad(cmd, format!("operation `{}` is a turning operation: a lathe post writes it (not available yet), `machining.post` posts milling operations only", op.name())));
-        }
-        if tool.kind.turns() {
-            return Err(bad(cmd, format!("operation `{}` uses a turning tool ({}): only milling operations are posted so far", op.name(), tool.kind.label())));
-        }
         let mut built = build_path(s, &setup, op, &done).map_err(|e| bad(cmd, e))?;
         if i < last_rough {
             built.keep(s, op, &mut done);
@@ -1437,18 +1431,20 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let coolant: Coolant = op.coolant();
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
-        // Up to the next operation's clearance before the way to it.
-        if let (Some(last), Some(height)) = (program.operations.last_mut(), built.path.start_height()) {
-            last.path.rise_to(height);
+        // Up to the next operation's clearance before the way to it (a turning path has no height above a work plane).
+        if let (Some(last), Some(height), false) = (program.operations.last_mut(), built.path.start_height(), op.is_turning()) {
+            if last.lathe.is_none() {
+                last.path.rise_to(height);
+            }
         }
         notes_warnings.extend(coolant_warning(&setup, &op_label(op.name()), coolant));
-        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path: built.path, cycles: built.cycles });
+        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path: built.path, cycles: built.cycles, lathe: built.lathe });
     }
     let (code, readback_post, post_name) = match &post {
         ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
         ResolvedPost::Js(post) => {
             let machine = super::machining_machines::for_setup(&setup);
-            (post.encode_for(&program, machine.as_ref(), &properties), post.readback_post(), post.info().name.clone())
+            (post.encode_for(&program, machine.as_ref(), &properties), post.readback_post_with(&properties), post.info().name.clone())
         }
     };
     let code = code.map_err(|e| bad(cmd, e.to_string()))?;
@@ -2132,6 +2128,8 @@ pub(super) struct Built {
     /// A turning operation's time (minutes, feeds and rapids): its feeds are mm/rev, which the path's own statistics cannot turn into time.
     turn_minutes: Option<f64>,
     turn: Option<Value>,
+    /// A turning operation's spindle: constant surface speed with its limit, or a fixed speed.
+    lathe: Option<solidcraft_machining::LatheSpindle>,
 }
 
 impl Built {
@@ -2144,6 +2142,22 @@ impl Built {
         if let Some(tool) = s.doc.machining.tool(op.tool()) {
             done.paths.push((self.path.clone(), tool.clone(), matches!(op, CamOperation::Drill { .. })));
         }
+    }
+}
+
+/// How a turning operation runs its spindle, and the speed (rev/min) to name it by: constant surface speed
+/// (`css`) of `speed` m/min up to `limit`, whose speed at the biggest diameter of the path is that name; or the fixed speed
+/// of the path's first `Spindle` move.
+fn turn_spindle(path: &solidcraft_machining::Toolpath, css: bool, speed: f64, limit: Option<f64>) -> (solidcraft_machining::LatheSpindle, f64) {
+    use solidcraft_machining::{LatheSpindle, Move};
+    let fixed = path.moves.iter().find_map(|m| if let Move::Spindle { rpm } = m { Some(*rpm) } else { None });
+    if css && fixed.is_none() {
+        let r = path.moves.iter().filter_map(Move::target).map(|p| p.x.abs()).fold(0.01_f64, f64::max);
+        let n = 1000.0 * speed / (std::f64::consts::PI * 2.0 * r);
+        let n = limit.map_or(n, |l| n.min(l));
+        (LatheSpindle::css(speed, limit), n.clamp(1.0, 1.0e6))
+    } else {
+        (LatheSpindle::fixed(), fixed.unwrap_or(1000.0))
     }
 }
 
@@ -2165,7 +2179,8 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
     if op.is_turning() {
         let made = super::machining_turn_ops::build(s, setup, op)?;
         let turn = serde_json::to_value(&made.info).ok();
-        return Ok(Built { path: made.path, warnings: made.warnings, turn_minutes: Some(made.info.minutes), turn, ..Built::default() });
+        let (lathe, rpm) = turn_spindle(&made.path, made.info.css, made.info.speed, made.info.rpm_limit);
+        return Ok(Built { path: made.path, warnings: made.warnings, turn_minutes: Some(made.info.minutes), turn, lathe: Some(lathe), rpm: Some(rpm), ..Built::default() });
     }
     if let CamOperation::Rough { geometry, params, cut, tool, .. } = op {
         let tool = s.doc.machining.tool(*tool).ok_or_else(|| format!("there is no tool {tool}"))?;
@@ -3081,7 +3096,7 @@ mod tests {
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "rs274", "properties": {"a": 1}})).is_err());
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "nonesuch"})).is_err());
         let listed = run(&mut s, "machining.list", json!({}));
-        assert_eq!(listed["js_posts"], json!(["grbl", "haas", "haas-classic", "linuxcnc", "mach3"]));
+        assert_eq!(listed["js_posts"], json!(["grbl", "haas", "haas-classic", "haas-lathe", "linuxcnc", "mach3", "sinumerik-iso-turn"]));
     }
 
     #[test]

@@ -342,6 +342,40 @@ mod tests {
         a.as_f64().is_some_and(|a| (a - b).abs() < 1e-6)
     }
 
+    /// The whole stepped shaft (facing, roughing, finishing, groove, thread, parting) on a lathe with constant surface speed is written by both
+    /// lathe posts and read back within the post's precision; the facts worked out by hand: the first tool is T0101, the thread is
+    /// G32 with F1.5 (a lead is the pitch times the starts), G96 comes with a limit G50 S3000 (the machine's), the drill and
+    /// the thread run at a fixed speed (G97), and a machine that cannot turn or lacks constant surface speed is refused.
+    #[test]
+    fn a_stepped_shaft_is_posted_by_both_lathe_posts_and_read_back() {
+        let mut s = lathe();
+        run(&mut s, "machining.machines.save", json!({"id": "turn-a", "name": "Turn A", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}}));
+        run(&mut s, "machining.setup", json!({"name": "Turn", "machine": "turn-a"}));
+        run(&mut s, "machining.turn.face", json!({"setup": "Turn", "name": "Face", "tool": 1}));
+        run(&mut s, "machining.turn.rough", json!({"setup": "Turn", "name": "Rough", "tool": 1, "depth": 2.5, "allowance": 0.5}));
+        run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "Finish", "tool": 1}));
+        run(&mut s, "machining.turn.groove", json!({"setup": "Turn", "name": "Groove", "tool": 2, "from": -30, "to": -36, "bottom": 30}));
+        run(&mut s, "machining.turn.thread", json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}));
+        run(&mut s, "machining.turn.part", json!({"setup": "Turn", "name": "Part", "tool": 3, "z": -50}));
+        for post in ["haas-lathe", "sinumerik-iso-turn"] {
+            let r = run(&mut s, "machining.post", json!({"setup": "Turn", "post": post}));
+            let text = r["code"].as_str().unwrap();
+            assert!(r["readback"]["within"].as_bool().unwrap(), "{post}: {}", r["readback"]);
+            for word in ["T0101", "G50 S3000", "G96 S", "G32 X", "F1.5", "G97 S", "T0202", "T0505", "T0303"] {
+                assert!(text.contains(word), "{post}: no `{word}` in\n{text}");
+            }
+            // Radius programming changes every X; the check uses the property too.
+            let radius = run(&mut s, "machining.post", json!({"setup": "Turn", "post": post, "properties": {"diameterProgramming": false}}));
+            assert_ne!(radius["code"], r["code"]);
+            assert!(radius["readback"]["within"].as_bool().unwrap(), "{post}: {}", radius["readback"]);
+        }
+        // A machine that cannot turn, or has no constant surface speed, is refused with the reason.
+        run(&mut s, "machining.machines.save", json!({"id": "mill-a", "name": "Mill A"}));
+        run(&mut s, "machining.setup", json!({"name": "Turn", "machine": "mill-a"}));
+        let e = s.execute("machining.post", &json!({"setup": "Turn", "post": "haas-lathe"})).unwrap_err().to_string();
+        assert!(e.contains("cannot turn"), "{e}");
+    }
+
     #[test]
     fn grooving_parting_drilling_and_threading_are_planned_stored_and_shown() {
         let mut s = lathe();
