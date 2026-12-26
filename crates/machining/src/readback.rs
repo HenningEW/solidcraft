@@ -275,14 +275,14 @@ pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec
         why.push("a cutting move is written in feed per minute: the plan's feeds are per revolution".into());
     }
     let mm = post.units.mm();
-    let digit = 0.5 * 10f64.powi(-i32::from(post.decimals)) * mm;
+    let digit = 0.5 * cad_geom::det::powi(10.0, -i32::from(post.decimals)) * mm;
     let min_len = 4.0 * digit;
     let (a, b) = (runs(&read.moves, &read.spin, post.arcs, min_len), runs(&pmoves, &pspin, post.arcs, min_len));
     if a.len() != b.len() {
         why.push(format!("{} runs of cutting moves written, {} planned (kind, feed or spindle state)", a.len(), b.len()));
         return Ok(why);
     }
-    let fdigit = 0.5 * 10f64.powi(-i32::from(lathe.feed_decimals)) * mm;
+    let fdigit = 0.5 * cad_geom::det::powi(10.0, -i32::from(lathe.feed_decimals)) * mm;
     let inch = mm > 1.0;
     for (i, (w, p)) in a.iter().zip(&b).enumerate() {
         if w.kind != p.kind {

@@ -274,14 +274,12 @@ pub(crate) fn encode(
     };
     let offset = program.work_offset.unwrap_or(1);
     work_offset_code(offset)?;
-    if program.turns() {
-        if let Some(m) = machine {
-            if !m.technologies.turning {
-                return Err(CamError::Unsupported(format!("machine `{}` cannot turn: its technologies do not include turning", m.name)));
-            }
-            if program.operations.iter().any(|op| op.lathe.is_some_and(|l| l.css.is_some())) && !m.lathe.constant_surface_speed {
-                return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed (G96)", m.name)));
-            }
+    if let (true, Some(m)) = (program.turns(), machine) {
+        if !m.technologies.turning {
+            return Err(CamError::Unsupported(format!("machine `{}` cannot turn: its technologies do not include turning", m.name)));
+        }
+        if program.operations.iter().any(|op| op.lathe.is_some_and(|l| l.css.is_some())) && !m.lathe.constant_surface_speed {
+            return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed (G96)", m.name)));
         }
     }
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
