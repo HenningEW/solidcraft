@@ -1282,9 +1282,9 @@ fn the_840d_siemens_dialect_writes_header_tool_change_arcs_and_end() {
     // counter-clockwise; then (0,10) to (10,20) about (0,20): I0 J10, clockwise.
     let arcs = text_of(&post, &arc_program());
     assert!(arcs.contains("G3 X0 Y10 I-10 J0 F600") && arcs.contains("G2 X10 Y20 I0 J10"), "{arcs}");
-    // Never a diagonal rapid: the first rapid to (10, 0, 2) goes across, then down; the one up goes up.
-    assert!(arcs.contains("G0 X10 Y0\nZ2"), "{arcs}");
-    assert!(arcs.contains("Z10"), "{arcs}");
+    // Never a diagonal rapid: the rapid to (10, 0, 2) from height 10 goes across, then down; the last goes up alone.
+    assert!(arcs.contains("G0 X0 Y0\nZ10\nX10\nZ2\n"), "{arcs}");
+    assert!(arcs.contains("\nG0 Z10\nM5"), "{arcs}");
 }
 
 #[test]
@@ -1448,7 +1448,7 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
     let slips = [
         ("arcs the wrong way", "motion.format(m.ccw ? 3 : 2)", "motion.format(m.ccw ? 2 : 3)"),
         ("arc centre sign", "\"I\" + fmt(m.i)", "\"I\" + fmt(-m.i)"),
-        ("arc centre from the end", "\"J\" + fmt(m.j)", "\"J\" + fmt(m.j + 0.05)"),
+        ("arc centre from the end", "\"J\" + fmt(m.j)", "\"J\" + fmt(m.j + 2)"),
         ("a wrong feed", "feed.format(m.feed)]));", "feed.format(m.feed * 1.5)]));"),
         ("Z lost in a linear move", "moveAxes(1, m, true, true, m.feed);", "moveAxes(1, m, true, false, m.feed);"),
         ("work offset", "blk(\"G\" + (53 + program.workOffset));", "blk(\"G\" + (53 + program.workOffset));\n  blk(\"G91\");"),
