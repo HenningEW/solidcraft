@@ -3107,7 +3107,7 @@ mod tests {
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "rs274", "properties": {"a": 1}})).is_err());
         assert!(s.execute("machining.post", &json!({"setup": "Top", "post": "nonesuch"})).is_err());
         let listed = run(&mut s, "machining.list", json!({}));
-        assert_eq!(listed["js_posts"], json!(["grbl", "haas", "haas-classic", "haas-lathe", "linuxcnc", "mach3", "sinumerik-iso-turn"]));
+        assert_eq!(listed["js_posts"], json!(["grbl", "haas", "haas-classic", "haas-lathe", "linuxcnc", "mach3", "sinumerik-840d", "sinumerik-iso-turn"]));
     }
 
     #[test]
