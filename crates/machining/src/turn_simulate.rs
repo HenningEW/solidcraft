@@ -308,6 +308,13 @@ impl Cutter {
         }
     }
 
+    /// The cutting body and the holder as polygons of offsets `[dr, dz]` from the programmed point, in the machine's
+    /// `(r, z)` (the holder is empty where it is not described): what the 3D view draws at the tool's place.
+    pub fn outlines(&self) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+        let map = |poly: &[P]| -> Vec<[f64; 2]> { poly.iter().map(|v| [self.frame.s * (v[1] - self.shift[1]), self.frame.cz * (v[0] - self.shift[0])]).collect() };
+        (map(&self.body), self.holder.as_deref().map(map).unwrap_or_default())
+    }
+
     fn at(&self, r: f64, z: f64) -> P {
         let p = self.frame.to_plane(r, z);
         [p.x - self.shift[0], p.y - self.shift[1]]

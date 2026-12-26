@@ -16,7 +16,7 @@ use super::CommandSpec;
 use super::machining::{WorkFrame, box_corners, live_setup, part_box, stock_local, work_frame};
 use crate::params::bad;
 use crate::schema::machining::{
-    TurnClamp, TurnDimensions, TurnLoop, TurnOffFace, TurnProfileParams, TurnProfileResult, TurnSegment, TurnStock, TurnZone,
+    TurnClamp, TurnDimensions, TurnFrame, TurnLoop, TurnOffFace, TurnProfileParams, TurnProfileResult, TurnSegment, TurnStock, TurnZone,
 };
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
@@ -29,7 +29,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("machining.turn.profile
     .contract(&CONTRACT)
     .output(output_schema_for::<TurnProfileResult>)
     .params(
-        "setup; body?: only this body → {setup, bodies, symmetric, profile_from: section|hull, profile: [{segments: [{kind: line|arc, role: outer|inner|face|axis, from: [r,z], to, centre?, radius?, sweep?}]}], \
+        "setup; body?: only this body → {setup, frame: {o, x, y, z} (the work frame in the model), bodies, symmetric, profile_from: section|hull, profile: [{segments: [{kind: line|arc, role: outer|inner|face|axis, from: [r,z], to, centre?, radius?, sweep?}]}], \
          dimensions?: {outer_diameter, length, z_min, z_max, min_inner_diameter?}, stock?: {kind, profile, dimensions}, \
          clamp?: {kind, end, length, diameter, body_length, zones: [{role: grip|jaws|body, r_min, r_max, z_min, z_max}], free_z?}, off_axis_faces: [{body, face, near, far}], warnings}. \
          The half section in (r, z) with r from the work Z axis and z along it, read from the model's exact faces; the stock from the setup's stock kind (a cylinder or tube gives a rectangle, \
@@ -392,8 +392,10 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let dimensions = turn_profile::dimensions(std::slice::from_ref(&l)).map(|d| dims_json(&d));
         dimensions.map(|dimensions| TurnStock { kind: kind.into(), profile: loop_json(&l), dimensions })
     });
+    let frame = work_frame(&setup).map_err(|e| bad(cmd, e))?;
     let result = TurnProfileResult {
         setup: params.setup.clone(),
+        frame: TurnFrame { o: [frame.o.x, frame.o.y, frame.o.z], x: [frame.x.x, frame.x.y, frame.x.z], y: [frame.y.x, frame.y.y, frame.y.z], z: [frame.z.x, frame.z.y, frame.z.z] },
         bodies,
         symmetric,
         profile_from: from.into(),
@@ -460,6 +462,9 @@ mod tests {
         assert_eq!(r["symmetric"], true, "{r}");
         assert_eq!(r["profile_from"], "section");
         assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "{r}");
+        // The work frame: zero at the model's origin, the model's axes (the setup's tool axis is +Z).
+        let f = &r["frame"];
+        assert!(near(&f["o"][2], 0.0) && near(&f["x"][0], 1.0) && near(&f["y"][1], 1.0) && near(&f["z"][2], 1.0), "{f}");
         let d = &r["dimensions"];
         assert!(near(&d["outer_diameter"], 40.0) && near(&d["length"], 50.0) && near(&d["z_min"], -50.0) && near(&d["z_max"], 0.0), "{d}");
         assert!(near(&d["min_inner_diameter"], 10.0), "the Ø10 bore: {d}");

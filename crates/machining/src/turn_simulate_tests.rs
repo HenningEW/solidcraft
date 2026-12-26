@@ -522,3 +522,45 @@ fn a_left_hand_tool_turns_a_plain_cylinder_away_from_the_chuck_without_a_collisi
         assert!(r.collisions.is_empty(), "{:?}: {:?}", r.kind, r.collisions);
     }
 }
+
+/// A Ø10 drill with a 90° point on the outside, the chuck at the stock end with the least Z. Its point is
+/// 5 mm long (r / tan 45°) and its body 200 mm more; it comes from the side of greater Z, so the offsets from
+/// the programmed point (the tip) are: the tip (0, 0), the lip (5, +5), the far lip (5, +205) and the axis (0, +205).
+#[test]
+fn the_outlines_of_a_drill_are_offsets_from_its_tip_towards_greater_z() {
+    let cutter = Cutter::new(&CutterSpec::Drill { diameter: 10.0, tip_angle: 90.0 }, TurnSide::Outside, false).unwrap();
+    let (body, holder) = cutter.outlines();
+    assert!(holder.is_empty(), "a drill has no holder");
+    assert_eq!(body.len(), 4, "{body:?}");
+    for want in [[0.0, 0.0], [5.0, 5.0], [5.0, 205.0], [0.0, 205.0]] {
+        assert!(body.iter().any(|p| (p[0] - want[0]).abs() < 1e-9 && (p[1] - want[1]).abs() < 1e-9), "{want:?} in {body:?}");
+    }
+    // The chuck at the other end turns the offsets: the drill then comes from the side of smaller Z.
+    let other = Cutter::new(&CutterSpec::Drill { diameter: 10.0, tip_angle: 90.0 }, TurnSide::Outside, true).unwrap();
+    assert!(other.outlines().0.iter().any(|p| (p[1] + 205.0).abs() < 1e-9), "{:?}", other.outlines().0);
+}
+
+/// An insert with a holder gives both outlines; the insert's lowest point is the nose circle's, 0.4 mm about its centre.
+#[test]
+fn an_insert_in_its_holder_gives_two_outlines() {
+    let w = Wedge {
+        lo: std::f64::consts::FRAC_PI_2,
+        hi: std::f64::consts::FRAC_PI_2 + 55f64.to_radians(),
+        rho: 0.4,
+        edge: 15.0,
+        round: false,
+        hand: Hand::Right,
+        clearance: None,
+        tip: (0.0, 0.0),
+        kappa_known: true,
+    };
+    let spec = CutterSpec::Insert { wedge: w, orientation: 9, shank: Some(20.0), holder_length: 60.0 };
+    let cutter = Cutter::new(&spec, TurnSide::Outside, false).unwrap();
+    let (body, holder) = cutter.outlines();
+    assert!(body.len() >= 4 && holder.len() >= 4, "{} {}", body.len(), holder.len());
+    // The holder's shank is 20 mm wide in the plane: its extent along r is 20.
+    let (lo, hi) = holder.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+    assert!((hi - lo - 20.0).abs() < 1e-9, "{lo} {hi}");
+    // The insert reaches no further than its checked length (8 mm) plus the nose from the nose centre.
+    assert!(body.iter().all(|p| p[0].abs() <= 8.4 + 1e-9 && p[1].abs() <= 8.4 + 1e-9), "{body:?}");
+}

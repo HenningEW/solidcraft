@@ -1658,9 +1658,20 @@ pub struct TurnOffFace {
     pub far: f64,
 }
 
+/// The work frame of the setup in model coordinates: the zero and the three axes. The profile's `(r, z)`
+/// is a point `o + r * x + z * z` in the half plane at angle 0.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnFrame {
+    pub o: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnProfileResult {
     pub setup: String,
+    pub frame: TurnFrame,
     pub bodies: Vec<String>,
     /// Whether the part is a solid of revolution about the work Z axis.
     pub symmetric: bool,
