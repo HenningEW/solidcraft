@@ -210,6 +210,9 @@ pub struct CamTurnParams {
     pub feed: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub speed: Option<Expr>,
+    /// A limit of the spindle speed (rev/min) of this operation (G50 S under constant surface speed); the machine's limits hold besides it.
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub clearance: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
@@ -241,6 +244,7 @@ impl Default for CamTurnParams {
             allowance_axial: None,
             feed: None,
             speed: None,
+            rpm_limit: None,
             clearance: None,
             retract: None,
             lead_in: CamTurnLead::default(),
@@ -263,6 +267,7 @@ impl CamTurnParams {
             (&self.allowance_axial, "axial allowance"),
             (&self.feed, "feed"),
             (&self.speed, "speed"),
+            (&self.rpm_limit, "rpm limit"),
             (&self.clearance, "clearance"),
             (&self.retract, "retract"),
             (&self.face_z, "face_z"),
@@ -322,6 +327,9 @@ pub struct CamTurnGrooveParams {
     pub feed: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub speed: Option<Expr>,
+    /// A limit of the spindle speed (rev/min) of this operation (G50 S under constant surface speed); the machine's limits hold besides it.
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub clearance: Option<Expr>,
 }
@@ -338,6 +346,7 @@ impl CamTurnGrooveParams {
             (&self.chip_retract, "chip retract"),
             (&self.feed, "feed"),
             (&self.speed, "speed"),
+            (&self.rpm_limit, "rpm limit"),
             (&self.clearance, "clearance"),
         ] {
             check_opt(e, label)?;
@@ -377,6 +386,9 @@ pub struct CamTurnPartParams {
     pub feed: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub speed: Option<Expr>,
+    /// A limit of the spindle speed (rev/min) of this operation (G50 S under constant surface speed); the machine's limits hold besides it.
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
     pub clearance: Option<Expr>,
     #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
@@ -393,6 +405,7 @@ impl CamTurnPartParams {
             (&self.pin, "pin"),
             (&self.feed, "feed"),
             (&self.speed, "speed"),
+            (&self.rpm_limit, "rpm limit"),
             (&self.clearance, "clearance"),
             (&self.retract, "retract"),
         ] {

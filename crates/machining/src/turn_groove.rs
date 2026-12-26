@@ -96,13 +96,15 @@ pub struct GrooveParams {
     pub chip_retract: f64,
     pub feed: Option<f64>,
     pub speed: Option<f64>,
+    /// A limit of the spindle speed (rev/min) of this operation; the machine's limits hold besides it.
+    pub rpm_limit: Option<f64>,
     /// How far above the surface the tool starts and rapids (mm).
     pub clearance: f64,
 }
 
 impl GrooveParams {
     pub fn new(side: TurnSide, axial: bool) -> GrooveParams {
-        GrooveParams { side, axial, contour: None, from: None, to: None, bottom: None, finish_allowance: 0.1, overlap: 0.2, peck: None, chip_retract: 0.5, feed: None, speed: None, clearance: 2.0 }
+        GrooveParams { side, axial, contour: None, from: None, to: None, bottom: None, finish_allowance: 0.1, overlap: 0.2, peck: None, chip_retract: 0.5, feed: None, speed: None, rpm_limit: None, clearance: 2.0 }
     }
 }
 
@@ -274,7 +276,7 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
         allowance = fit;
     }
     let cols = columns(width, allowance, b, p.overlap)?;
-    let cut = plain_cutting(base, et.rho, false, p.speed, p.feed)?;
+    let cut = plain_cutting(base, et.rho, false, p.speed, p.feed, p.rpm_limit)?;
     for n in &cut.notes {
         note(&mut warnings, n.clone());
     }
@@ -437,6 +439,8 @@ pub struct PartParams {
     pub pin: Option<f64>,
     pub feed: Option<f64>,
     pub speed: Option<f64>,
+    /// A limit of the spindle speed (rev/min) of this operation; the machine's limits hold besides it.
+    pub rpm_limit: Option<f64>,
     pub clearance: f64,
     /// How far the tool backs off radially at the end (mm).
     pub retract: f64,
@@ -444,7 +448,7 @@ pub struct PartParams {
 
 impl PartParams {
     pub fn new() -> PartParams {
-        PartParams { z: None, chamfer: None, slow_from: None, slow_percent: 50.0, pin: None, feed: None, speed: None, clearance: 2.0, retract: 1.0 }
+        PartParams { z: None, chamfer: None, slow_from: None, slow_percent: 50.0, pin: None, feed: None, speed: None, rpm_limit: None, clearance: 2.0, retract: 1.0 }
     }
 }
 
@@ -529,7 +533,7 @@ pub fn plan_part(req: &PartRequest) -> Result<TurnPlan> {
     if chamfer > 0.0 && chamfer >= r_out - base.stock.r0 {
         return invalid("the chamfer is larger than the part's radius");
     }
-    let cut = plain_cutting(base, et.rho, false, p.speed, p.feed)?;
+    let cut = plain_cutting(base, et.rho, false, p.speed, p.feed, p.rpm_limit)?;
     for n in &cut.notes {
         note(&mut warnings, n.clone());
     }

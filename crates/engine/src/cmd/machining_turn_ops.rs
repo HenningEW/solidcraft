@@ -30,7 +30,7 @@ const PARAMS: &str = "setup; name; tool (number of a turning tool; a boring bar 
      direction?: forward (towards the chuck, default)|backward; strategy?: longitudinal (default)|contour_parallel (roughing); \
      relief?: ignore|follow|follow_offset (default; what the path does where the insert's edges cannot follow the contour: ignore goes along the contour and reports the gouge, follow keeps the path at the limit angle and leaves the rest as material, follow_offset adds a margin), relief_offset? (degrees, default 3); \
      depth? (mm per pass; left out: from the insert's largest depth of cut, with a safety factor); allowance?, allowance_axial? (mm left on the contour, roughing default 0.3); \
-     feed? (mm/rev), speed? (m/min) (left out: from the tool's data for the setup's material); clearance? (default 2 mm), retract? (default 1 mm); \
+     feed? (mm/rev), speed? (m/min) (left out: from the tool's data for the setup's material), rpm_limit? (rev/min, a limit of the spindle speed for this operation besides the machine's); clearance? (default 2 mm), retract? (default 1 mm); \
      lead_in?, lead_out?: {kind?: auto|none|arc|line, size? (mm)} (default auto: an arc as large as fits); contour?: [first piece, last piece] of the finished contour (default all); \
      sections?: [{from?, to? (mm along the finished contour from the front face) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope of the contour), direction?: forward|backward, feed?: {mode: absolute|percent, value}}]; \
      face_z? (facing: Z to face to, default the end of the part); coolant? \
@@ -245,6 +245,10 @@ pub(super) fn planner_params(s: &Session, kind: TurnKind, p: &CamTurnParams) -> 
     t.speed = p.speed.as_ref().map(|e| plain(s, e, "speed")).transpose()?;
     if t.speed.is_some_and(|v| v <= 0.0 || v > 1.0e4) {
         return Err("speed must be above 0 and at most 10000".into());
+    }
+    t.rpm_limit = p.rpm_limit.as_ref().map(|e| plain(s, e, "rpm_limit")).transpose()?;
+    if t.rpm_limit.is_some_and(|v| !(v > 0.0 && v <= 1.0e6)) {
+        return Err("rpm_limit must be above 0 and at most 1000000".into());
     }
     if let Some(c) = positive(s, &p.clearance, "clearance", true)? {
         t.clearance = c;

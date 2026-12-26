@@ -40,7 +40,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "setup; name; tool (a grooving tool; its insert width is `groove_width`; a boring bar for side inside); side?: outside|inside; orientation?: radial (default)|axial (into the end face); \
              from?, to? (the two walls: Z of a radial groove, radii of an axial one), bottom? (the floor: the diameter of a radial groove, the Z of an axial one's floor) | contour?: [first piece, last piece] of the part's contour that form the groove (walls, floor, chamfers and radii; a flat floor is needed); \
              finish_allowance? (mm left on walls and floor for the finishing cut, default 0.1; 0: none), overlap? (of the plunges of a wide groove, default 0.2), peck? (mm of depth before the tool backs off to break the chip, 0: none, default one and a half times the width), chip_retract? (default 0.5); \
-             feed? (mm/rev), speed? (m/min), clearance? (default 2); coolant?. The insert's programmed point is its front corner (the corner away from the chuck; for an axial groove the one at the smaller radius). \
+             feed? (mm/rev), speed? (m/min), rpm_limit? (rev/min), clearance? (default 2); coolant?. The insert's programmed point is its front corner (the corner away from the chuck; for an axial groove the one at the smaller radius). \
              → {setup, operation, warnings, plan: {depth, feed, speed, css, rpm_limit, runs, levels, relief, contour_length, minutes}}",
         ),
     CommandSpec::new("machining.turn.part", "Turn Parting Off", crate::checked!("machining.turn.part", part_cmd))
@@ -49,7 +49,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<TurnOpResult>)
         .params(
             "setup; name; tool (a parting tool); z? (the face the part gets, default the part's end towards the chuck); chamfer? (45 degrees on the part's edge, mm); slow_from? (radius from which the feed is cut down, default the larger of 2 mm and the width), slow_feed_percent? (default 50); \
-             pin? (stop at this radius and leave a pin to break off); feed?, speed?, clearance?, retract?; coolant?. The insert reaches from the face towards the chuck by its width; it is refused where the chuck holds the stock. \
+             pin? (stop at this radius and leave a pin to break off); feed?, speed?, rpm_limit?, clearance?, retract?; coolant?. The insert reaches from the face towards the chuck by its width; it is refused where the chuck holds the stock. \
              → {setup, operation, warnings, plan: {depth, feed, speed, css, rpm_limit, runs, levels, relief, contour_length, minutes}}",
         ),
     CommandSpec::new("machining.turn.drill", "Turn Drilling", crate::checked!("machining.turn.drill", drill_cmd))
@@ -207,6 +207,7 @@ pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<P
             }
             p.feed = above_zero(opt_len(s, &g.feed, "feed")?, "feed")?;
             p.speed = above_zero(opt_plain(s, &g.speed, "speed")?, "speed")?;
+            p.rpm_limit = above_zero(opt_plain(s, &g.rpm_limit, "rpm_limit")?, "rpm_limit")?;
             if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
                 p.clearance = v;
             }
@@ -226,6 +227,7 @@ pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<P
             p.pin = positive(s, &g.pin, "pin", true)?;
             p.feed = above_zero(opt_len(s, &g.feed, "feed")?, "feed")?;
             p.speed = above_zero(opt_plain(s, &g.speed, "speed")?, "speed")?;
+            p.rpm_limit = above_zero(opt_plain(s, &g.rpm_limit, "rpm_limit")?, "rpm_limit")?;
             if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
                 p.clearance = v;
             }

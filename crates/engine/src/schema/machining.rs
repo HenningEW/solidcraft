@@ -841,6 +841,9 @@ pub struct TurnOpParams {
     /// Cutting speed (m/min); left out: from the tool's data for the material.
     #[serde(default)]
     pub speed: Option<NumberExpr>,
+    /// A limit of the spindle speed (rev/min) of this operation; the machine's limits hold besides it.
+    #[serde(default)]
+    pub rpm_limit: Option<NumberExpr>,
     #[serde(default)]
     pub clearance: Option<LengthExpr>,
     #[serde(default)]
@@ -968,6 +971,9 @@ pub struct TurnGrooveParams {
     pub feed: Option<LengthExpr>,
     #[serde(default)]
     pub speed: Option<NumberExpr>,
+    /// A limit of the spindle speed (rev/min) of this operation; the machine's limits hold besides it.
+    #[serde(default)]
+    pub rpm_limit: Option<NumberExpr>,
     #[serde(default)]
     pub clearance: Option<LengthExpr>,
     #[serde(default)]
@@ -1002,6 +1008,9 @@ pub struct TurnPartParams {
     pub feed: Option<LengthExpr>,
     #[serde(default)]
     pub speed: Option<NumberExpr>,
+    /// A limit of the spindle speed (rev/min) of this operation; the machine's limits hold besides it.
+    #[serde(default)]
+    pub rpm_limit: Option<NumberExpr>,
     #[serde(default)]
     pub clearance: Option<LengthExpr>,
     #[serde(default)]

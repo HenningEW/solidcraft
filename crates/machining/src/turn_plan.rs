@@ -114,6 +114,8 @@ pub struct TurnParams {
     /// Typed cutting data; `None`: worked out.
     pub feed: Option<f64>,
     pub speed: Option<f64>,
+    /// A limit of the spindle speed (rev/min) of this operation (G50 S with constant surface speed); the machine's limits hold besides it.
+    pub rpm_limit: Option<f64>,
     /// How far from the stock the tool starts and rapids (mm).
     pub clearance: f64,
     /// How far it backs off after a pass (mm).
@@ -142,6 +144,7 @@ impl TurnParams {
             allowance_axial: if kind == TurnKind::Rough { 0.3 } else { 0.0 },
             feed: None,
             speed: None,
+            rpm_limit: None,
             clearance: 2.0,
             retract: 1.0,
             lead_in: None,
@@ -895,7 +898,7 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
     }
     let tt = turn_tool(req.tool, params.side)?;
     let finishing = params.kind != TurnKind::Rough;
-    let cut = cutting(req.tool, &tt.wedge, req.material, finishing, &TypedCutting { speed: params.speed, feed: params.feed }, req.machine)?;
+    let cut = cutting(req.tool, &tt.wedge, req.material, finishing, &TypedCutting { speed: params.speed, feed: params.feed, rpm_limit: params.rpm_limit }, req.machine)?;
     let frame = Frame::new(params.side, req.chuck_at_max_z);
     let part = PartPlane::new(&frame, req.part);
     let shape = part.shape()?;

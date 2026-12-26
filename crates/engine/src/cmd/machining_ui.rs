@@ -139,6 +139,78 @@ pub static COMMANDS: &[CommandSpec] = &[
     )
     .enabled(needs_setup),
     ui_button!(
+        "ui.manufacture.op.turn_face",
+        "Turn Face",
+        "CAM TURNING",
+        "TURNING",
+        "cam_face",
+        "Open the turning facing window in the app: the end face turned flat, tool and cutting data (constant surface speed, spindle limit, feed per revolution), outside or inside, travel direction, relief, leads and contour sections. Headless callers use machining.turn.face"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_rough",
+        "Turn Rough",
+        "CAM TURNING",
+        "TURNING",
+        "cam_rough",
+        "Open the turning roughing window in the app: longitudinal or contour-parallel passes along the part's profile, outside or inside, travel direction, relief, leads, contour sections and cutting data. Headless callers use machining.turn.rough"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_finish",
+        "Turn Finish",
+        "CAM TURNING",
+        "TURNING",
+        "cam_contour",
+        "Open the turning finishing window in the app: one pass along the part's profile, outside or inside, travel direction, relief, leads, contour sections and cutting data. Headless callers use machining.turn.finish"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_groove",
+        "Turn Groove",
+        "CAM TURNING",
+        "TURNING",
+        "cam_pocket",
+        "Open the grooving window in the app: a radial or axial groove, outside or in a bore, by its walls and floor or by contour pieces. Headless callers use machining.turn.groove"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_part",
+        "Part Off",
+        "CAM TURNING",
+        "TURNING",
+        "cam_chamfer",
+        "Open the parting-off window in the app: the cut that takes the part off the bar, with chamfer, slower feed near the centre and an optional pin. Headless callers use machining.turn.part"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_drill",
+        "Turn Drill",
+        "CAM TURNING",
+        "HOLES",
+        "cam_drill",
+        "Open the window for drilling along the turning axis in the app: centre drilling, drilling or deep hole drilling from the front face. Headless callers use machining.turn.drill"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_thread",
+        "Turn Thread",
+        "CAM TURNING",
+        "HOLES",
+        "cam_tap",
+        "Open the thread turning window in the app: an outside or inside thread by diameter, pitch, length, starts and passes. Headless callers use machining.turn.thread"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
+        "ui.manufacture.op.turn_driven",
+        "Driven Tools",
+        "CAM TURNING",
+        "HOLES",
+        "cam_drill",
+        "Open the driven tool window in the app: drilling and milling with a live tool on the end face or on the cylinder (C axis). Headless callers use machining.turn.driven.face_drill, .face_mill, .lateral_drill and .lateral_mill"
+    )
+    .enabled(needs_lathe),
+    ui_button!(
         "ui.manufacture.simulate",
         "Simulate",
         "CAM MILLING",
@@ -156,6 +228,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Open the G-code window in the app: the setup, the post (from the machine, changeable), the output file, then make the code. Headless callers use machining.post and machining.posts.list"
     ),
 ];
+
+/// A turning operation belongs to a setup whose machine turns: without one, its buttons say so.
+fn needs_lathe(s: &Session) -> std::result::Result<(), String> {
+    if crate::ribbon::turning_tab_shown(&s.doc.machining) { Ok(()) } else { Err("Make a setup on a machine that turns first".into()) }
+}
 
 /// An operation belongs to a setup: with none, its buttons say so instead of opening a window.
 fn needs_setup(s: &Session) -> std::result::Result<(), String> {
