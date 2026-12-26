@@ -30,6 +30,12 @@ pub enum Move {
     /// The spindle changes its speed (rev/min, same direction) before the next move: slower while
     /// the tool goes down into full material, back to the operation's speed after.
     Spindle { rpm: f64 },
+    /// Circular cut in the X-Z plane, for turning: `to` has `y` 0, `center` holds the centre's X
+    /// (the radius from the turning axis) and Z. `ccw` is the sense of increasing angle from +X
+    /// towards +Z (the usual maths sense of a plane with X to the right and Z up); a post maps it
+    /// to its G2/G3 for the plane it works in (G18) and must check that sense for its control.
+    /// Always less than a full turn. A turning path's `feed` is in mm per revolution.
+    ArcXz { to: Vec3, center: Vec2, ccw: bool, feed: f64 },
 }
 
 /// A cutter radius compensation setting (G41, G42, G40).
@@ -59,7 +65,7 @@ impl Move {
     /// Where the tool is after the move (`None`: it stays).
     pub fn target(&self) -> Option<Vec3> {
         match *self {
-            Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } => Some(to),
+            Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } | Move::ArcXz { to, .. } => Some(to),
             Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => None,
         }
     }
@@ -69,6 +75,17 @@ impl Move {
 /// the two coincide in XY.
 pub fn arc_sweep(from: Vec3, to: Vec3, center: Vec2, ccw: bool) -> f64 {
     let (a, b) = (Vec2::new(from.x, from.y) - center, Vec2::new(to.x, to.y) - center);
+    if a.dist(b) <= 1e-9 {
+        return 0.0;
+    }
+    let delta = wrap(b.angle() - a.angle());
+    if ccw { delta } else { delta - TAU }
+}
+
+/// Signed angle (positive = counter-clockwise from +X to +Z) of an [`Move::ArcXz`] from `from` to
+/// `to` about `center` (X, Z); zero when the two coincide in X and Z.
+pub fn arc_sweep_xz(from: Vec3, to: Vec3, center: Vec2, ccw: bool) -> f64 {
+    let (a, b) = (Vec2::new(from.x, from.z) - center, Vec2::new(to.x, to.z) - center);
     if a.dist(b) <= 1e-9 {
         return 0.0;
     }
@@ -129,6 +146,12 @@ impl Toolpath {
                     s.cut_length += len;
                     s.cut_minutes += if feed > 0.0 { len / feed } else { 0.0 };
                 }
+                Move::ArcXz { to, center, ccw, feed } => {
+                    // A turning feed is per revolution: the time needs the spindle speed, which the turning plan knows.
+                    let len = pos.map_or(0.0, |p| (Vec2::new(p.x, p.z) - center).len() * arc_sweep_xz(p, to, center, ccw).abs());
+                    s.cut_length += len;
+                    let _ = feed;
+                }
                 Move::Dwell { seconds } => s.cut_minutes += seconds.max(0.0) / 60.0,
                 Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
@@ -160,6 +183,21 @@ impl Toolpath {
                             let t = i as f64 / n as f64;
                             let q = center + Vec2::from_angle(start.angle() + sweep * t) * r;
                             out.push((q.extend(p.z + (to.z - p.z) * t), true));
+                        }
+                    }
+                    out.push((to, true));
+                }
+                Move::ArcXz { to, center, ccw, .. } => {
+                    if let Some(p) = pos {
+                        let start = Vec2::new(p.x, p.z) - center;
+                        let (r, sweep) = (start.len(), arc_sweep_xz(p, to, center, ccw));
+                        let tol = tol.max(1e-6);
+                        let step = if tol < r { 2.0 * (1.0 - tol / r).acos() } else { TAU / 8.0 };
+                        let n = ((sweep.abs() / step.max(1e-3)).ceil() as usize).clamp(1, 4096);
+                        for i in 1..n {
+                            let t = i as f64 / n as f64;
+                            let q = center + Vec2::from_angle(start.angle() + sweep * t) * r;
+                            out.push((Vec3::new(q.x, 0.0, q.y), true));
                         }
                     }
                     out.push((to, true));

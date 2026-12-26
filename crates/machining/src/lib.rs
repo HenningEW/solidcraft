@@ -56,6 +56,7 @@ mod thin;
 mod thread;
 mod tool;
 pub mod turn_profile;
+pub mod turn_tool;
 pub mod turning;
 mod trochoid;
 pub mod workholding;

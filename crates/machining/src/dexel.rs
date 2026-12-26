@@ -676,6 +676,8 @@ impl Dexels {
                     }
                     note_shank(&mut report, index, first_hit);
                 }
+                // Turning moves are simulated as a body of revolution, not in these columns.
+                Move::ArcXz { .. } => report.skipped_moves += 1,
                 Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
         }

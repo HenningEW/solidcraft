@@ -225,6 +225,7 @@ pub fn trim(path: &Toolpath, radius: f64, limit: &Limit, retract: f64, plunge: f
                 }
                 at = Some(to);
             }
+            Move::ArcXz { .. } => return invalid("a limit cannot trim a turning path"),
             Move::Feed { to, .. } | Move::Arc { to, .. } => {
                 let Some(from) = at else {
                     out.push(*m);
