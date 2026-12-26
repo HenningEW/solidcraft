@@ -1082,7 +1082,8 @@ fn groove_grid(side: TurnSide, axial: bool, cz: f64) -> Vec<String> {
             at = Some((to.x, to.z));
             continue;
         };
-        let len = ((to.x - from.0).powi(2) + (to.z - from.1).powi(2)).sqrt();
+        let (dx, dz) = (to.x - from.0, to.z - from.1);
+        let len = (dx * dx + dz * dz).sqrt();
         let n = ((len / 0.05).ceil() as usize).max(1);
         for k in 1..=n {
             let (r, z) = (from.0 + (to.x - from.0) * k as f64 / n as f64, from.1 + (to.z - from.1) * k as f64 / n as f64);
