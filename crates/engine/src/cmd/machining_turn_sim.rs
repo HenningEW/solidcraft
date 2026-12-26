@@ -378,8 +378,10 @@ mod tests {
         let ideal = pi * 484.0 * 50.0 - pi * (12.5 * 12.5 * 20.0 + 400.0 * 30.0);
         // The insert keeps clear of the held end: the nose centre stops 0.8 (its radius) + 0.1 mm before the grip at z -50, the nose circle's
         // radial exit at the end sweeps up to 0.1 mm before it, so the last 0.1 mm of the Ø40 stays Ø44: pi (22^2 - 20^2) 0.1 = 26.4 mm^3 (and the 11 mm^3 of
-        // the inner corner, as before). Nothing is cut in the held end (before, up to pi 22^2 x 0.8 of it).
-        assert!(shaft > ideal - 26.4 - 15.0 && shaft < ideal + 5.0, "{shaft} vs {ideal}");
+        // the inner corner, as before). The nose circle (r 0.8) stops with its centre 0.9 before the grip and leaves the sliver between the circle
+        // and the cylinder: (1 - pi/4) 0.8^2 x 2 pi 20 = 17.3 mm^3. Nothing is cut in the held end (before, up to pi 22^2 x 0.8 of it).
+        let (strip, sliver, corner) = (pi * (22.0 * 22.0 - 400.0) * 0.1, (1.0 - pi / 4.0) * 0.64 * 2.0 * pi * 20.0, 11.0);
+        assert!(shaft > ideal - strip - sliver - corner - 4.0 && shaft < ideal + 5.0, "{shaft} vs {ideal}");
         assert!(close(&ops[3]["removed_volume"], pi * (400.0 - 225.0) * 6.0, 0.003 * 3298.7), "{}", ops[3]["removed_volume"]);
         let total: f64 = ops.iter().map(|o| o["removed_volume"].as_f64().unwrap()).sum();
         assert!(close(&r["removed_volume"], total, 1e-6) && close(&r["remaining_volume"], pi * 484.0 * 71.0 - total, 1e-6));
