@@ -3792,18 +3792,18 @@ mod tests {
         let mut s = Session::default();
         run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 3}));
         run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 1, "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
-        // 10 to 30 mm along the part's contour at half the feed, the first 5 mm at 700 mm/min.
+        // 10 to 30 mm along the part's contour at half the feed, the first 5 mm at 550 mm/min.
         let r = run(
             &mut s,
             "machining.op.contour",
             json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "bottom": -3, "stepdown": 3,
-                   "sections": [{"from": 10, "to": 30, "feed": {"mode": "percent", "value": 50}}, {"from": 0, "to": 5, "feed": {"mode": "absolute", "value": 700}}]}),
+                   "sections": [{"from": 10, "to": 30, "feed": {"mode": "percent", "value": 50}}, {"from": 0, "to": 5, "feed": {"mode": "absolute", "value": 550}}]}),
         );
         assert!(r["warnings"].as_array().is_none_or(|w| w.iter().all(|x| !x.as_str().unwrap_or("").contains("section"))), "{r}");
         let code = run(&mut s, "machining.post", json!({"setup": "Top"}));
         let text = code["code"].as_str().unwrap();
-        assert!(text.contains("F300") && text.contains("F700") && text.contains("F600"), "{text}");
-        assert!(text.find("F700").unwrap() < text.find("F300").unwrap(), "the first stretch comes before the second: {text}");
+        assert!(text.contains("F300") && text.contains("F550") && text.contains("F600"), "{text}");
+        assert!(text.find("F550").unwrap() < text.find("F300").unwrap(), "the first stretch comes before the second: {text}");
         // The stretches belong to the part's contour, not to the path: the feed on the same stretch is the same at the other side passes and the readback keeps within.
         assert!(code["readback"]["within"].as_bool().unwrap());
         // A stretch beyond the contour, a direction, and a bad feed are refused (the plan shows the error).

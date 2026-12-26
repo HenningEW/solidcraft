@@ -503,7 +503,9 @@ mod tests {
             points(&op["feed"], &mut pts);
             assert!(!pts.is_empty(), "{op}");
             // The cutting stays in the tube wall's material and the bore: between the stock's bore and the outside.
-            assert!(pts.iter().all(|p| p[0] >= 8.0 - 1e-6 && p[0] < 22.0), "{}: {:?}", op["name"], pts);
+            // Facing goes across the whole end of the tube and a little over each edge (7.95 and 22.54 here); the others stay inside.
+            let (lo, hi) = if op["name"] == "Face" { (8.0 - 0.1, 22.0 + 1.0) } else { (8.0 - 1e-6, 22.0) };
+            assert!(pts.iter().all(|p| p[0] >= lo && p[0] < hi), "{}: {:?}", op["name"], pts);
             match op["name"].as_str().unwrap() {
                 // Roughing leaves 0.2 on the bore: the tip is never beyond r = 9.8 there.
                 "Rough" => assert!(pts.iter().all(|p| p[0] <= 9.8 + 1e-6), "rough tip radii: {:?}", pts.iter().map(|p| p[0]).fold(0.0, f64::max)),
