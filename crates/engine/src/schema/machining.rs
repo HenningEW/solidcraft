@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::types::{LengthExpr, NumberExpr};
+use super::types::{AngleExpr, LengthExpr, NumberExpr};
 
 /// The Manufacture ribbon's buttons take no parameters: the app acts on the design and the faces picked.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -761,15 +761,15 @@ pub struct TurnLeadArg {
     pub kind: Option<TurnLeadKindArg>,
     /// Radius or length (mm).
     #[serde(default)]
-    pub size: Option<f64>,
+    pub size: Option<LengthExpr>,
 }
 
 /// A feed of a section: a value in mm/rev or a percentage of the operation's feed.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TurnSectionFeedArg {
-    Absolute { value: f64 },
-    Percent { value: f64 },
+    Absolute { value: LengthExpr },
+    Percent { value: NumberExpr },
 }
 
 /// A stretch of the contour with its own direction and/or feed, named by lengths (`from`, `to`),
@@ -780,9 +780,9 @@ pub enum TurnSectionFeedArg {
 pub struct TurnSectionArg {
     /// Length along the finished contour (mm) where it starts: from the front face towards the chuck.
     #[serde(default)]
-    pub from: Option<f64>,
+    pub from: Option<LengthExpr>,
     #[serde(default)]
-    pub to: Option<f64>,
+    pub to: Option<LengthExpr>,
     /// Pieces of the contour chain (0-based, inclusive).
     #[serde(default)]
     pub piece_from: Option<u32>,
@@ -790,9 +790,9 @@ pub struct TurnSectionArg {
     pub piece_to: Option<u32>,
     /// Slope of the contour (degrees): 0 along the axis, 90 a wall the tool comes up to.
     #[serde(default)]
-    pub angle_from: Option<f64>,
+    pub angle_from: Option<AngleExpr>,
     #[serde(default)]
-    pub angle_to: Option<f64>,
+    pub angle_to: Option<AngleExpr>,
     #[serde(default)]
     pub direction: Option<TurnDirectionArg>,
     #[serde(default)]
@@ -822,26 +822,26 @@ pub struct TurnOpParams {
     pub relief: Option<TurnReliefArg>,
     /// The margin angle of `follow_offset` (degrees, default 3).
     #[serde(default)]
-    pub relief_offset: Option<f64>,
+    pub relief_offset: Option<AngleExpr>,
     /// Depth of a pass (mm); left out: from the insert.
     #[serde(default)]
-    pub depth: Option<f64>,
+    pub depth: Option<LengthExpr>,
     /// What is left on the contour across the axis (mm); roughing default 0.3.
     #[serde(default)]
-    pub allowance: Option<f64>,
+    pub allowance: Option<LengthExpr>,
     /// What is left along the axis (mm); roughing default 0.3.
     #[serde(default)]
-    pub allowance_axial: Option<f64>,
+    pub allowance_axial: Option<LengthExpr>,
     /// Feed per revolution (mm/rev); left out: from the tool and the material.
     #[serde(default)]
-    pub feed: Option<f64>,
+    pub feed: Option<LengthExpr>,
     /// Cutting speed (m/min); left out: from the tool's data for the material.
     #[serde(default)]
-    pub speed: Option<f64>,
+    pub speed: Option<NumberExpr>,
     #[serde(default)]
-    pub clearance: Option<f64>,
+    pub clearance: Option<LengthExpr>,
     #[serde(default)]
-    pub retract: Option<f64>,
+    pub retract: Option<LengthExpr>,
     #[serde(default)]
     pub lead_in: Option<TurnLeadArg>,
     #[serde(default)]
@@ -853,7 +853,7 @@ pub struct TurnOpParams {
     pub sections: Option<Vec<TurnSectionArg>>,
     /// Facing: Z of the face to turn to (default the end of the part).
     #[serde(default)]
-    pub face_z: Option<f64>,
+    pub face_z: Option<LengthExpr>,
     /// `true|false|water|…`, as for the milling operations.
     #[serde(default)]
     pub coolant: Option<serde_json::Value>,
@@ -889,6 +889,208 @@ pub struct TurnReliefSpan {
     pub from: f64,
     pub to: f64,
     pub degrees: f64,
+}
+
+
+/// Whether a groove is cut across the axis or along it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnGrooveOrientationArg {
+    /// Into the outside, or into a bore for `side: inside`.
+    Radial,
+    /// Into the end face.
+    Axial,
+}
+
+/// What a drill in the spindle does.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnDrillKindArg {
+    /// Centre or spot drilling: one stroke, a short dwell.
+    Centre,
+    /// One stroke.
+    Drill,
+    /// Pecks.
+    Deep,
+}
+
+/// How a thread is fed in.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnThreadInfeedArg {
+    /// Straight in: both flanks cut.
+    Radial,
+    /// Along the flank, less a reserve: one flank cuts.
+    Flank,
+}
+
+/// Grooving: a radial groove in the outside or a bore, an axial one in the end face. The groove is `from`, `to` and
+/// `bottom`, or the pieces of the part's contour that form it (with chamfers and radii).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct TurnGrooveParams {
+    pub setup: String,
+    pub name: String,
+    /// The number of a grooving tool (a boring bar for `inside`).
+    pub tool: u32,
+    #[serde(default)]
+    pub side: Option<TurnSideArg>,
+    #[serde(default)]
+    pub orientation: Option<TurnGrooveOrientationArg>,
+    /// The pieces of the part's contour that form the groove, first and last (inclusive).
+    #[serde(default)]
+    pub contour: Option<[u32; 2]>,
+    /// The walls: Z of a radial groove, radii of an axial one.
+    #[serde(default)]
+    pub from: Option<LengthExpr>,
+    #[serde(default)]
+    pub to: Option<LengthExpr>,
+    /// The floor: the diameter of a radial groove, the Z of an axial one's floor.
+    #[serde(default)]
+    pub bottom: Option<LengthExpr>,
+    /// What the roughing leaves on the walls and the floor (mm, default 0.1).
+    #[serde(default)]
+    pub finish_allowance: Option<LengthExpr>,
+    /// The overlap of the plunges of a wide groove (mm, default 0.2).
+    #[serde(default)]
+    pub overlap: Option<LengthExpr>,
+    /// Depth of a peck (mm); 0: none; left out: one and a half times the tool's width.
+    #[serde(default)]
+    pub peck: Option<LengthExpr>,
+    /// How far the tool backs off at a peck (mm, default 0.5).
+    #[serde(default)]
+    pub chip_retract: Option<LengthExpr>,
+    #[serde(default)]
+    pub feed: Option<LengthExpr>,
+    #[serde(default)]
+    pub speed: Option<NumberExpr>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
+}
+
+/// Parting off.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct TurnPartParams {
+    pub setup: String,
+    pub name: String,
+    /// The number of a parting tool.
+    pub tool: u32,
+    /// Z of the face the part gets; left out: the part's end towards the chuck.
+    #[serde(default)]
+    pub z: Option<LengthExpr>,
+    /// A 45 degree chamfer on the part's edge (mm).
+    #[serde(default)]
+    pub chamfer: Option<LengthExpr>,
+    /// From this radius on the feed is cut down (mm); left out: the larger of 2 mm and the insert's width.
+    #[serde(default)]
+    pub slow_from: Option<LengthExpr>,
+    /// The feed there, as a percentage of the cutting feed (default 50).
+    #[serde(default)]
+    pub slow_feed_percent: Option<NumberExpr>,
+    /// Stop at this radius and leave a pin that breaks off (mm).
+    #[serde(default)]
+    pub pin: Option<LengthExpr>,
+    #[serde(default)]
+    pub feed: Option<LengthExpr>,
+    #[serde(default)]
+    pub speed: Option<NumberExpr>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub retract: Option<LengthExpr>,
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
+}
+
+/// Drilling along the turning axis.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct TurnDrillParams {
+    pub setup: String,
+    pub name: String,
+    /// The number of a drill or centre drill.
+    pub tool: u32,
+    #[serde(default)]
+    pub kind: Option<TurnDrillKindArg>,
+    /// Depth of the full diameter below the start face (mm).
+    pub depth: LengthExpr,
+    /// Z of the start face; left out: the front of the stock.
+    #[serde(default)]
+    pub z: Option<LengthExpr>,
+    /// Depth of a peck (`deep`; default one diameter).
+    #[serde(default)]
+    pub peck: Option<LengthExpr>,
+    /// Back-off of a chip-breaking peck (mm); left out: the tool goes out to the start after each peck.
+    #[serde(default)]
+    pub chip_retract: Option<LengthExpr>,
+    /// Dwell at the bottom (seconds).
+    #[serde(default)]
+    pub dwell: Option<NumberExpr>,
+    #[serde(default)]
+    pub feed: Option<LengthExpr>,
+    #[serde(default)]
+    pub speed: Option<NumberExpr>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
+}
+
+/// Thread turning, outside or in a bore.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct TurnThreadParams {
+    pub setup: String,
+    pub name: String,
+    /// The number of a thread turning tool (a boring bar for `inside`).
+    pub tool: u32,
+    #[serde(default)]
+    pub side: Option<TurnSideArg>,
+    /// The nominal diameter (mm).
+    pub diameter: LengthExpr,
+    /// The pitch (mm); left out: the tool's, else the ISO coarse pitch of the diameter.
+    #[serde(default)]
+    pub pitch: Option<LengthExpr>,
+    /// Z where the thread begins at full depth; left out: the front of the stock.
+    #[serde(default)]
+    pub z: Option<LengthExpr>,
+    /// Length of the thread towards the chuck (mm).
+    pub length: LengthExpr,
+    /// Number of starts (default 1).
+    #[serde(default)]
+    pub starts: Option<u32>,
+    /// Depth of the thread (mm); left out: from the standard profile.
+    #[serde(default)]
+    pub depth: Option<LengthExpr>,
+    #[serde(default)]
+    pub infeed: Option<TurnThreadInfeedArg>,
+    /// Half the flank angle less this is the angle of the flank infeed (default 1 degree).
+    #[serde(default)]
+    pub flank_reserve: Option<AngleExpr>,
+    /// Number of cutting passes; left out: from the pitch.
+    #[serde(default)]
+    pub passes: Option<u32>,
+    /// Passes at full depth after the last (default 1).
+    #[serde(default)]
+    pub spring_passes: Option<u32>,
+    #[serde(default)]
+    pub run_in: Option<LengthExpr>,
+    #[serde(default)]
+    pub run_out: Option<LengthExpr>,
+    /// Spindle speed (rev/min), fixed for the whole thread.
+    #[serde(default)]
+    pub rpm: Option<NumberExpr>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
 }
 
 /// The operation made.

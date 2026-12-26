@@ -96,6 +96,7 @@ pub mod kernel_stamp;
 pub mod library_origin;
 mod lineage;
 pub mod machining;
+pub mod machining_turn;
 pub mod markup_image;
 mod mesh_reconstruct;
 pub mod metadata;

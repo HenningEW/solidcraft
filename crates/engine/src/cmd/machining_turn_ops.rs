@@ -6,15 +6,18 @@
 //! diameter. Posting is not part of this: `machining.post` refuses a setup with a turning
 //! operation.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use solidcraft_doc::machining::{
-    CamOperation, CamSetup, CamTurnDirection, CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSectionFeed, CamTurnSide, CamTurnStrategy, MAX_OPS,
+    CamOperation, CamSetup, CamTurnDirection, CamTurnLead, CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSection, CamTurnSectionFeed, CamTurnSide, CamTurnStrategy, MAX_OPS,
 };
-use solidcraft_machining::{Dir, Lead, LeadKind, Relief, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnRequest, plan_turning};
+use solidcraft_machining::{Dir, Lead, LeadKind, Relief, RoughStrategy, Section, SectionFeed, SectionRange, TurnBase, TurnKind, TurnParams, TurnRequest, plan_turning};
 use solidcraft_machining::turn_tool::TurnSide;
 
 use super::CommandSpec;
-use super::machining::{coolant_param, live_setup, setup_material};
+use solidcraft_doc::Expr;
+use solidcraft_doc::expr::Kind;
+
+use super::machining::{coolant_param, eval_len, live_setup, setup_material};
 use super::machining_turn::turn_geometry;
 use crate::params::{bad, num, str_};
 use crate::schema::machining::{TurnOpParams, TurnOpResult, TurnPlanInfo, TurnReliefSpan};
@@ -112,13 +115,43 @@ pub(super) struct TurnBuilt {
     pub(super) info: TurnPlanInfo,
 }
 
-fn lead_of(l: &solidcraft_doc::machining::CamTurnLead) -> Option<Lead> {
-    match l.kind {
-        CamTurnLeadKind::Auto => l.size.map(|size| Lead { kind: LeadKind::Arc, size, extension: 0.0 }),
+/// A length of the operation (in the design's unit, to mm).
+pub(super) fn len(s: &Session, e: &Expr, key: &str) -> std::result::Result<f64, String> {
+    eval_len(s, e, key).and_then(|v| finite_of(v, key))
+}
+
+/// A number with no unit.
+pub(super) fn plain(s: &Session, e: &Expr, key: &str) -> std::result::Result<f64, String> {
+    s.doc.eval(e.as_str(), Kind::Unitless).map_err(|err| format!("{key}: {err}")).and_then(|v| finite_of(v, key))
+}
+
+/// An angle, in radians (the evaluation's own unit).
+pub(super) fn angle(s: &Session, e: &Expr, key: &str) -> std::result::Result<f64, String> {
+    s.doc.eval(e.as_str(), Kind::Angle).map_err(|err| format!("{key}: {err}")).and_then(|v| finite_of(v, key))
+}
+
+fn finite_of(v: f64, key: &str) -> std::result::Result<f64, String> {
+    if v.is_finite() && v.abs() < 1.0e9 { Ok(v) } else { Err(format!("{key} must be a number between -1e9 and 1e9")) }
+}
+
+/// A length that must be above 0 (`min_zero`: 0 is allowed).
+pub(super) fn positive(s: &Session, e: &Option<Expr>, key: &str, min_zero: bool) -> std::result::Result<Option<f64>, String> {
+    e.as_ref()
+        .map(|e| {
+            let v = len(s, e, key)?;
+            if v < 0.0 || v > 1.0e4 || (v == 0.0 && !min_zero) { Err(format!("{key} must be {} 0 and at most 10000 (got {v})", if min_zero { "at least" } else { "above" })) } else { Ok(v) }
+        })
+        .transpose()
+}
+
+fn lead_of(s: &Session, l: &CamTurnLead, key: &str) -> std::result::Result<Option<Lead>, String> {
+    let size = positive(s, &l.size, &format!("{key} size"), false)?;
+    Ok(match l.kind {
+        CamTurnLeadKind::Auto => size.map(|size| Lead { kind: LeadKind::Arc, size, extension: 0.0 }),
         CamTurnLeadKind::None => Some(Lead { kind: LeadKind::None, size: 0.0, extension: 0.0 }),
-        CamTurnLeadKind::Arc => Some(Lead { kind: LeadKind::Arc, size: l.size.unwrap_or(1.0), extension: 0.0 }),
-        CamTurnLeadKind::Line => Some(Lead { kind: LeadKind::Linear, size: l.size.unwrap_or(1.0), extension: 0.0 }),
-    }
+        CamTurnLeadKind::Arc => Some(Lead { kind: LeadKind::Arc, size: size.unwrap_or(1.0), extension: 0.0 }),
+        CamTurnLeadKind::Line => Some(Lead { kind: LeadKind::Linear, size: size.unwrap_or(1.0), extension: 0.0 }),
+    })
 }
 
 fn dir_of(d: CamTurnDirection) -> Dir {
@@ -128,8 +161,57 @@ fn dir_of(d: CamTurnDirection) -> Dir {
     }
 }
 
-/// The planner's parameters for an operation.
-pub(super) fn planner_params(kind: TurnKind, p: &CamTurnParams) -> std::result::Result<TurnParams, String> {
+/// The sections of an operation as the planner takes them: lengths in mm, angles in radians, the
+/// feed an absolute one in mm/rev (mm/min for milling) or a percentage. The ranges of the numbers
+/// are checked here, after the evaluation.
+pub(super) fn sections_of(s: &Session, sections: &[CamTurnSection], most_feed: f64) -> std::result::Result<Vec<Section>, String> {
+    let mut out = Vec::new();
+    for (i, sec) in sections.iter().enumerate() {
+        let at = |what: &str| format!("section {} {what}", i + 1);
+        let range = if let (Some(from), Some(to)) = (&sec.from, &sec.to) {
+            let (a, b) = (len(s, from, &at("from"))?, len(s, to, &at("to"))?);
+            if a < 0.0 || b <= a {
+                return Err(at("runs from a length of 0 or more to a larger one"));
+            }
+            SectionRange::Length { from: a, to: b }
+        } else if let (Some(from), Some(to)) = (sec.piece_from, sec.piece_to) {
+            if from > to {
+                return Err(at("runs from a lower to a higher piece"));
+            }
+            SectionRange::Pieces { from: from as usize, to: to as usize }
+        } else if let (Some(from), Some(to)) = (&sec.angle_from, &sec.angle_to) {
+            let (a, b) = (angle(s, from, &at("angle_from"))?, angle(s, to, &at("angle_to"))?);
+            if a.abs() > std::f64::consts::PI || b.abs() > std::f64::consts::PI {
+                return Err(at("angles lie between -180 and 180 degrees"));
+            }
+            SectionRange::Angle { from: a, to: b }
+        } else {
+            return Err(at("needs lengths, pieces or angles"));
+        };
+        let feed = match &sec.feed {
+            None => None,
+            Some(CamTurnSectionFeed::Absolute { value }) => {
+                let v = len(s, value, &at("feed"))?;
+                if v <= 0.0 || v > most_feed {
+                    return Err(at(&format!("feed must be above 0 and at most {most_feed}")));
+                }
+                Some(SectionFeed::Absolute(v))
+            }
+            Some(CamTurnSectionFeed::Percent { value }) => {
+                let v = plain(s, value, &at("feed percentage"))?;
+                if !(v > 0.0 && v <= 1.0e4) {
+                    return Err(at("feed percentage must be above 0 and at most 10000"));
+                }
+                Some(SectionFeed::Percent(v))
+            }
+        };
+        out.push(Section { range, direction: sec.direction.map(dir_of), feed });
+    }
+    Ok(out)
+}
+
+/// The planner's parameters for an operation: every expression evaluated, then the ranges checked.
+pub(super) fn planner_params(s: &Session, kind: TurnKind, p: &CamTurnParams) -> std::result::Result<TurnParams, String> {
     let side = match p.side {
         CamTurnSide::Outside => TurnSide::Outside,
         CamTurnSide::Inside => TurnSide::Inside,
@@ -141,59 +223,47 @@ pub(super) fn planner_params(kind: TurnKind, p: &CamTurnParams) -> std::result::
         CamTurnRelief::Follow => Relief::Follow,
         CamTurnRelief::FollowOffset => Relief::FollowOffset,
     };
-    t.relief_offset = p.relief_offset.to_radians();
+    let offset = angle(s, &p.relief_offset, "relief_offset")?;
+    if !(0.0..=28.0_f64.to_radians()).contains(&offset) {
+        return Err("relief_offset must be between 0 and 28 degrees".into());
+    }
+    t.relief_offset = offset;
     t.strategy = match p.strategy {
         CamTurnStrategy::Longitudinal => RoughStrategy::Longitudinal,
         CamTurnStrategy::ContourParallel => RoughStrategy::ContourParallel,
     };
-    t.depth = p.depth;
-    if let Some(a) = p.allowance {
+    t.depth = positive(s, &p.depth, "depth", false)?;
+    let allowance = positive(s, &p.allowance, "allowance", true)?;
+    let axial = positive(s, &p.allowance_axial, "allowance_axial", true)?;
+    if let Some(a) = allowance {
         t.allowance = a;
-        t.allowance_axial = p.allowance_axial.unwrap_or(a);
-    } else if let Some(a) = p.allowance_axial {
+        t.allowance_axial = axial.unwrap_or(a);
+    } else if let Some(a) = axial {
         t.allowance_axial = a;
     }
-    t.feed = p.feed;
-    t.speed = p.speed;
-    if let Some(c) = p.clearance {
+    t.feed = positive(s, &p.feed, "feed", false)?;
+    t.speed = p.speed.as_ref().map(|e| plain(s, e, "speed")).transpose()?;
+    if t.speed.is_some_and(|v| v <= 0.0 || v > 1.0e4) {
+        return Err("speed must be above 0 and at most 10000".into());
+    }
+    if let Some(c) = positive(s, &p.clearance, "clearance", true)? {
         t.clearance = c;
     }
-    if let Some(r) = p.retract {
+    if let Some(r) = positive(s, &p.retract, "retract", true)? {
         t.retract = r;
     }
-    t.lead_in = lead_of(&p.lead_in);
-    t.lead_out = lead_of(&p.lead_out);
+    t.lead_in = lead_of(s, &p.lead_in, "lead_in")?;
+    t.lead_out = lead_of(s, &p.lead_out, "lead_out")?;
     t.contour = p.contour.map(|c| (c[0] as usize, c[1] as usize));
-    t.face_z = p.face_z;
-    for sec in &p.sections {
-        let range = if let (Some(from), Some(to)) = (sec.from, sec.to) {
-            SectionRange::Length { from, to }
-        } else if let (Some(from), Some(to)) = (sec.piece_from, sec.piece_to) {
-            SectionRange::Pieces { from: from as usize, to: to as usize }
-        } else if let (Some(from), Some(to)) = (sec.angle_from, sec.angle_to) {
-            SectionRange::Angle { from: from.to_radians(), to: to.to_radians() }
-        } else {
-            return Err("a section needs lengths, pieces or angles".into());
-        };
-        let feed = sec.feed.map(|f| match f {
-            CamTurnSectionFeed::Absolute { value } => SectionFeed::Absolute(value),
-            CamTurnSectionFeed::Percent { value } => SectionFeed::Percent(value),
-        });
-        t.sections.push(Section { range, direction: sec.direction.map(dir_of), feed });
-    }
+    t.face_z = p.face_z.as_ref().map(|e| len(s, e, "face_z")).transpose()?;
+    t.sections = sections_of(s, &p.sections, 1.0e4)?;
     Ok(t)
 }
 
 /// Plans a turning operation of `setup` from the model's profile and the setup's stock.
 pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::Result<TurnBuilt, String> {
-    let (kind, params) = match op {
-        CamOperation::TurnFace { params, .. } => (TurnKind::Face, params),
-        CamOperation::TurnRough { params, .. } => (TurnKind::Rough, params),
-        CamOperation::TurnFinish { params, .. } => (TurnKind::Finish, params),
-        _ => return Err("not a turning operation".into()),
-    };
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
-    if !tool.kind.turns() {
+    if !tool.kind.turns() && matches!(op, CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. }) {
         return Err(format!("tool {} is a {}: a turning operation needs a turning tool", op.tool(), tool.kind.label()));
     }
     let geo = turn_geometry(s, setup, None)?;
@@ -207,18 +277,31 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
     };
     let material = setup_material(s, setup, &super::machining_materials::library().materials);
     let machine = super::machining_machines::for_setup(setup);
-    let tp = planner_params(kind, params)?;
-    let req = TurnRequest {
-        part: &geo.loops,
-        stock: rect,
-        free_z,
-        chuck_at_max_z,
-        tool,
-        material: material.as_ref().map(|m| m.id.as_str()),
-        machine: machine.as_ref(),
-        params: tp,
+    let mut plan = match op {
+        CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => {
+            let kind = match op {
+                CamOperation::TurnFace { .. } => TurnKind::Face,
+                CamOperation::TurnRough { .. } => TurnKind::Rough,
+                _ => TurnKind::Finish,
+            };
+            let tp = planner_params(s, kind, params)?;
+            let req = TurnRequest {
+                part: &geo.loops,
+                stock: rect,
+                free_z,
+                chuck_at_max_z,
+                tool,
+                material: material.as_ref().map(|m| m.id.as_str()),
+                machine: machine.as_ref(),
+                params: tp,
+            };
+            plan_turning(&req).map_err(|e| e.to_string())?
+        }
+        _ => {
+            let base = TurnBase { stock: rect, free_z, chuck_at_max_z, tool, material: material.as_ref().map(|m| m.id.as_str()), machine: machine.as_ref() };
+            super::machining_turn_more::plan(s, op, base, &geo.loops)?
+        }
     };
-    let mut plan = plan_turning(&req).map_err(|e| e.to_string())?;
     if let Some(max) = machine.as_ref().and_then(|m| m.max_feed) {
         plan.check_machine_feed(max);
     }
@@ -242,7 +325,6 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
         contour_length: plan.chain_length,
         minutes,
     };
-    let _ = json!(null);
     Ok(TurnBuilt { path: plan.path, warnings, info })
 }
 
@@ -321,7 +403,27 @@ mod tests {
         // A turning tool cannot be used by a milling operation.
         let e = s.execute("machining.op.contour", &json!({"setup": "Turn", "name": "C", "tool": 1, "outer": [[0, 0], [10, 0], [10, 10]]})).unwrap_err().to_string();
         assert!(e.contains("turning tool"), "{e}");
-        for bad in [json!({"depth": -1}), json!({"depth": "x"}), json!({"relief_offset": 90}), json!({"contour": [4, 1]}), json!({"sections": [{"feed": {"mode": "percent", "value": 50}}]}), json!({"nonsense": 1})] {
+        for bad in [
+            json!({"depth": -1}),
+            json!({"depth": 0}),
+            json!({"depth": "x"}),
+            json!({"depth": "1e12"}),
+            json!({"feed": -0.2}),
+            json!({"speed": 0}),
+            json!({"allowance": -0.1}),
+            json!({"clearance": "-1 mm"}),
+            json!({"relief_offset": 29}),
+            json!({"sections": [{"from": 5, "to": 5, "direction": "backward"}]}),
+            json!({"sections": [{"from": 0, "to": 5, "feed": {"mode": "percent", "value": 0}}]}),
+            json!({"sections": [{"from": 0, "to": 5, "feed": {"mode": "absolute", "value": -1}}]}),
+            json!({"sections": [{"from": 0, "to": 5, "feed": {"mode": "percent", "value": "q"}}]}),
+            json!({"lead_in": {"kind": "arc", "size": -2}}),
+        ] {
+            let mut p = json!({"setup": "Turn", "name": "F", "tool": 1});
+            p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            assert!(s.execute("machining.turn.finish", &p).is_err(), "{p}");
+        }
+        for bad in [json!({"relief_offset": 90}), json!({"contour": [4, 1]}), json!({"sections": [{"feed": {"mode": "percent", "value": 50}}]}), json!({"nonsense": 1})] {
             let mut p = json!({"setup": "Turn", "name": "F", "tool": 1});
             p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             assert!(s.execute("machining.turn.finish", &p).is_err(), "{p}");
@@ -331,5 +433,87 @@ mod tests {
             {"from": 0, "to": 20, "direction": "forward"}, {"from": 10, "to": 30, "direction": "backward"}]});
         assert!(s.execute("machining.turn.finish", &p).is_err());
         assert!(s.doc.machining.setups[0].operations.is_empty());
+    }
+
+    #[test]
+    fn the_numbers_are_expressions_of_the_designs_parameters() {
+        let mut s = lathe();
+        run(&mut s, "parameters.add", json!({"name": "cut", "expression": "2.5 mm"}));
+        run(&mut s, "parameters.add", json!({"name": "rest", "unit": "mm", "expression": "0.5"}));
+        let e = run(&mut s, "machining.turn.rough", json!({"setup": "Turn", "name": "R", "tool": 1, "depth": "cut", "allowance": "rest * 2 / 2"}));
+        let n = run(&mut s, "machining.turn.rough", json!({"setup": "Turn", "name": "N", "tool": 1, "depth": 2.5, "allowance": 0.5}));
+        // The same numbers as plain numbers and as expressions give the same plan.
+        assert_eq!(e["plan"]["levels"], n["plan"]["levels"], "{e}");
+        assert_eq!(e["plan"]["runs"], n["plan"]["runs"]);
+        // They are kept as written, so that a changed parameter changes the plan.
+        let Some(solidcraft_doc::machining::CamOperation::TurnRough { params, .. }) = s.doc.machining.setups[0].operations.first() else { panic!("no rough") };
+        assert_eq!(params.depth.as_ref().map(|d| d.as_str()), Some("cut"));
+        run(&mut s, "parameters.change", json!({"name": "cut", "expression": "5 mm"}));
+        let t = run(&mut s, "machining.toolpaths", json!({"setup": "Turn"}));
+        assert!(t["operations"][0].get("error").is_none(), "{t}");
+        // An angle in an expression is evaluated as an angle: 0.1 rad and 5.729578 deg are the same.
+        let a = run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "A", "tool": 1, "relief_offset": "5 deg", "sections": [{"angle_from": "80 deg", "angle_to": 100, "feed": {"mode": "percent", "value": "25 * 2"}}]}));
+        assert!(a["plan"]["runs"].as_u64().unwrap() >= 1, "{a}");
+        // A wrong expression names the field.
+        let e = s.execute("machining.turn.finish", &json!({"setup": "Turn", "name": "B", "tool": 1, "depth": "nothing_here"})).unwrap_err().to_string();
+        assert!(e.contains("depth"), "{e}");
+    }
+
+    /// Every `[x, y, z]` triple in a JSON tree.
+    fn points(v: &Value, out: &mut Vec<[f64; 3]>) {
+        if let Some(a) = v.as_array() {
+            if a.len() == 3 && a.iter().all(Value::is_number) {
+                out.push([a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(0.0)]);
+            } else {
+                a.iter().for_each(|x| points(x, out));
+            }
+        }
+    }
+
+    /// A sleeve (Ø40 outside, a Ø20 bore through it, 40 long) cut from a tube stock Ø44 x 16 bore.
+    #[test]
+    fn a_bore_is_faced_roughed_and_finished_from_the_inside_on_a_real_model() {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]}}));
+        run(&mut s, "sketch.line", json!({"points": [[10, 0], [20, 0], [20, -40], [10, -40]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Sleeve"}));
+        run(&mut s, "machining.setup", json!({"name": "Bore", "stock_spec": {"kind": "tube", "outer_diameter": 44, "inner_diameter": 16, "height": 45}}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 2, "kind": "turning_tool", "cutting_speed": 150, "turning": {"insert": {"code": "CCMT09T304"}, "holder": {"hand": "right", "approach_angle": 95, "internal": true, "tip_orientation": 2}}}),
+        );
+        // An outside tool is refused for the bore.
+        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}));
+        let e = s.execute("machining.turn.finish", &json!({"setup": "Bore", "name": "X", "tool": 1, "side": "inside"})).unwrap_err().to_string();
+        assert!(e.contains("bor"), "{e}");
+        let rough = run(&mut s, "machining.turn.rough", json!({"setup": "Bore", "name": "Rough", "tool": 2, "side": "inside", "depth": 0.5, "allowance": 0.2}));
+        let finish = run(&mut s, "machining.turn.finish", json!({"setup": "Bore", "name": "Finish", "tool": 2, "side": "inside"}));
+        let face = run(&mut s, "machining.turn.face", json!({"setup": "Bore", "name": "Face", "tool": 2, "side": "inside", "depth": 1}));
+        for r in [&rough, &finish, &face] {
+            assert!(r["plan"]["runs"].as_u64().unwrap() >= 1, "{r}");
+        }
+        let t = run(&mut s, "machining.toolpaths", json!({"setup": "Bore"}));
+        let ops = t["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 3, "{t}");
+        for op in ops {
+            assert!(op.get("error").is_none(), "{op}");
+            let mut pts = Vec::new();
+            points(&op["feed"], &mut pts);
+            assert!(!pts.is_empty(), "{op}");
+            // The cutting stays in the tube wall's material and the bore: between the stock's bore and the outside.
+            assert!(pts.iter().all(|p| p[0] >= 8.0 - 1e-6 && p[0] < 22.0), "{}: {:?}", op["name"], pts);
+            match op["name"].as_str().unwrap() {
+                // Roughing leaves 0.2 on the bore: the tip is never beyond r = 9.8 there.
+                "Rough" => assert!(pts.iter().all(|p| p[0] <= 9.8 + 1e-6), "rough tip radii: {:?}", pts.iter().map(|p| p[0]).fold(0.0, f64::max)),
+                // Finishing puts the tip on the bore: r = 10, and never into the wall beyond it.
+                "Finish" => {
+                    assert!(pts.iter().any(|p| (p[0] - 10.0).abs() < 1e-6 && p[2] < -30.0), "{pts:?}");
+                    assert!(pts.iter().all(|p| p[0] <= 10.0 + 1e-6 || p[2] > -0.5 || p[2] < -39.5), "finishing cuts only the bore wall: {pts:?}");
+                }
+                _ => {}
+            }
+        }
     }
 }

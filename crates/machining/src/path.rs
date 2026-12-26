@@ -36,6 +36,10 @@ pub enum Move {
     /// to its G2/G3 for the plane it works in (G18) and must check that sense for its control.
     /// Always less than a full turn. A turning path's `feed` is in mm per revolution.
     ArcXz { to: Vec3, center: Vec2, ccw: bool, feed: f64 },
+    /// A straight cut of a thread on a lathe: the spindle and the axis move together, `lead` mm along
+    /// Z per revolution (the pitch times the number of starts), so a post writes G32/G33 or
+    /// one pass of a threading cycle. The spindle runs at the speed of the last `Spindle` move.
+    Thread { to: Vec3, lead: f64 },
 }
 
 /// A cutter radius compensation setting (G41, G42, G40).
@@ -65,7 +69,7 @@ impl Move {
     /// Where the tool is after the move (`None`: it stays).
     pub fn target(&self) -> Option<Vec3> {
         match *self {
-            Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } | Move::ArcXz { to, .. } => Some(to),
+            Move::Rapid { to } | Move::Feed { to, .. } | Move::Arc { to, .. } | Move::ArcXz { to, .. } | Move::Thread { to, .. } => Some(to),
             Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } => None,
         }
     }
@@ -152,6 +156,7 @@ impl Toolpath {
                     s.cut_length += len;
                     let _ = feed;
                 }
+                Move::Thread { to, .. } => s.cut_length += pos.map_or(0.0, |p| p.dist(to)),
                 Move::Dwell { seconds } => s.cut_minutes += seconds.max(0.0) / 60.0,
                 Move::Compensate { .. } | Move::Spindle { .. } => {}
             }
@@ -171,7 +176,7 @@ impl Toolpath {
         for m in &self.moves {
             match *m {
                 Move::Rapid { to } => out.push((to, false)),
-                Move::Feed { to, .. } => out.push((to, true)),
+                Move::Feed { to, .. } | Move::Thread { to, .. } => out.push((to, true)),
                 Move::Arc { to, center, ccw, .. } => {
                     if let Some(p) = pos {
                         let start = Vec2::new(p.x, p.y) - center;

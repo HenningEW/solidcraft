@@ -422,7 +422,7 @@ fn short_windows(moves: &[Move], start: Vec3, limits: &ThinLimits) -> usize {
                 flush(&mut blocks);
                 pos = to;
             }
-            Move::ArcXz { to, .. } => {
+            Move::ArcXz { to, .. } | Move::Thread { to, .. } => {
                 flush(&mut blocks);
                 pos = to;
             }

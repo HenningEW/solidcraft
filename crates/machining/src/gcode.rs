@@ -267,7 +267,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                 }
                 Move::Feed { to, feed } => w.feed(to, feed),
                 Move::Arc { to, center, ccw, feed } => w.arc(to, center, ccw, feed)?,
-                Move::ArcXz { .. } => {
+                Move::ArcXz { .. } | Move::Thread { .. } => {
                     return Err(CamError::Unsupported(format!(
                         "operation `{}` is a turning path: a lathe post writes it (not this milling post)",
                         plain(&op.name)

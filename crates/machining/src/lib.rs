@@ -49,13 +49,18 @@ mod post;
 mod program;
 mod readback;
 mod rough;
+pub mod section_feed;
 pub mod silhouette;
 mod skeleton;
 mod stiffness;
 mod thin;
 mod thread;
 mod tool;
+mod turn_drill;
 mod turn_geom;
+pub mod turn_groove;
+mod turn_pen;
+pub mod turn_thread;
 mod turn_relief;
 mod turn_plan;
 pub mod turn_profile;
@@ -125,6 +130,10 @@ pub(crate) fn invalid<T>(why: impl Into<String>) -> Result<T> {
 #[cfg(test)]
 mod tests;
 
+pub use turn_drill::{DrillKind as TurnDrillKind, DrillParams as TurnDrillParams, DrillRequest as TurnDrillRequest, plan_drill as plan_turn_drill};
+pub use turn_thread::{Infeed as ThreadInfeed, ThreadParams as TurnThreadParams, ThreadRequest as TurnThreadRequest, bore_for as thread_bore, core_of as thread_core, iso_depth as thread_iso_depth, pass_depths as thread_pass_depths, plan_thread as plan_turn_thread};
+pub use turn_groove::{GrooveParams, GrooveRequest, PartParams, PartRequest, columns as groove_columns, plan_groove, plan_part};
+pub use turn_pen::Base as TurnBase;
 pub use turn_plan::{Dir, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnPlan, TurnRequest, plan as plan_turning};
 pub use turn_relief::{Kind as ReliefKind, Relief, ReliefNote};
 

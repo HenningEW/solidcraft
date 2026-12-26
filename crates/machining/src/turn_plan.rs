@@ -1024,13 +1024,21 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
                     },
                 );
             }
+            if params.kind == TurnKind::Rough && params.strategy == RoughStrategy::Longitudinal && !params.sections.is_empty() {
+                push_note(&mut ctx.warnings, "the sections set the feed and direction of the contour-parallel passes and of the finishing pass only: the longitudinal cuts run at one feed, one way".to_owned());
+            }
             if params.kind == TurnKind::Finish {
                 finishing_pass(&mut ctx, &runs, &set, base, true)?;
             } else {
                 rough(&mut ctx, &chain, &runs, &set, base, depth, &mut levels)?;
             }
         }
-        TurnKind::Face => face(&mut ctx, &part, depth, &mut levels)?,
+        TurnKind::Face => {
+            if !params.sections.is_empty() {
+                push_note(&mut ctx.warnings, "facing has no contour to cut in sections: the sections are not used".to_owned());
+            }
+            face(&mut ctx, &part, depth, &mut levels)?
+        }
     }
     // The tool leaves at the safe radius.
     ctx.retract();

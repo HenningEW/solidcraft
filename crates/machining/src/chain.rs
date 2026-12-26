@@ -87,7 +87,7 @@ impl Chain {
     }
 }
 
-fn pieces_of(chain: &Chain, tol: f64) -> Result<Vec<Piece>> {
+pub(crate) fn pieces_of(chain: &Chain, tol: f64) -> Result<Vec<Piece>> {
     let mut out = Vec::new();
     for seg in &chain.segs {
         match *seg {

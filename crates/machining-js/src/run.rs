@@ -168,7 +168,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
                     c(center.x - from.x), c(center.y - from.y), arc_sweep(from, to, center, ccw)
                 ]));
             }
-            Move::ArcXz { .. } => {
+            Move::ArcXz { .. } | Move::Thread { .. } => {
                 return Err(CamError::Unsupported(format!("operation `{}` is a turning path: a lathe post writes it, a milling post has no G2/G3 for the X/Z plane", op.name)));
             }
             Move::Dwell { seconds } => {

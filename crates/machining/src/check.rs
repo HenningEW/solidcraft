@@ -67,7 +67,7 @@ pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
                     return fail(i, "a rapid goes down into material that has not been cut");
                 }
             }
-            Move::ArcXz { .. } => return fail(i, "a turning path is not a milling path: it is checked by its own planner"),
+            Move::ArcXz { .. } | Move::Thread { .. } => return fail(i, "a turning path is not a milling path: it is checked by its own planner"),
             Move::Feed { to, feed } => {
                 if pos.is_none() {
                     return fail(i, "the path must start with a rapid");

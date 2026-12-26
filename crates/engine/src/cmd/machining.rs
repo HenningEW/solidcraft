@@ -70,7 +70,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
          lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
          `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom (required unless cut given); stepdown?; \
-         feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
+         feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through); sections? (contour and chamfer: stretches of the part's contour at another feed: [{from?, to? (mm along the contour) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope in the direction of travel), feed: {mode: absolute|percent, value}}]; the feed changes at the start of a stretch)",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
         "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
@@ -729,6 +729,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
                 params.stock_to_leave_axial = v;
             }
             contour_options(cmd, p, &mut params)?;
+            params.sections = parse_sections(cmd, p)?;
             if params.passes > 1 && params.pass_step.is_none() {
                 params.pass_step = Some(Expr::new(format!("{} mm", tool.stepover.unwrap_or(tool.diameter * 0.25))));
             }
@@ -813,6 +814,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             if let Some(v) = expr(p, "tolerance") {
                 params.tolerance = v;
             }
+            params.sections = parse_sections(cmd, p)?;
             warnings.extend(chamfer_angle_warning(s, &tool, &params));
             CamOperation::Chamfer { name: name.clone(), tool: tool_n, geometry, params, cut, spindle_rpm, coolant }
         }
@@ -1433,19 +1435,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(note) = thin_rough(s, &setup, op, &mut built) {
             notes.push(note);
         }
-        let coolant: Coolant = match op {
-            CamOperation::Contour { coolant, .. }
-            | CamOperation::Pocket { coolant, .. }
-            | CamOperation::Adaptive { coolant, .. }
-            | CamOperation::Rough { coolant, .. }
-            | CamOperation::Face { coolant, .. }
-            | CamOperation::Drill { coolant, .. }
-            | CamOperation::Chamfer { coolant, .. }
-            | CamOperation::Thread { coolant, .. }
-            | CamOperation::TurnFace { coolant, .. }
-            | CamOperation::TurnRough { coolant, .. }
-            | CamOperation::TurnFinish { coolant, .. } => *coolant,
-        };
+        let coolant: Coolant = op.coolant();
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
         // Up to the next operation's clearance before the way to it.
         if let (Some(last), Some(height)) = (program.operations.last_mut(), built.path.start_height()) {
@@ -1937,6 +1927,15 @@ fn engine_lead(s: &Session, lead: &CamLead, key: &str) -> std::result::Result<Le
 }
 
 /// The lead-in, lead-out, overlap, compensation and edge-side settings of `machining.op.contour`.
+/// The `sections` of a contour or chamfer: stretches of the part's contour with another feed (`from`/`to` mm along
+/// the contour, or `piece_from`/`piece_to`, or `angle_from`/`angle_to` degrees; `feed: {mode: absolute|percent, value}`).
+fn parse_sections(cmd: &str, p: &Value) -> Result<Vec<solidcraft_doc::machining::CamTurnSection>> {
+    let Some(v) = p.get("sections").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let list: Vec<solidcraft_doc::machining::CamTurnSection> = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`sections`: {e}")))?;
+    solidcraft_doc::machining::validate_sections(&list, false).map_err(|e| bad(cmd, e.to_string()))?;
+    Ok(list)
+}
+
 fn contour_options(cmd: &str, p: &Value, params: &mut CamContourParams) -> Result<()> {
     fn kind(cmd: &str, key: &str, v: &str) -> Result<CamLeadKind> {
         match v {
@@ -2086,7 +2085,13 @@ fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         // Worked out with its path ([`Built::rpm`]).
         CamOperation::Rough { .. } => None,
         // Constant surface speed on a lathe: the post writes G96 with the cutting speed.
-        CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => None,
+        CamOperation::TurnFace { .. }
+        | CamOperation::TurnRough { .. }
+        | CamOperation::TurnFinish { .. }
+        | CamOperation::TurnGroove { .. }
+        | CamOperation::TurnPart { .. }
+        | CamOperation::TurnDrill { .. }
+        | CamOperation::TurnThread { .. } => None,
     };
     rpm.or(tool.spindle_rpm).unwrap_or(6000.0)
 }
@@ -2174,6 +2179,7 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
     let mut built = Built { path, cycles, ..Built::default() };
     limit_path(s, setup, op, &mut built)?;
     built.path = chip_feed(s, setup, op, std::mem::take(&mut built.path), &mut warnings);
+    built.path = section_feeds(s, setup, op, std::mem::take(&mut built.path), &mut warnings)?;
     warnings.extend(slot_warning(s, setup, op, &built.path));
     built.warnings.extend(warnings);
     Ok(built)
@@ -2271,6 +2277,62 @@ fn chip_feed(s: &Session, setup: &CamSetup, op: &CamOperation, mut path: solidcr
         warnings.push("automatic feed: the roughness of the wall sets the feed per tooth".into());
     }
     path
+}
+
+/// The sections of a contour or chamfer operation: stretches of the part's contour cut at another feed. The
+/// stretches are measured on the part's contour (the picked edges or the outline of the picked regions), not on
+/// the path; the feed is a value or a percentage of the feed the move had (after the automatic feed). A value above
+/// what the machine or the tool's cutting data allows is reported, not changed.
+fn section_feeds(s: &Session, setup: &CamSetup, op: &CamOperation, path: solidcraft_machining::Toolpath, warnings: &mut Vec<String>) -> std::result::Result<solidcraft_machining::Toolpath, String> {
+    let sections = match op {
+        CamOperation::Contour { params, .. } => &params.sections,
+        CamOperation::Chamfer { params, .. } => &params.sections,
+        _ => return Ok(path),
+    };
+    if sections.is_empty() {
+        return Ok(path);
+    }
+    let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
+    let list = super::machining_turn_ops::sections_of(s, sections, 1.0e6)?;
+    let contour = match (op, op.mill_geometry()) {
+        (CamOperation::Contour { .. }, CamGeometry::Edges { edges }) => solidcraft_machining::section_feed::ContourRef::from_chains(&resolve_chains(s, setup, edges)?, 0.01),
+        (_, CamGeometry::Holes { .. }) => return Err("sections are not available for holes: they are cut by one feed".into()),
+        _ => solidcraft_machining::section_feed::ContourRef::from_regions(&resolve_geometry(s, setup, op.mill_geometry())?, 0.01),
+    }
+    .map_err(|e| e.to_string())?;
+    let plunge = eval_len(s, &op.mill_cut().plunge_feed, "plunge_feed")?;
+    let cutting = eval_len(s, &op.mill_cut().feed, "feed")?;
+    let mut feeds: Vec<f64> = path
+        .moves
+        .iter()
+        .filter_map(|m| match *m {
+            solidcraft_machining::Move::Feed { feed, .. } | solidcraft_machining::Move::Arc { feed, .. } => Some(feed),
+            _ => None,
+        })
+        .filter(|f| (f - plunge).abs() > 1e-6 || (plunge - cutting).abs() < 1e-6)
+        .collect();
+    feeds.sort_by(f64::total_cmp);
+    feeds.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let (path, applied) = solidcraft_machining::section_feed::apply(&path, &contour, &list, &feeds).map_err(|e| e.to_string())?;
+    for i in &applied.unused {
+        warnings.push(format!("section {i} holds no cutting move: it changes nothing (check its range on the contour, {:.2} mm long)", contour.size().0));
+    }
+    if let Some((i, high)) = applied.highest {
+        let rpm = op_spindle(op, tool);
+        let data = tool.feed.or_else(|| tool.feed_per_tooth.map(|f| f * f64::from(tool.flutes.max(1)) * rpm));
+        if let Some(max) = super::machining_rough::machine(setup).0.max_feed
+            && high > max + 1e-9
+        {
+            warnings.push(format!("section {i} runs at {high:.0} mm/min, above the machine's {max:.0} mm/min"));
+        }
+        if let Some(d) = data
+            && high > d * 1.0001
+            && high > cutting * 1.0001
+        {
+            warnings.push(format!("section {i} runs at {high:.0} mm/min, above the tool's cutting data of {d:.0} mm/min"));
+        }
+    }
+    Ok(path)
 }
 
 /// A warning when a pocket or contour runs with the whole cutter in the material: what is asked of it
@@ -2395,7 +2457,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             heights.bottom = heights.top;
             chamfer(&regions, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())
         }
-        CamOperation::Drill { .. } | CamOperation::Rough { .. } | CamOperation::Thread { .. } | CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => Err("planned above".into()),
+        _ => Err("planned above".into()),
     };
     if bosses > 0 {
         warnings.push(format!("something stands on a picked face in {bosses} places: its foot is not cut along (pick those faces or edges to machine around it)"));
@@ -2549,6 +2611,7 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
         let feed = match mv {
             Move::Rapid { .. } => 0.0,
             Move::Feed { feed, .. } | Move::Arc { feed, .. } | Move::ArcXz { feed, .. } => feed.max(1.0),
+            Move::Thread { lead, .. } => lead.max(0.001),
             _ => 1.0,
         };
         // Marks the last point of `out` as the end of a line, when the post writes one.
@@ -2793,6 +2856,18 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             }),
             CamOperation::TurnFinish { name, tool, params, coolant } => json!({
                 "type": "turn_finish", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnGroove { name, tool, params, coolant } => json!({
+                "type": "turn_groove", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnPart { name, tool, params, coolant } => json!({
+                "type": "turn_part", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnDrill { name, tool, params, coolant } => json!({
+                "type": "turn_drill", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnThread { name, tool, params, coolant } => json!({
+                "type": "turn_thread", "name": name, "tool": tool, "params": params, "coolant": coolant,
             }),
         }).collect::<Vec<_>>(),
     })
@@ -3710,5 +3785,47 @@ mod tests {
         // A saved design opens with its picks and plans the same.
         let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
         assert_eq!(cold.doc.machining.setup("ZY").unwrap().wcs_picks, s.doc.machining.setup("ZY").unwrap().wcs_picks);
+    }
+
+    #[test]
+    fn a_stretch_of_a_contour_or_chamfer_runs_at_its_own_feed() {
+        let mut s = Session::default();
+        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 3}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 1, "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
+        // 10 to 30 mm along the part's contour at half the feed, the first 5 mm at 700 mm/min.
+        let r = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "bottom": -3, "stepdown": 3,
+                   "sections": [{"from": 10, "to": 30, "feed": {"mode": "percent", "value": 50}}, {"from": 0, "to": 5, "feed": {"mode": "absolute", "value": 700}}]}),
+        );
+        assert!(r["warnings"].as_array().is_none_or(|w| w.iter().all(|x| !x.as_str().unwrap_or("").contains("section"))), "{r}");
+        let code = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        let text = code["code"].as_str().unwrap();
+        assert!(text.contains("F300") && text.contains("F700") && text.contains("F600"), "{text}");
+        assert!(text.find("F700").unwrap() < text.find("F300").unwrap(), "the first stretch comes before the second: {text}");
+        // The stretches belong to the part's contour, not to the path: the feed on the same stretch is the same at the other side passes and the readback keeps within.
+        assert!(code["readback"]["within"].as_bool().unwrap());
+        // A stretch beyond the contour, a direction, and a bad feed are refused (the plan shows the error).
+        for sections in [json!([{"from": 400, "to": 500, "feed": {"mode": "percent", "value": 50}}]), json!([{"from": 0, "to": 5, "direction": "backward"}]), json!([{"from": 0, "to": 5, "feed": {"mode": "percent", "value": 0}}])] {
+            let e = s.execute("machining.op.contour", &json!({"setup": "Top", "name": "Bad", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "bottom": -3, "sections": sections}));
+            let refused = e.is_err() || {
+                let t = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+                t["operations"].as_array().unwrap().iter().any(|o| o["name"] == "Bad" && o.get("error").is_some())
+            };
+            assert!(refused, "{sections}");
+            if let Some(setup) = s.doc_mut().machining.setup_mut("Top") {
+                setup.operations.retain(|o| o.name() != "Bad");
+            }
+        }
+        // The chamfer takes the same sections: pieces 0 and 1 of the outline (its first two edges) at 40 % of the feed.
+        run(&mut s, "machining.tool.define", json!({"number": 2, "kind": "chamfer_mill", "diameter": 10, "flute_length": 5, "tip_angle": 90, "tip_diameter": 1, "spindle_rpm": 8000, "feed": 500, "plunge_feed": 200}));
+        run(
+            &mut s,
+            "machining.op.chamfer",
+            json!({"setup": "Top", "name": "Edge", "tool": 2, "outer": [[0,0],[40,0],[40,30],[0,30]], "side": "outside", "width": 0.5, "sections": [{"piece_from": 0, "piece_to": 1, "feed": {"mode": "percent", "value": 40}}]}),
+        );
+        let code = run(&mut s, "machining.post", json!({"setup": "Top"}));
+        assert!(code["code"].as_str().unwrap().contains("F200"), "40 % of 500: {}", code["code"]);
     }
 }

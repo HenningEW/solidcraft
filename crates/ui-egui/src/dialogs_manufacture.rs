@@ -767,7 +767,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         }
         CamOperation::Chamfer { spindle_rpm, coolant, .. } => (OpKind::Chamfer, spindle_rpm, coolant),
         CamOperation::Thread { spindle_rpm, coolant, .. } => (OpKind::Thread, spindle_rpm, coolant),
-        CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
+        _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
     };
     let mut c = Operation {
         kind,
@@ -939,7 +939,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             c.drill.same_diameter = seeds.iter().any(|s| s.same_diameter) || seeds.is_empty();
         }
         // Returned above: a lathe operation is not edited in a milling window.
-        CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => {}
+        _ => {}
     }
     // The tool the operation uses is the design's own copy; a library tool of that number that
     // differs is offered below it.

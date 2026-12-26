@@ -232,7 +232,7 @@ pub(crate) fn trochoidal(region: &Region2, r: f64, angle: f64, params: &ClearPar
                 center.y = -center.y;
                 *ccw = !*ccw;
             }
-            Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } | Move::ArcXz { .. } => {}
+            Move::Dwell { .. } | Move::Compensate { .. } | Move::Spindle { .. } | Move::ArcXz { .. } | Move::Thread { .. } => {}
         }
     }
     Ok(Toolpath { moves })
