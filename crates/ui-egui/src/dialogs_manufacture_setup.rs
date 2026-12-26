@@ -1045,4 +1045,90 @@ mod tests {
         assert_eq!(again.orient, 1);
         assert_eq!((inputs[Z_IN].items.len(), inputs[X_IN].items.len(), inputs[Y_IN].items.len()), (1, 1, 0));
     }
+
+    /// Runs the window's commands and returns the setup they made or changed.
+    fn store(h: &mut Harness, c: &Setup, inputs: &[SelInput]) -> solidcraft_engine::doc::machining::CamSetup {
+        for (id, params) in commands(&h.app, c, inputs).unwrap() {
+            h.app.run(&id, params).unwrap();
+        }
+        h.app.session.doc.machining.setups[0].clone()
+    }
+
+    /// A cylinder, a tube and a cylinder around the model: the setup keeps the kind and the sizes the
+    /// expressions give, the box is the square about the axis through the middle of the model's box
+    /// (the 40 × 30 × 10 block's middle is x 20, y 15), and a reopened window shows them.
+    #[test]
+    fn manufacture_setup_window_makes_round_stock() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        let (kind, inputs) = open(&h.app).unwrap();
+        let mut c = setup_window(kind);
+        // The default diameter holds the part's diagonal (50) plus 2 mm, the length its height plus 1.
+        assert_eq!((c.diameter.as_str(), c.length.as_str()), ("52 mm", "11 mm"));
+        c.stock_mode = STOCK_CYLINDER;
+        c.diameter = "30 mm + 6 mm".into();
+        c.length = "55".into();
+        let setup = store(&mut h, &c, &inputs);
+        assert_eq!(setup.stock_spec, CamStock::Cylinder { diameter: 36.0, height: 55.0 });
+        let stock = setup.stock.unwrap();
+        assert_eq!((stock.min, stock.max), ([2.0, -3.0, 0.0], [38.0, 33.0, 55.0]));
+        let reopened = setup_window(open(&h.app).unwrap().0);
+        assert_eq!((reopened.stock_mode, reopened.diameter.as_str(), reopened.length.as_str()), (STOCK_CYLINDER, "36 mm", "55 mm"));
+
+        // A tube needs a bore smaller than its outer diameter.
+        let mut tube = reopened;
+        tube.stock_mode = STOCK_TUBE;
+        tube.bore = "36 mm".into();
+        assert!(commands(&h.app, &tube, &inputs).is_err());
+        tube.bore = "12 mm".into();
+        let setup = store(&mut h, &tube, &inputs);
+        assert_eq!(setup.stock_spec, CamStock::Tube { outer_diameter: 36.0, inner_diameter: 12.0, height: 55.0 });
+        let reopened = setup_window(open(&h.app).unwrap().0);
+        assert_eq!((reopened.stock_mode, reopened.bore.as_str()), (STOCK_TUBE, "12 mm"));
+
+        // Around the model: the half diagonal of the box is 25, plus 2 mm: reach 27 about (20, 15).
+        let mut round = reopened;
+        round.stock_mode = STOCK_ROUND;
+        (round.radial, round.front, round.back) = ("2 mm".into(), "1 mm".into(), "3 mm".into());
+        let setup = store(&mut h, &round, &inputs);
+        assert_eq!(setup.stock_spec, CamStock::RelativeCylinder { radial_offset: 2.0, front_offset: 1.0, back_offset: 3.0, round_up: 0.0 });
+        let stock = setup.stock.unwrap();
+        assert_eq!((stock.min, stock.max), ([-7.0, -12.0, -3.0], [47.0, 42.0, 11.0]));
+        // Hostile values are refused with the field named.
+        for bad in ["0", "-4 mm", "abc", ""] {
+            let mut c = setup_window(open(&h.app).unwrap().0);
+            c.stock_mode = STOCK_CYLINDER;
+            c.diameter = bad.into();
+            assert!(commands(&h.app, &c, &inputs).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The holder goes into the setup with its kind, end and sizes, a reopened window shows it, switching it
+    /// off clears it, and zero or unreadable sizes are refused.
+    #[test]
+    fn manufacture_setup_window_sets_the_workholding() {
+        use solidcraft_machining::workholding::{HoldEnd, HoldKind, Workholding};
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        let (kind, inputs) = open(&h.app).unwrap();
+        let mut c = setup_window(kind);
+        assert!(!c.hold, "no holder until asked for");
+        assert!(store(&mut h, &c, &inputs).workholding.is_none());
+        c.hold = true;
+        (c.hold_kind, c.hold_end) = (1, 1);
+        (c.hold_length, c.hold_diameter, c.hold_body) = ("10 mm + 5 mm".into(), "60 mm".into(), "0 mm".into());
+        let setup = store(&mut h, &c, &inputs);
+        assert_eq!(setup.workholding, Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, body_length: 0.0 }));
+        let reopened = setup_window(open(&h.app).unwrap().0);
+        assert_eq!((reopened.hold, reopened.hold_kind, reopened.hold_end), (true, 1, 1));
+        assert_eq!((reopened.hold_length.as_str(), reopened.hold_diameter.as_str(), reopened.hold_body.as_str()), ("15 mm", "60 mm", "0 mm"));
+        for (length, diameter, body) in [("0 mm", "60 mm", "0 mm"), ("15 mm", "x", "0 mm"), ("15 mm", "60 mm", "-1 mm")] {
+            let mut bad = reopened.clone();
+            (bad.hold_length, bad.hold_diameter, bad.hold_body) = (length.into(), diameter.into(), body.into());
+            assert!(commands(&h.app, &bad, &inputs).is_err(), "{length} {diameter} {body}");
+        }
+        let mut off = reopened;
+        off.hold = false;
+        assert!(store(&mut h, &off, &inputs).workholding.is_none(), "switched off");
+    }
 }
