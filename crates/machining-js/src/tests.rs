@@ -3,13 +3,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
 use solidcraft_machining::{
-    ContourParams, Coolant, Cut, Feeds, Heights, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
+    ContourParams, Coolant, Cut, Feeds, Heights, LatheSpindle, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
 };
 
 use super::*;
 
 /// The posts that ship as files in `assets/machining/posts/`; nothing is compiled in.
 const SHIPPED: [&str; 5] = ["linuxcnc", "grbl", "mach3", "haas", "haas-classic"];
+/// The lathe posts that ship beside them: they write turning programs only.
+const SHIPPED_LATHE: [&str; 2] = ["haas-lathe", "sinumerik-iso-turn"];
 
 fn bundled_source(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machining/posts").join(format!("{name}.js"));
@@ -109,6 +111,11 @@ fn shipped_posts_load_and_describe_themselves() {
         assert!(!info.name.is_empty() && !info.description.is_empty());
         assert_eq!(info.units, Units::Mm);
         assert_eq!(info.comment, Some(CommentDelimiters { open: "(".into(), close: ")".into() }));
+        assert!(!info.lathe, "{name}");
+    }
+    for name in SHIPPED_LATHE {
+        let info = bundled(name).info().clone();
+        assert!(!info.name.is_empty() && !info.description.is_empty() && info.lathe, "{name}");
     }
     let info = bundled("linuxcnc").info().clone();
     assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals), ("LinuxCNC", "ngc", 3));
@@ -910,4 +917,179 @@ fn a_post_reads_a_turning_tool_and_its_place() {
     "#;
     let text = text_of(&JsPost::load(&src).unwrap(), &program);
     assert!(text.contains("drill turning=false T=2/undefined"), "{text}");
+}
+
+
+// ---- lathe posts -----------------------------------------------------------------------------------
+
+fn tip(r: f64, z: f64) -> Vec3 {
+    Vec3::new(r, 0.0, z)
+}
+
+fn turn_tool(number: u32, station: u32) -> Tool {
+    let mut t = Tool::new(number, ToolKind::TurningTool, 10.0, 10.0);
+    t.station = Some(station);
+    t
+}
+
+/// A bar turned to Ø40 with a 2 mm fillet at Z-30 (constant surface speed 200 m/min up to 3000 rev/min), then
+/// a thread of lead 1.5 on Ø22 at a fixed 800 rev/min with another tool.
+fn turning_program() -> Program {
+    let rough = Toolpath {
+        moves: vec![
+            Move::Rapid { to: tip(22.0, 2.0) },
+            Move::Rapid { to: tip(20.0, 2.0) },
+            Move::Feed { to: tip(20.0, -30.0), feed: 0.25 },
+            Move::ArcXz { to: tip(22.0, -32.0), center: v(22.0, -30.0), ccw: true, feed: 0.2 },
+            Move::ArcXz { to: tip(20.0, -34.0), center: v(20.0, -32.0), ccw: false, feed: 0.2 },
+            Move::Rapid { to: tip(23.0, -34.0) },
+            Move::Rapid { to: tip(23.0, 2.0) },
+        ],
+    };
+    let thread = Toolpath {
+        moves: vec![
+            Move::Spindle { rpm: 800.0 },
+            Move::Rapid { to: tip(12.0, 3.0) },
+            Move::Rapid { to: tip(11.0, 3.0) },
+            Move::Thread { to: tip(11.0, -20.0), lead: 1.5 },
+            Move::Rapid { to: tip(13.0, -20.0) },
+            Move::Rapid { to: tip(13.0, 3.0) },
+        ],
+    };
+    Program {
+        name: "Welle".into(),
+        comment: String::new(),
+        work_offset: Some(1),
+        operations: vec![
+            Operation { name: "Schruppen".into(), tool: turn_tool(1, 1), spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))) },
+            Operation { name: "Gewinde".into(), tool: turn_tool(3, 3), spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()) },
+        ],
+    }
+}
+
+fn has(text: &str, line: &str) {
+    assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+}
+
+#[test]
+fn the_haas_lathe_post_writes_a_shaft_as_the_manual_does() {
+    let post = bundled("haas-lathe");
+    let program = turning_program();
+    let code = post.encode(&program).unwrap();
+    let text = &code.text;
+    for line in [
+        "%",
+        "O00001",
+        "G00 G18 G21 G40 G80 G99",
+        "G54",
+        "M5",
+        "G53 X0",
+        "G53 Z0",
+        "T0101",
+        "G50 S3000",
+        "G96 S200 M3",
+        "M8",
+        "G0 X44 Z2",
+        "X40",
+        "G1 Z-30 F0.25",
+        // From (20, -30) to (22, -32) about (22, -30): the angle from +X towards +Z grows: G2, I the radius distance.
+        "G2 X44 Z-32 I2 K0 F0.2",
+        // The way back out, from (22, -32) to (20, -34) about (20, -32): G3.
+        "G3 X40 Z-34 I-2 K0",
+        "T0303",
+        "G97 S800 M3",
+        "G32 X22 Z-20 F1.5",
+        "M30",
+    ] {
+        has(text, line);
+    }
+    assert!(text.lines().last() == Some("%"));
+    let rb = readback(text, &program, &post.readback_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+    // Radius programming: X is the radius, the read-back needs the property to know.
+    let mut props = Map::new();
+    props.insert("diameterProgramming".into(), json!(false));
+    let radius = post.encode_with(&program, &props).unwrap();
+    has(&radius.text, "G0 X22 Z2");
+    has(&radius.text, "G32 X11 Z-20 F1.5");
+    let rb = readback(&radius.text, &program, &post.readback_post_with(&props)).unwrap();
+    assert!(rb.within(), "{rb:?}");
+    // Read as diameters, the radius program is far off: the check has teeth.
+    let wrong = readback(&radius.text, &program, &post.readback_post()).unwrap();
+    assert!(!wrong.within());
+    // Line numbers.
+    props = Map::new();
+    props.insert("lineNumberStep".into(), json!(10));
+    let numbered = post.encode_with(&program, &props).unwrap();
+    assert!(numbered.text.lines().any(|l| l == "N20 G00 G18 G21 G40 G80 G99" || l.starts_with("N10 ")), "{}", numbered.text);
+    assert!(readback(&numbered.text, &program, &post.readback_post()).unwrap().within());
+}
+
+#[test]
+fn the_haas_lathe_post_in_inch_writes_surface_feet_and_a_long_lead() {
+    let source = bundled_source("haas-lathe").replace("units: \"mm\"", "units: \"inch\"");
+    let post = JsPost::load(&source).unwrap();
+    let program = turning_program();
+    let text = post.encode(&program).unwrap().text;
+    has(&text, "G00 G18 G20 G40 G80 G99");
+    // 200 m/min = 656 ft/min; the lead 1.5 mm = 0.059055 in; the diameter 22 mm = 0.8661 in.
+    has(&text, "G96 S656 M3");
+    has(&text, "G32 X0.8661 Z-0.7874 F0.059055");
+    assert!(readback(&text, &program, &post.readback_post()).unwrap().within());
+}
+
+#[test]
+fn the_sinumerik_iso_post_writes_its_defaults_and_each_property_changes_one_code() {
+    let post = bundled("sinumerik-iso-turn");
+    let program = turning_program();
+    let text = post.encode(&program).unwrap().text;
+    for line in ["G291", "G18 G21 G40 G80 G95", "T0101", "G50 S3000", "G96 S200 M3", "G2 X44 Z-32 I2 K0 F0.25".replace("F0.25", "F0.2").as_str(), "G97 S800 M3", "G32 X22 Z-20 F1.5", "G290", "M30"] {
+        has(&text, line);
+    }
+    assert!(text.lines().any(|l| l.contains("NOT checked against the Siemens")), "{text}");
+    assert!(readback(&text, &program, &post.readback_post()).unwrap().within());
+    let mut props = Map::new();
+    props.insert("speedLimitCode".into(), json!("G92"));
+    props.insert("feedPerRevCode".into(), json!("G99"));
+    props.insert("threadCode".into(), json!("G33"));
+    props.insert("toolFormat".into(), json!("t1d1"));
+    props.insert("changePoint".into(), json!("g53"));
+    props.insert("isoMode".into(), json!(false));
+    let other = post.encode_with(&program, &props).unwrap().text;
+    for line in ["G92 S3000", "G18 G21 G40 G80 G99", "G33 X22 Z-20 F1.5", "T3 D3", "G53 X0"] {
+        has(&other, line);
+    }
+    assert!(!other.contains("G291"));
+    assert!(readback(&other, &program, &post.readback_post_with(&props)).unwrap().within());
+    props.insert("speedLimitCode".into(), json!("G51"));
+    assert!(post.encode_with(&program, &props).is_err());
+}
+
+#[test]
+fn lathe_posts_and_milling_posts_do_not_write_each_others_programs() {
+    for name in SHIPPED {
+        assert!(bundled(name).encode(&turning_program()).is_err(), "{name}");
+    }
+    for name in SHIPPED_LATHE {
+        assert!(bundled(name).encode(&machining_program()).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_machine_that_cannot_turn_or_hold_a_surface_speed_is_refused() {
+    use solidcraft_machining::{LatheCaps, Machine};
+    let post = bundled("haas-lathe");
+    let program = turning_program();
+    let mut machine = Machine::new("m", "Mill");
+    assert!(matches!(post.encode_for(&program, Some(&machine), &Map::new()), Err(CamError::Unsupported(_))));
+    machine.technologies.turning = true;
+    assert!(matches!(post.encode_for(&program, Some(&machine), &Map::new()), Err(CamError::Unsupported(_))));
+    machine.lathe = LatheCaps { constant_surface_speed: true, ..LatheCaps::default() };
+    assert!(post.encode_for(&program, Some(&machine), &Map::new()).is_ok());
+    // Constant surface speed without a limit is refused by the post, not written.
+    let mut open = program.clone();
+    if let Some(op) = open.operations.first_mut() {
+        op.lathe = Some(LatheSpindle::css(200.0, None));
+    }
+    assert!(post.encode(&open).is_err());
 }

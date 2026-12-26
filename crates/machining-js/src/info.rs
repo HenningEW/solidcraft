@@ -25,6 +25,10 @@ pub struct PostInfo {
     pub comment: Option<CommentDelimiters>,
     /// The default of every option, for the user to override.
     pub properties: Map<String, Value>,
+    /// A lathe post (`lathe: true`): it writes turning operations and only those.
+    pub lathe: bool,
+    /// Decimals of a feed per revolution (`feedDecimals`, 1 to 5, default 4), for the read-back of a lathe post.
+    pub feed_decimals: u8,
 }
 
 fn bad<T>(why: impl Into<String>) -> Result<T, CamError> {
@@ -114,6 +118,15 @@ impl PostInfo {
                 return bad(format!("the script defines no function `{needed}`"));
             }
         }
-        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties })
+        let lathe = match get("lathe") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return bad("`lathe` must be true or false"),
+        };
+        let feed_decimals = match get("feedDecimals") {
+            Some(v) => whole(v, "feedDecimals", 1, 5)? as u8,
+            None => 4,
+        };
+        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, feed_decimals })
     }
 }

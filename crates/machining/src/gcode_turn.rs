@@ -13,7 +13,7 @@ use cad_values::{Vec2, Vec3};
 
 use crate::coolant::Coolant;
 use crate::gcode::{number, plain, words};
-use crate::path::{Move, arc_sweep_xz};
+use crate::path::Move;
 use crate::post::{CommentStyle, LathePost, Post, Values, fill};
 use crate::program::Program;
 use crate::{CamError, Result, invalid};
@@ -472,9 +472,4 @@ pub fn parse_turn(text: &str, diameter: bool) -> Result<TurnRead> {
         pos = Some(to);
     }
     Ok(out)
-}
-
-/// The sweep of an arc as the parser reads it (for tests of the sense): see [`arc_sweep_xz`].
-pub(crate) fn sweep(from: Vec3, to: Vec3, center: Vec2, ccw: bool) -> f64 {
-    arc_sweep_xz(from, to, center, ccw)
 }

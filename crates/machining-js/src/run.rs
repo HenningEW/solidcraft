@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 use cad_values::Vec3;
-use solidcraft_machining::{CamError, CompMode, Move, Operation, Program, Tool, ToolKind, Units, arc_sweep, work_offset_code};
+use solidcraft_machining::{CamError, CompMode, Move, Operation, Program, Tool, ToolKind, Units, arc_sweep, arc_sweep_xz, work_offset_code};
 
 use crate::engine::{HOST, Sandbox};
 use crate::{Limits, PostInfo};
@@ -153,7 +153,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         let c = |v: f64| v / per;
         match *m {
             Move::Rapid { to } => moves.push(json!([0, c(to.x), c(to.y), c(to.z)])),
-            Move::Feed { to, feed } | Move::Arc { to, feed, .. } if !(feed > 0.0) || !feed.is_finite() => {
+            Move::Feed { to, feed } | Move::Arc { to, feed, .. } | Move::ArcXz { to, feed, .. } if !(feed > 0.0) || !feed.is_finite() => {
                 let _ = to;
                 return Err(unsafe_input(format!("operation `{}` has a feed that is not above 0", op.name)));
             }
@@ -168,8 +168,22 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
                     c(center.x - from.x), c(center.y - from.y), arc_sweep(from, to, center, ccw)
                 ]));
             }
-            Move::ArcXz { .. } | Move::Thread { .. } => {
-                return Err(CamError::Unsupported(format!("operation `{}` is a turning path: a lathe post writes it, a milling post has no G2/G3 for the X/Z plane", op.name)));
+            Move::ArcXz { to, center, ccw, feed } => {
+                let Some(from) = pos else { return Err(unsafe_input("an arc before the first positioning move".into())) };
+                if !center.x.is_finite() || !center.y.is_finite() || to.y.abs() > 1e-9 {
+                    return Err(unsafe_input(format!("operation `{}` has a turning arc with a centre that is not a finite number, or outside the X-Z plane", op.name)));
+                }
+                // [6, x, y, z, feed, centre X, centre Z, ccw, I (radius), K, sweep (from +X towards +Z)]
+                moves.push(json!([
+                    6, c(to.x), c(to.y), c(to.z), c(feed), c(center.x), c(center.y), u8::from(ccw),
+                    c(center.x - from.x), c(center.y - from.z), arc_sweep_xz(from, to, center, ccw)
+                ]));
+            }
+            Move::Thread { to, lead } => {
+                if !(lead > 0.0) || !lead.is_finite() || to.y.abs() > 1e-9 {
+                    return Err(unsafe_input(format!("operation `{}` has a thread whose lead is not above 0", op.name)));
+                }
+                moves.push(json!([7, c(to.x), c(to.y), c(to.z), c(lead)]));
             }
             Move::Dwell { seconds } => {
                 if !(seconds >= 0.0) || !seconds.is_finite() {
@@ -197,10 +211,19 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         }
     }
     let cycles = cycles_json(op, per)?;
-    let value = json!({
+    let mut value = json!({
         "index": index, "name": op.name, "cycles": cycles, "previousTool": previous, "tool": tool_json(&op.tool, per),
         "spindleRpm": op.spindle_rpm, "coolant": !op.coolant.is_off(), "coolantMode": op.coolant.key(), "moves": moves,
     });
+    // A turning operation: how its spindle runs. Cutting speed in m/min, and in the post's units (feet per minute for inch).
+    if let (Some(l), Some(map)) = (&op.lathe, value.as_object_mut()) {
+        let mut lathe = json!({"rpmLimit": l.rpm_limit});
+        if let (Some(v), Some(m)) = (l.css, lathe.as_object_mut()) {
+            m.insert("css".into(), json!(v));
+            m.insert("speed".into(), json!(if per == 1.0 { v } else { v / 0.3048 }));
+        }
+        map.insert("lathe".into(), without_nulls(lathe));
+    }
     serde_json::to_string(&value).map_err(|e| CamError::Invalid(e.to_string()))
 }
 
@@ -251,6 +274,16 @@ pub(crate) fn encode(
     };
     let offset = program.work_offset.unwrap_or(1);
     work_offset_code(offset)?;
+    if program.turns() {
+        if let Some(m) = machine {
+            if !m.technologies.turning {
+                return Err(CamError::Unsupported(format!("machine `{}` cannot turn: its technologies do not include turning", m.name)));
+            }
+            if program.operations.iter().any(|op| op.lathe.is_some_and(|l| l.css.is_some())) && !m.lathe.constant_surface_speed {
+                return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed (G96)", m.name)));
+            }
+        }
+    }
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
     let mut prog = json!({
         "name": program.name, "comment": program.comment, "workOffset": offset, "operationCount": program.operations.len(),

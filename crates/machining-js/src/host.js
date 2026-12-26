@@ -26,7 +26,7 @@
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -241,6 +241,8 @@
       comment: post.comment === undefined ? null : post.comment,
       decimals: post.decimals === undefined ? 3 : post.decimals,
       properties: post.properties === undefined ? {} : post.properties,
+      lathe: post.lathe === undefined ? null : post.lathe,
+      feedDecimals: post.feedDecimals === undefined ? null : post.feedDecimals,
       events: events,
     });
   }
@@ -267,7 +269,8 @@
       if (typeof defs[k] !== typeof H.cfg.props[k]) { throw new Error("post property `" + k + "` must be a " + typeof defs[k]); }
     });
     H.lines = []; H.bytes = 0;
-    H.tool = null; H.rpm = null; H.coolant = "off"; H.lastOp = null;
+    H.tool = null; H.rpm = null; H.coolant = "off"; H.lastOp = null; H.css = null;
+    H.lathe = post.lathe === true;
     var ln = post.lineNumbers;
     H.lineNo = ln ? ln.start : null;
     H.lineStep = ln ? ln.step : 1;
@@ -287,6 +290,11 @@
     delete op.moves;
     delete op.cycles;
     H.lastOp = op;
+    if (H.lathe !== !!op.lathe) {
+      throw new Error(H.lathe
+        ? "operation `" + op.name + "` is not a turning operation: this post writes lathe programs only"
+        : "operation `" + op.name + "` is a turning operation: this post writes milling programs (use a lathe post)");
+    }
     H.modals.forEach(function (m) { m.reset(); });
     call("onOperationStart", op);
     if (H.tool !== op.tool.number) {
@@ -294,10 +302,21 @@
       call("onToolChange", op.tool, op);
       H.tool = op.tool.number;
       H.rpm = null;
+      H.css = null;
     }
-    if (H.rpm !== op.spindleRpm) {
+    if (op.lathe && op.lathe.css !== undefined) {
+      // Constant surface speed: the speed and its limit are the state, not the rpm.
+      var key = op.lathe.speed + "/" + op.lathe.rpmLimit;
+      if (H.css !== key) {
+        need("onSpindleCss", "constant surface speed (G96)");
+        H.ev.onSpindleCss({ speed: op.lathe.speed, speedMetric: op.lathe.css, limit: op.lathe.rpmLimit }, op);
+        H.css = key;
+        H.rpm = null;
+      }
+    } else if (H.rpm !== op.spindleRpm) {
       call("onSpindle", op.spindleRpm, op);
       H.rpm = op.spindleRpm;
+      H.css = null;
     }
     if (H.coolant !== op.coolantMode) {
       if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
@@ -353,6 +372,7 @@
           need("onSpindle", "a spindle speed");
           H.ev.onSpindle(m[1], H.lastOp);
           H.rpm = m[1];
+          H.css = null;
         }
         continue;
       }
@@ -369,6 +389,16 @@
         mv.type = "linear"; mv.feed = m[4];
         need("onLinear", "a cutting move");
         H.ev.onLinear(mv);
+      } else if (t === 6) {
+        // A turning arc in the X-Z plane: x is the radius, i and k the centre from the start (i a radius).
+        mv.type = "turnArc"; mv.feed = m[4]; mv.cx = m[5]; mv.cz = m[6]; mv.ccw = m[7] === 1;
+        mv.i = m[8]; mv.k = m[9]; mv.sweep = m[10]; mv.plane = "ZX";
+        need("onTurnArc", "a turning arc");
+        H.ev.onTurnArc(mv);
+      } else if (t === 7) {
+        mv.type = "thread"; mv.lead = m[4]; mv.feed = m[4];
+        need("onThread", "a thread");
+        H.ev.onThread(mv);
       } else {
         mv.type = "arc"; mv.feed = m[4]; mv.cx = m[5]; mv.cy = m[6]; mv.ccw = m[7] === 1;
         mv.i = m[8]; mv.j = m[9]; mv.sweep = m[10]; mv.plane = "XY";

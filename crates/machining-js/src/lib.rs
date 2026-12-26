@@ -109,7 +109,7 @@ mod info;
 mod run;
 
 use serde_json::{Map, Value};
-use solidcraft_machining::{CamError, MachineCode, MachineOutput, Post, Program};
+use solidcraft_machining::{CamError, LathePost, MachineCode, MachineOutput, Post, Program};
 
 pub use info::{CommentDelimiters, PostInfo};
 
@@ -198,12 +198,26 @@ impl JsPost {
     /// toolpaths. The JS post must write the motion in the dialect `readback` reads: absolute
     /// `G0` to `G3` with `X Y Z I J F` and `G4 P` in seconds.
     pub fn readback_post(&self) -> Post {
+        self.readback_post_with(&Map::new())
+    }
+
+    /// As [`JsPost::readback_post`] with the properties of the run: a lathe post reads the
+    /// property `diameterProgramming` (default true) to know whether its X words are diameters.
+    pub fn readback_post_with(&self, properties: &Map<String, Value>) -> Post {
         let mut post = Post::rs274();
         post.name = self.info.name.clone();
         post.extension = self.info.extension.clone();
         post.units = self.info.units;
         post.decimals = self.info.decimals;
         post.line_numbers = self.info.line_numbers;
+        if self.info.lathe {
+            let diameter = properties
+                .get("diameterProgramming")
+                .or_else(|| self.info.properties.get("diameterProgramming"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            post.lathe = Some(LathePost { diameter, feed_decimals: self.info.feed_decimals, ..LathePost::fanuc() });
+        }
         post
     }
 }
