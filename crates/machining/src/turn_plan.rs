@@ -199,12 +199,16 @@ enum PMove {
     Arc { to: Vec2, center: Vec2, ccw: bool, feed: f64 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Entry {
     /// From the safe radius straight down.
     Vertical,
     /// Along the axis from the air in front of the stock.
     Front,
+    /// Straight down to `y` (cleared by earlier passes), then at `feed` into the cut.
+    Plunge { y: f64, feed: f64 },
+    /// From the air in front of the stock to where the nose touches its front, then at `feed` to the start.
+    FrontCut { feed: f64 },
 }
 
 struct Ctx<'a> {
@@ -221,6 +225,8 @@ struct Ctx<'a> {
     y_low: f64,
     /// Where the tool may cut along x: the stock less what is held.
     win: (f64, f64),
+    /// The largest x of the nose centre: the held end of the stock, or (no hold set) 20 mm beyond its end.
+    x_end: f64,
     y_safe: f64,
     moves: Vec<PMove>,
     pos: Option<Vec2>,
@@ -284,12 +290,41 @@ impl Ctx<'_> {
             self.rapid(Vec2::new(p.x, safe));
         }
         let xe = match entry {
-            Entry::Vertical => to.x,
-            Entry::Front => (self.sx.0 - self.params.clearance).min(to.x),
+            Entry::Vertical | Entry::Plunge { .. } => to.x,
+            Entry::Front | Entry::FrontCut { .. } => (self.sx.0 - self.rho - self.params.clearance).min(to.x),
         };
         self.rapid(Vec2::new(xe, safe));
+        if let Entry::Plunge { y, feed } = entry
+            && y > to.y + 1e-9
+        {
+            self.rapid(Vec2::new(xe, y));
+            self.feed(to, feed);
+            return;
+        }
         self.rapid(Vec2::new(xe, to.y));
+        if let Entry::FrontCut { feed } = entry {
+            let touch = (self.sx.0 - self.rho - 0.1).min(to.x);
+            self.rapid(Vec2::new(touch, to.y));
+            if to.x > touch + 1e-9 {
+                self.feed(to, feed);
+            }
+            return;
+        }
         self.rapid(to);
+    }
+
+    /// A run that starts inside the stock is not entered from above by a rapid: from the front when it
+    /// starts near it, else down from the top of the stock at feed.
+    fn auto_entry(&self, start: Vec2, entry: Entry, f: f64) -> Entry {
+        let top = self.y_top + self.rho;
+        if entry != Entry::Vertical || start.y >= top - 1e-6 || start.x > self.sx.1 + self.rho {
+            return entry;
+        }
+        if start.x <= self.sx.0 + 3.0 * self.rho {
+            Entry::FrontCut { feed: 0.5 * f }
+        } else {
+            Entry::Plunge { y: top, feed: 0.5 * f }
+        }
     }
 
     /// Up to the safe radius.
@@ -301,10 +336,53 @@ impl Ctx<'_> {
         }
     }
 
+    /// The parts of the stretches at height `y` where the nose centre keeps its distance from the part
+    /// (the path's ceiling does not see a wall the chain does not hold, such as the end of a tube).
+    fn valid_stretches(&self, stretches: Vec<(f64, f64)>, y: f64) -> Vec<(f64, f64)> {
+        let ok = |x: f64| signed_dist(&self.shape, Vec2::new(x, y)) >= self.keep - 1e-6;
+        let mut out = Vec::new();
+        for (a, b) in stretches {
+            let n = (((b - a) / 0.1).ceil() as usize).clamp(1, 20000);
+            let mut start: Option<f64> = None;
+            for i in 0..=n {
+                let x = a + (b - a) * i as f64 / n as f64;
+                match (ok(x), start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(s0)) => {
+                        let prev = a + (b - a) * (i - 1) as f64 / n as f64;
+                        out.push((s0, prev));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s0) = start {
+                out.push((s0, b));
+            }
+        }
+        out
+    }
+
+    /// The height of the nose centre at `p.x` down to which the passes before have cleared the stock:
+    /// where the centre was `prev_d` from the part, the top of the stock for the first pass.
+    fn clear_y(&self, p: Vec2, prev_d: Option<f64>) -> f64 {
+        let top = self.y_top + self.rho;
+        let Some(d) = prev_d else { return top };
+        let mut y = p.y;
+        while y < top {
+            if signed_dist(&self.shape, Vec2::new(p.x, y)) >= d - 1e-6 {
+                // A little above, so the nose never grazes the surface the pass before left.
+                return (y + 0.1).min(top);
+            }
+            y += 0.05;
+        }
+        top
+    }
+
     /// Whether the nose centre may be at `q` on a lead or a link: clear of the part and, with the
     /// insert's limits followed, with the wedge free of it.
     fn allowed(&self, q: Vec2) -> bool {
-        if q.x > self.win.1 + 1e-6 || q.x < self.win.0 - self.params.clearance - 1e-6 {
+        if q.x > self.x_end + 1e-6 || q.x < self.win.0 - self.params.clearance - 1e-6 {
             return false;
         }
         // The nose centre does not cross the turning axis (its tip may, by the corner radius).
@@ -358,11 +436,19 @@ impl Ctx<'_> {
         } else {
             None
         };
+        // Where no lead fits (at the axis, say) a short step square to the contour from the air side
+        // stands in, so the tool never rapids onto the wall (or onto the rest the roughing left).
+        let step_in = leads && entry_shape.is_none() && lead_in.kind != LeadKind::None && allowed(p0 + n0 * FALLBACK_STEP);
+        let step_out = leads && exit_shape.is_none() && lead_out.kind != LeadKind::None && allowed(p1 + n1 * FALLBACK_STEP);
         for n in notes {
             push_note(&mut self.warnings, n);
         }
-        let start = entry_shape.as_ref().map_or(p0, |s| s.start);
+        let start = if step_in { p0 + n0 * FALLBACK_STEP } else { entry_shape.as_ref().map_or(p0, |s| s.start) };
+        let entry = self.auto_entry(start, entry, *f0);
         self.approach(start, entry);
+        if step_in {
+            self.feed(p0, 0.5 * *f0);
+        }
         if let Some(shape) = &entry_shape {
             let mut at = shape.start;
             for step in &shape.steps {
@@ -384,11 +470,17 @@ impl Ctx<'_> {
                 }
             }
         }
+        if step_out {
+            self.feed(p1 + n1 * FALLBACK_STEP, 0.5 * *f1);
+        }
         self.retract();
         self.runs += 1;
         Ok(())
     }
 }
+
+/// How far the short step square to the contour reaches where no lead fits (mm).
+const FALLBACK_STEP: f64 = 1.0;
 
 /// A section's settings over a stretch of the chain.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -783,8 +875,9 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
     if params.side == TurnSide::Inside && req.stock.r0 <= 0.0 {
         return invalid("boring needs a hole in the stock: give the stock an inner diameter (or drill first)");
     }
-    let y_safe = if params.side == TurnSide::Outside { y_top + params.clearance } else { (y_top + params.clearance).min(-0.2) };
     let rho = tt.wedge.rho;
+    // The nose is `clearance` away from the stock at the safe radius: its centre a corner radius further.
+    let y_safe = if params.side == TurnSide::Outside { y_top + rho + params.clearance } else { (y_top + rho + params.clearance).min(-0.2) };
     let mut ctx = Ctx {
         frame,
         shape,
@@ -797,6 +890,7 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         y_top,
         y_low,
         win,
+        x_end: if req.free_z.is_some() { win.1 } else { win.1 + 20.0 },
         y_safe,
         moves: Vec::new(),
         pos: None,
@@ -853,7 +947,9 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
     match params.kind {
         TurnKind::Finish | TurnKind::Rough => {
             let mut chain = part.chain(params.side, params.contour)?;
-            chain.trim_held(ctx.win.1);
+            if req.free_z.is_some() {
+                chain.trim_held(ctx.win.1);
+            }
             chain_length = chain.length();
             let set = resolve_sections(&chain, &params.sections)?;
             let base = ctx.cut.feed;
@@ -917,50 +1013,46 @@ fn finishing_pass(ctx: &mut Ctx, runs: &[Vec<El>], set: &[Piece1], base: f64, le
 }
 
 fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: &[Piece1], base: f64, depth: f64, levels: &mut Vec<f64>) -> Result<()> {
-    let _ = chain;
     let forward = ctx.params.direction == Dir::Forward;
-    let sgn = if forward { 1.0 } else { -1.0 };
     let all: Vec<El> = runs.iter().flatten().copied().collect();
+    let rho = ctx.rho;
     // The surface the nose leaves is `rho` below its centre: the passes are equal in it.
-    let y_bot = (runs.iter().map(|r| y_extremes(r)).fold(f64::INFINITY, f64::min) - ctx.rho).max(ctx.y_low);
+    let y_bot = (runs.iter().map(|r| y_extremes(r)).fold(f64::INFINITY, f64::min) - rho).max(ctx.y_low);
     if !(y_bot < ctx.y_top - 1e-6) {
         push_note(&mut ctx.warnings, "there is nothing to rough: the stock does not reach above the path".into());
         return finishing_pass(ctx, runs, set, base, true);
     }
+    let n = ((ctx.y_top - y_bot) / depth - 1e-9).ceil().max(1.0) as usize;
+    let step = (ctx.y_top - y_bot) / n as f64;
+    let plunge = 0.5 * base;
+    // The nose centre where the nose just touches the front of the stock.
+    let lo = ctx.win.0 - rho;
+    // And as far as the nose still touches the stock at its end.
+    let hi = (ctx.sx.1 + rho).min(ctx.x_end);
     match ctx.params.strategy {
         RoughStrategy::Longitudinal => {
-            let n = ((ctx.y_top - y_bot) / depth - 1e-9).ceil().max(1.0);
-            let step = (ctx.y_top - y_bot) / n;
-            let plunge = 0.5 * base;
-            for k in 1..=(n as usize) {
+            let back = ctx.params.retract.max(0.1);
+            for k in 1..=n {
                 let surface = ctx.y_top - step * k as f64;
                 levels.push(if ctx.params.side == TurnSide::Outside { surface } else { -surface });
-                let y = surface + ctx.rho;
-                let mut stretches = free_stretches(&all, y, ctx.win.0, ctx.win.1);
-                stretches.retain(|(a, b)| b - a > 1e-6);
+                let y = surface + rho;
+                // Where the pass before cut (its centre line): the nose touches the top of the stock for the first.
+                let prev = ctx.y_top - step * (k - 1) as f64 + rho;
+                let mut stretches = ctx.valid_stretches(free_stretches(&all, y, lo, hi), y);
+                // A stretch that begins beyond the end of the stock takes nothing off.
+                stretches.retain(|(a, b)| b - a > 1e-6 && *a < ctx.sx.1 - 1e-6);
                 if !forward {
                     stretches.reverse();
                 }
-                let prev = ctx.y_top - step * (k - 1) as f64 + if k > 1 { ctx.rho } else { 0.0 };
                 for (a, b) in stretches {
                     let (from, to) = if forward { (a, b) } else { (b, a) };
-                    // In from the air at the front of the stock, else down from above.
-                    let air = forward && (from - ctx.sx.0).abs() < 1e-6;
-                    if air {
-                        let xs = ctx.sx.0 - ctx.params.clearance;
-                        ctx.approach(Vec2::new(xs, y), Entry::Vertical);
-                    } else {
-                        let xs = from;
-                        ctx.retract();
-                        ctx.rapid(Vec2::new(xs, ctx.y_safe));
-                        ctx.rapid(Vec2::new(xs, prev + 0.0));
-                        ctx.feed(Vec2::new(xs, y), plunge);
-                    }
+                    // In from the air at the front of the stock, else down into the channel of the pass before.
+                    let air = forward && (from - lo).abs() < 1e-6;
+                    ctx.approach(Vec2::new(from, y), if air { Entry::Front } else { Entry::Plunge { y: prev, feed: plunge } });
                     ctx.feed(Vec2::new(to, y), base);
-                    // Back off: up, then back along the cut level.
-                    let up = Vec2::new(to, y + ctx.params.retract.max(0.1));
-                    ctx.rapid(up);
-                    let _ = sgn;
+                    // Back off along the channel just cut, then up.
+                    let sign = if forward { -1.0 } else { 1.0 };
+                    ctx.rapid(Vec2::new(to + sign * back, y));
                 }
                 ctx.retract();
             }
@@ -968,31 +1060,36 @@ fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: 
             finishing_pass(ctx, runs, set, base, true)?;
         }
         RoughStrategy::ContourParallel => {
-            let n = ((ctx.y_top - y_bot) / depth - 1e-9).ceil().max(1.0) as usize;
-            let step = (ctx.y_top - y_bot) / n as f64;
-            let base_d = ctx.rho + ctx.allowance();
+            let base_d = ctx.keep;
+            let top = ctx.y_top + rho;
+            let (x0, x1, y_low) = (lo, hi, ctx.y_low);
+            let mut prev_d: Option<f64> = None;
             for k in (1..=n).rev() {
                 let d = base_d + step * k as f64;
                 levels.push(step * k as f64);
                 let shifted = offset_runs(&ctx.shape, chain, d)?;
-                let (x0, x1) = ctx.win;
-                let y_top = ctx.y_top;
                 let mut parts: Vec<Vec<El>> = Vec::new();
                 for r in &shifted {
                     let (relieved, _) = relieve(r, &ctx.tool.wedge, ctx.params.relief, ctx.params.relief_offset);
                     parts.push(relieved);
                 }
-                let parts = clip(parts, Vec2::new(0.0, y_top), Vec2::new(1.0, y_top), &|p| y_top - p.y);
+                let parts = clip(parts, Vec2::new(0.0, top), Vec2::new(1.0, top), &|p| top - p.y);
                 let parts = clip(parts, Vec2::new(x0, 0.0), Vec2::new(x0, 1.0), &|p| p.x - x0);
                 let parts = clip(parts, Vec2::new(x1, 0.0), Vec2::new(x1, 1.0), &|p| x1 - p.x);
-                let y_low = ctx.y_low;
                 let parts = clip(parts, Vec2::new(0.0, y_low), Vec2::new(1.0, y_low), &|p| p.y - y_low);
                 let directed = directed_runs(&parts, set, ctx.params.direction, base);
                 for (elems, fwd) in directed {
                     let Some(p) = elems.first().map(|e| e.0.piece.start()) else { continue };
-                    let entry = if (p.x - ctx.sx.0).abs() < 1e-6 && p.y < ctx.y_top - 1e-6 { Entry::Front } else { Entry::Vertical };
+                    let entry = if p.y >= top - 1e-6 {
+                        Entry::Vertical
+                    } else if (p.x - x0).abs() < 1e-6 {
+                        Entry::Front
+                    } else {
+                        Entry::Plunge { y: ctx.clear_y(p, prev_d), feed: plunge }
+                    };
                     ctx.cut_run(&elems, fwd, false, entry)?;
                 }
+                prev_d = Some(d);
             }
             finishing_pass(ctx, runs, set, base, true)?;
         }
@@ -1000,8 +1097,10 @@ fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: 
     Ok(())
 }
 
+/// How far in front of a face the nose waits before it goes in (mm).
+const FACE_GAP: f64 = 0.1;
+
 fn face(ctx: &mut Ctx, part: &PartPlane, depth: f64, levels: &mut Vec<f64>) -> Result<()> {
-    let _ = part;
     let params = ctx.params;
     let frame = ctx.frame;
     // The face of the part: its end on the side away from the chuck (the least x).
@@ -1026,41 +1125,39 @@ fn face(ctx: &mut Ctx, part: &PartPlane, depth: f64, levels: &mut Vec<f64>) -> R
         push_note(&mut ctx.warnings, "there is nothing to face: the stock does not reach beyond the face".into());
         return Ok(());
     }
-    let forward = params.direction == Dir::Forward;
-    let (y_end, y_start) = match params.side {
-        TurnSide::Outside => (ctx.y_low, ctx.y_top),
-        TurnSide::Inside => (ctx.y_top, ctx.y_low),
-    };
     let rho = ctx.rho;
-    // Passes in x of the nose centre: the face is at the tip, `rho` in front of the centre.
-    let travel = x_f - x0 + allow * 0.0;
-    let n = (travel / depth - 1e-9).ceil().max(1.0);
-    let step = travel / n;
-    let f = ctx.cut.feed;
-    ctx.keep = 0.0;
-    let mut tip_x = x0;
-    let retract = ctx.params.retract.max(0.1);
-    for k in 1..=(n as usize) {
-        tip_x = x0 + step * k as f64;
-        let last = k == n as usize;
-        let target = if last { tip_x } else { tip_x + allow };
-        let xc = target - rho - if last { 0.0 } else { 0.0 };
-        levels.push(frame.cz * target);
-        if last {
-            break;
-        }
-        // Roughing pass at xc.
-        face_pass(ctx, xc, y_start, y_end, forward, f, retract);
+    let inside = params.side == TurnSide::Inside;
+    let mut from_air = params.direction == Dir::Forward;
+    if inside && !from_air {
+        push_note(&mut ctx.warnings, "a boring bar faces from the bore outwards only: the direction backward is not used".into());
+        from_air = true;
     }
+    // The nose centre runs between the rim or the axis side (`y_low`) and just above the stock (`y_air`).
+    // The nose goes past the end of its way (the axis, the rim), or the edge that leans from the face
+    // leaves a cone of `slab * tan(lean)` there (the last slab is at most one depth).
+    let wedge = ctx.tool.wedge;
+    let lean = if wedge.round || wedge.hi <= std::f64::consts::FRAC_PI_2 { 0.0 } else { (std::f64::consts::PI - wedge.hi).max(0.0) };
+    let over = (depth * det::sin(lean) / det::cos(lean)).min(rho) + 0.05;
+    let (y_low, y_air) = (ctx.y_low - over, ctx.y_top + rho + 0.05);
+    let f = ctx.cut.feed;
+    ctx.keep = rho;
+    // The levels of the roughing passes in the face's x: the last leaves `allow` on the face, the face itself is the last pass.
+    let travel = x_f - x0;
+    let rough_travel = if allow > 1e-9 { travel - allow } else { travel };
+    let n_rough = if allow > 1e-9 { (rough_travel / depth - 1e-9).ceil().max(0.0) as usize } else { ((travel / depth - 1e-9).ceil().max(1.0) as usize) - 1 };
+    let m = if allow > 1e-9 { n_rough.max(1) } else { n_rough + 1 };
+    let mut x_prev = x0;
+    for k in 1..=n_rough {
+        let x_k = if allow > 1e-9 { x0 + rough_travel * k as f64 / m as f64 } else { x0 + travel * k as f64 / m as f64 };
+        levels.push(frame.cz * x_k);
+        face_pass(ctx, x_prev, x_k - rho, y_low, y_air, from_air, f);
+        x_prev = x_k;
+    }
+    levels.push(frame.cz * x_f);
     // The last pass along the face, with the insert's limits: the wall rises 90° in order T.
     let xc = x_f - rho;
-    let shape = face_part(x_f, y_end, y_start);
-    ctx.shape = shape;
-    let (lo, hi) = if y_end < y_start { (y_end, y_start) } else { (y_start, y_end) };
-    let wall = vec![El { piece: Piece::Line { a: Vec2::new(xc + rho, lo), b: Vec2::new(xc + rho, hi) }, s0: 0.0, s1: hi - lo }];
-    let mut wall = wall;
-    // The nose centre runs `rho` in front of the wall.
-    wall[0].piece = Piece::Line { a: Vec2::new(xc, lo), b: Vec2::new(xc, hi) };
+    ctx.shape = face_part(x_f, y_low, ctx.y_top);
+    let wall = vec![El { piece: Piece::Line { a: Vec2::new(xc, y_low), b: Vec2::new(xc, y_air) }, s0: 0.0, s1: y_air - y_low }];
     let (path, notes) = relieve(&wall, &ctx.tool.wedge, params.relief, params.relief_offset);
     for n in &notes {
         push_note(
@@ -1073,50 +1170,50 @@ fn face(ctx: &mut Ctx, part: &PartPlane, depth: f64, levels: &mut Vec<f64>) -> R
         );
     }
     ctx.relief_notes.extend(notes);
-    let elems: Vec<(El, f64)> = if forward { path.iter().rev().map(|e| (e.reversed(), f)).collect() } else { path.iter().map(|e| (*e, f)).collect() };
-    ctx.keep = 0.0;
-    if let Some(first) = elems.first() {
-        // To the start of the face, at the stock's radius, then along it.
-        let p = first.0.piece.start();
-        ctx.retract();
-        ctx.rapid(Vec2::new(p.x - ctx.params.clearance.max(retract), ctx.y_safe));
+    let elems: Vec<El> = if from_air { path.iter().rev().map(El::reversed).collect() } else { path.clone() };
+    let Some(first) = elems.first() else { return Ok(()) };
+    let p = first.piece.start();
+    ctx.retract();
+    if from_air {
         ctx.rapid(Vec2::new(p.x, ctx.y_safe));
-        let drop = if forward { Vec2::new(p.x, p.y.max(ctx.y_top)) } else { p };
-        ctx.rapid(drop);
-        if !forward {
-            ctx.rapid(Vec2::new(p.x, p.y));
-        }
-        for (el, f) in &elems {
-            ctx.el_move(el, *f);
-        }
-        let _ = tip_x;
-        // Off the face and up.
-        if let Some(p) = ctx.pos {
-            ctx.rapid(Vec2::new(p.x - retract, p.y));
-        }
-        ctx.retract();
-        ctx.runs += 1;
+        ctx.rapid(p);
+    } else {
+        // In at the axis in front of the face the passes before left, then into the face.
+        let gate = Vec2::new(x_prev - rho - FACE_GAP, p.y);
+        ctx.rapid(Vec2::new(gate.x, ctx.y_safe));
+        ctx.rapid(gate);
+        ctx.feed(p, 0.5 * f);
     }
+    for el in &elems {
+        ctx.el_move(el, f);
+    }
+    // Off the face and up.
+    if let Some(end) = ctx.pos {
+        ctx.rapid(Vec2::new(end.x - ctx.params.retract.max(0.1), end.y));
+    }
+    ctx.retract();
+    ctx.runs += 1;
     Ok(())
 }
 
-fn face_pass(ctx: &mut Ctx, xc: f64, y_start: f64, y_end: f64, forward: bool, f: f64, retract: f64) {
+/// One roughing pass of a face at the nose centre `xc`: from the air side inwards or from the
+/// inner side outwards; `x_prev` is the face the pass before left.
+fn face_pass(ctx: &mut Ctx, x_prev: f64, xc: f64, y_low: f64, y_air: f64, from_air: bool, f: f64) {
+    let back = ctx.params.retract.max(0.1);
     ctx.retract();
     let safe = ctx.y_safe;
-    if forward {
-        // From outside in.
-        ctx.rapid(Vec2::new(xc - retract, safe));
+    if from_air {
         ctx.rapid(Vec2::new(xc, safe));
-        ctx.rapid(Vec2::new(xc, y_start + if y_start >= 0.0 { 0.5 } else { -0.5 }));
-        ctx.feed(Vec2::new(xc, y_end), f);
-        ctx.rapid(Vec2::new(xc - retract, y_end));
+        ctx.rapid(Vec2::new(xc, y_air));
+        ctx.feed(Vec2::new(xc, y_low), f);
+        ctx.rapid(Vec2::new(xc - back, y_low));
     } else {
-        // From the centre out: in at the centre, then out.
-        ctx.rapid(Vec2::new(xc - retract, safe));
-        ctx.rapid(Vec2::new(xc - retract, y_end));
-        ctx.feed(Vec2::new(xc, y_end), 0.5 * f);
-        ctx.feed(Vec2::new(xc, y_start), f);
-        ctx.rapid(Vec2::new(xc - retract, y_start));
+        let gate = x_prev - ctx.rho - FACE_GAP;
+        ctx.rapid(Vec2::new(gate, safe));
+        ctx.rapid(Vec2::new(gate, y_low));
+        ctx.feed(Vec2::new(xc, y_low), 0.5 * f);
+        ctx.feed(Vec2::new(xc, y_air), f);
+        ctx.rapid(Vec2::new(xc - back, y_air));
     }
     ctx.retract();
     ctx.runs += 1;
@@ -1124,7 +1221,7 @@ fn face_pass(ctx: &mut Ctx, xc: f64, y_start: f64, y_end: f64, forward: bool, f:
 
 /// Writes the plan: checks it, moves the centre to the imaginary tip and into work coordinates.
 fn finish_plan(ctx: Ctx, depth: f64, levels: Vec<f64>, chain_length: f64) -> Result<TurnPlan> {
-    let Ctx { frame, shape, tool, cut, params, rho, win, moves, mut warnings, relief_notes, runs, keep, .. } = ctx;
+    let Ctx { frame, shape, tool, cut, params, rho, x_end, moves, mut warnings, relief_notes, runs, keep, .. } = ctx;
     // The safety check: no cut into the part (unless the insert's limits are ignored on purpose) and none
     // into the held end.
     let check = params.relief != Relief::Ignore;
@@ -1139,11 +1236,11 @@ fn finish_plan(ctx: Ctx, depth: f64, levels: Vec<f64>, chain_length: f64) -> Res
             PMove::Feed(p, _) => {
                 if let Some(a) = at {
                     for q in sample(a, p) {
-                        if q.x > win.1 + 1e-6 {
+                        if q.x > x_end + 1e-6 {
                             return Err(CamError::Unsafe("a cut reaches into the held end of the stock".into()));
                         }
                         if check && signed_dist(&shape, q) < keep.min(rho) - 1e-4 && params.kind != TurnKind::Face {
-                            return Err(CamError::Unsafe(format!("a cut at x {:.3}, y {:.3} goes into the part", q.x, q.y)));
+                            return Err(CamError::Unsafe(format!("a cut at x {:.3}, y {:.3} goes into the part", q.x, q.y)))
                         }
                     }
                 }
@@ -1157,7 +1254,7 @@ fn finish_plan(ctx: Ctx, depth: f64, levels: Vec<f64>, chain_length: f64) -> Res
                     let n = ((u.len() * sweep.abs()) / 0.25).ceil().clamp(1.0, 4000.0) as usize;
                     for i in 1..=n {
                         let q = center + Vec2::from_angle(u.angle() + sweep * i as f64 / n as f64) * u.len();
-                        if q.x > win.1 + 1e-6 {
+                        if q.x > x_end + 1e-6 {
                             return Err(CamError::Unsafe("a cut reaches into the held end of the stock".into()));
                         }
                         if check && params.kind != TurnKind::Face && signed_dist(&shape, q) < keep.min(rho) - 1e-4 {

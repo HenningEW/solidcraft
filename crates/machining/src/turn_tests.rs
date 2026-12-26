@@ -170,7 +170,11 @@ fn facing_a_bar_goes_in_equal_levels_and_ends_on_the_face() {
     let last_face = f.iter().rev().find(|v| v.z.abs() < 1e-9);
     assert!(last_face.is_some(), "{f:?}");
     let lowest = all_targets(&p).iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
-    close(lowest, -0.8);
+    // The nose goes past the axis by the cone the leaning edge would leave: the 95° holder with the 80° insert
+    // has its facing edge at 175°, 5° off square, so the last slab of 1 mm leaves 1 * tan(5°) = 0.0875 mm
+    // at the centre; with 0.05 mm more: the tip is at -(0.8 + 0.0875 + 0.05).
+    let tan5 = cad_geom::det::sin(5f64.to_radians()) / cad_geom::det::cos(5f64.to_radians());
+    close(lowest, -(0.8 + tan5 + 0.05));
 }
 
 fn falling() -> Vec<Vec<ProfileSeg>> {
@@ -262,4 +266,73 @@ fn hostile_parameters_are_errors_not_panics() {
     }
     let req = TurnRequest { part: &[], stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: params(TurnKind::Finish) };
     assert!(plan_turning(&req).is_err());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The grid simulation (turn_sim): no rapid touches stock, no feed goes below part plus allowance.
+
+fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKind, Dir, Option<RoughStrategy>)], allowance: f64) -> Vec<String> {
+    use crate::turn_sim::Sim;
+    let mut t = tool();
+    t.turning.as_mut().unwrap().holder.internal = side == TurnSide::Inside;
+    let wedge = crate::turn_tool::turn_tool(&t, side).unwrap().wedge;
+    let orientation = crate::turn_tool::turn_tool(&t, side).unwrap().orientation;
+    let mut sim = Sim::new(st, part, side, false, wedge, orientation);
+    let mut log = Vec::new();
+    for (kind, dir, strategy) in kinds {
+        let mut pr = TurnParams::new(*kind, side);
+        pr.direction = *dir;
+        if let Some(s) = strategy {
+            pr.strategy = *s;
+        }
+        pr.depth = Some(2.5);
+        let al = if *kind == TurnKind::Rough { 0.3 } else { 0.0 };
+        pr.allowance = al;
+        pr.allowance_axial = al;
+        let req = TurnRequest { part, stock: st, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+        match plan_turning(&req) {
+            Ok(plan) => {
+                let n = log.len();
+                sim.run(&plan.path, al.max(allowance * 0.0), true);
+                for l in sim.log.drain(..) {
+                    log.push(format!("{kind:?} {dir:?} {strategy:?}: {l}"));
+                }
+                let _ = n;
+            }
+            Err(e) => log.push(format!("{kind:?} {dir:?}: refused: {e}")),
+        }
+    }
+    log
+}
+
+fn face_stock() -> Rect {
+    Rect { r0: 0.0, r1: 20.0, z0: -50.0, z1: 2.0 }
+}
+
+#[test]
+fn no_operation_touches_stock_at_rapid_or_cuts_into_the_part() {
+    let bore_stock = Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 2.0 };
+    let mut bad: Vec<String> = Vec::new();
+    for dir in [Dir::Forward, Dir::Backward] {
+        // Outside.
+        for (kinds, label) in [
+            (vec![(TurnKind::Face, dir, None)], "face"),
+            (vec![(TurnKind::Rough, dir, Some(RoughStrategy::Longitudinal)), (TurnKind::Finish, dir, None)], "rough long + finish"),
+            (vec![(TurnKind::Rough, dir, Some(RoughStrategy::ContourParallel)), (TurnKind::Finish, dir, None)], "rough contour + finish"),
+        ] {
+            for l in sim_run(&shaft(), face_stock(), TurnSide::Outside, &kinds, 0.0) {
+                bad.push(format!("outside {label}: {l}"));
+            }
+        }
+        for (kinds, label) in [
+            (vec![(TurnKind::Face, dir, None)], "face"),
+            (vec![(TurnKind::Rough, dir, Some(RoughStrategy::Longitudinal)), (TurnKind::Finish, dir, None)], "rough long + finish"),
+            (vec![(TurnKind::Rough, dir, Some(RoughStrategy::ContourParallel)), (TurnKind::Finish, dir, None)], "rough contour + finish"),
+        ] {
+            for l in sim_run(&tube(), bore_stock, TurnSide::Inside, &kinds, 0.0) {
+                bad.push(format!("inside {label}: {l}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
 }
