@@ -248,27 +248,39 @@ fn stock_rect(setup: &CamSetup, frame: &WorkFrame, part: Option<&Dimensions>, pa
     Some((kind, rect))
 }
 
-fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "machining.turn.profile";
-    let params: TurnProfileParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    let setup = live_setup(s, &params.setup).map_err(|e| bad(cmd, e))?;
-    let frame = work_frame(&setup).map_err(|e| bad(cmd, e))?;
+/// What the model and the setup give a turning operation: the loops of the half section in `(r, z)`,
+/// the stock and what the profile command warns about.
+pub(super) struct TurnGeometry {
+    pub(super) bodies: Vec<String>,
+    pub(super) symmetric: bool,
+    pub(super) from: &'static str,
+    pub(super) loops: Vec<Vec<ProfileSeg>>,
+    pub(super) dims: Option<Dimensions>,
+    pub(super) stock: Option<(&'static str, Rect)>,
+    pub(super) off: Vec<TurnOffFace>,
+    pub(super) warnings: Vec<String>,
+}
+
+/// Reads the half section of the part and the stock of `setup` (the work of `machining.turn.profile`,
+/// shared with the turning operations so both see the same part).
+pub(super) fn turn_geometry(s: &Session, setup: &CamSetup, only: Option<&str>) -> std::result::Result<TurnGeometry, String> {
+    let frame = work_frame(setup)?;
     let state = s.model.state();
     let bodies: Vec<&ModelBody> = state
         .bodies
         .iter()
-        .filter(|b| match &params.body {
-            Some(n) => &b.name == n,
+        .filter(|b| match only {
+            Some(n) => b.name == n,
             None => setup.model_bodies.is_empty() || setup.model_bodies.contains(&b.name),
         })
         .collect();
     if bodies.is_empty() {
-        return Err(bad(cmd, "no body to turn: name one with `body`, or give the setup model bodies"));
+        return Err("no body to turn: name one with `body`, or give the setup model bodies".into());
     }
     let mut warnings = Vec::new();
     let (mut sections, mut off, mut symmetric) = (Vec::new(), Vec::new(), true);
     for body in &bodies {
-        let found = extract(body, &frame).map_err(|e| bad(cmd, e))?;
+        let found = extract(body, &frame)?;
         sections.extend(found.sections);
         off.extend(found.off);
         symmetric &= found.symmetric;
@@ -301,11 +313,11 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 dims = turn_profile::dimensions(&loops);
                 from = "hull";
             }
-            None => return Err(bad(cmd, "the part has no exact box to turn")),
+            None => return Err("the part has no exact box to turn".into()),
         }
     }
-    let box_of_part = part_box(s, &setup, &frame);
-    let stock = stock_rect(&setup, &frame, dims.as_ref(), box_of_part, &mut warnings);
+    let box_of_part = part_box(s, setup, &frame);
+    let stock = stock_rect(setup, &frame, dims.as_ref(), box_of_part, &mut warnings);
     if let (Some(d), Some((_, r))) = (&dims, &stock) {
         if 0.5 * d.outer_diameter > r.r1 + 1e-6 || d.z_min < r.z0 - 1e-6 || d.z_max > r.z1 + 1e-6 {
             warnings.push("the stock does not contain the part".into());
@@ -314,6 +326,14 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.push("the stock's bore is wider than the part's smallest bore".into());
         }
     }
+    Ok(TurnGeometry { bodies: bodies.iter().map(|b| b.name.clone()).collect(), symmetric, from, loops, dims, stock, off, warnings })
+}
+
+fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.turn.profile";
+    let params: TurnProfileParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let setup = live_setup(s, &params.setup).map_err(|e| bad(cmd, e))?;
+    let TurnGeometry { bodies, symmetric, from, loops, dims, stock, off, mut warnings } = turn_geometry(s, &setup, params.body.as_deref()).map_err(|e| bad(cmd, e))?;
     let clamp = match (&setup.workholding, &stock) {
         (Some(hold), Some((_, rect))) => {
             let zones = hold.zones(rect);
@@ -374,7 +394,7 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     });
     let result = TurnProfileResult {
         setup: params.setup.clone(),
-        bodies: bodies.iter().map(|b| b.name.clone()).collect(),
+        bodies,
         symmetric,
         profile_from: from.into(),
         profile: loops.iter().map(|l| loop_json(l)).collect(),

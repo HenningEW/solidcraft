@@ -704,6 +704,199 @@ pub struct ThreadOpResult {
     pub warnings: Vec<String>,
 }
 
+/// Which side of the contour a turning operation works on.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnSideArg {
+    Outside,
+    Inside,
+}
+
+/// Which way the tool travels along the part.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnDirectionArg {
+    /// Towards the chuck.
+    Forward,
+    /// Away from the chuck.
+    Backward,
+}
+
+/// How roughing takes its material off.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStrategyArg {
+    Longitudinal,
+    ContourParallel,
+}
+
+/// What the path does where the insert cannot follow the contour.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnReliefArg {
+    /// The path follows the contour; the insert may gouge (reported).
+    Ignore,
+    /// The path follows the insert's limit angles; the rest stays as material.
+    Follow,
+    /// As `follow`, with a margin angle (`relief_offset`).
+    FollowOffset,
+}
+
+/// The kind of a lead-in or lead-out.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnLeadKindArg {
+    Auto,
+    None,
+    Arc,
+    Line,
+}
+
+/// A lead-in or lead-out; without a size the planner chooses.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TurnLeadArg {
+    #[serde(default)]
+    pub kind: Option<TurnLeadKindArg>,
+    /// Radius or length (mm).
+    #[serde(default)]
+    pub size: Option<f64>,
+}
+
+/// A feed of a section: a value in mm/rev or a percentage of the operation's feed.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum TurnSectionFeedArg {
+    Absolute { value: f64 },
+    Percent { value: f64 },
+}
+
+/// A stretch of the contour with its own direction and/or feed, named by lengths (`from`, `to`),
+/// by pieces (`piece_from`, `piece_to`) or by the slope of the contour (`angle_from`, `angle_to`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TurnSectionArg {
+    /// Length along the finished contour (mm) where it starts: from the front face towards the chuck.
+    #[serde(default)]
+    pub from: Option<f64>,
+    #[serde(default)]
+    pub to: Option<f64>,
+    /// Pieces of the contour chain (0-based, inclusive).
+    #[serde(default)]
+    pub piece_from: Option<u32>,
+    #[serde(default)]
+    pub piece_to: Option<u32>,
+    /// Slope of the contour (degrees): 0 along the axis, 90 a wall the tool comes up to.
+    #[serde(default)]
+    pub angle_from: Option<f64>,
+    #[serde(default)]
+    pub angle_to: Option<f64>,
+    #[serde(default)]
+    pub direction: Option<TurnDirectionArg>,
+    #[serde(default)]
+    pub feed: Option<TurnSectionFeedArg>,
+}
+
+/// A turning operation: facing, roughing or finishing of the setup's turning profile.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TurnOpParams {
+    /// The setup the operation belongs to.
+    pub setup: String,
+    /// The operation's name; an operation of that name is replaced.
+    pub name: String,
+    /// The number of a turning tool (a boring bar for `inside`).
+    pub tool: u32,
+    #[serde(default)]
+    pub side: Option<TurnSideArg>,
+    #[serde(default)]
+    pub direction: Option<TurnDirectionArg>,
+    /// Roughing only: `longitudinal` (default) or `contour_parallel`.
+    #[serde(default)]
+    pub strategy: Option<TurnStrategyArg>,
+    /// Default `follow_offset`.
+    #[serde(default)]
+    pub relief: Option<TurnReliefArg>,
+    /// The margin angle of `follow_offset` (degrees, default 3).
+    #[serde(default)]
+    pub relief_offset: Option<f64>,
+    /// Depth of a pass (mm); left out: from the insert.
+    #[serde(default)]
+    pub depth: Option<f64>,
+    /// What is left on the contour across the axis (mm); roughing default 0.3.
+    #[serde(default)]
+    pub allowance: Option<f64>,
+    /// What is left along the axis (mm); roughing default 0.3.
+    #[serde(default)]
+    pub allowance_axial: Option<f64>,
+    /// Feed per revolution (mm/rev); left out: from the tool and the material.
+    #[serde(default)]
+    pub feed: Option<f64>,
+    /// Cutting speed (m/min); left out: from the tool's data for the material.
+    #[serde(default)]
+    pub speed: Option<f64>,
+    #[serde(default)]
+    pub clearance: Option<f64>,
+    #[serde(default)]
+    pub retract: Option<f64>,
+    #[serde(default)]
+    pub lead_in: Option<TurnLeadArg>,
+    #[serde(default)]
+    pub lead_out: Option<TurnLeadArg>,
+    /// The profile pieces to work on, first and last (inclusive); left out: the whole contour.
+    #[serde(default)]
+    pub contour: Option<[u32; 2]>,
+    #[serde(default)]
+    pub sections: Option<Vec<TurnSectionArg>>,
+    /// Facing: Z of the face to turn to (default the end of the part).
+    #[serde(default)]
+    pub face_z: Option<f64>,
+    /// `true|false|water|…`, as for the milling operations.
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
+}
+
+/// What the planner worked out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnPlanInfo {
+    /// Depth of a pass used (mm).
+    pub depth: f64,
+    /// Feed per revolution of the operation (mm/rev).
+    pub feed: f64,
+    /// Cutting speed (m/min); constant surface speed when `css`.
+    pub speed: f64,
+    pub css: bool,
+    /// Highest spindle speed (rev/min), where known.
+    pub rpm_limit: Option<f64>,
+    /// Number of cutting runs.
+    pub runs: u32,
+    /// The levels of the passes (mm).
+    pub levels: Vec<f64>,
+    /// Spans of the contour the insert cannot follow: where, how many degrees beyond its limit.
+    pub relief: Vec<TurnReliefSpan>,
+    /// Length of the contour worked on (mm).
+    pub contour_length: f64,
+    /// Time at feed and rapid (minutes).
+    pub minutes: f64,
+}
+
+/// A span of the contour the insert's edges cannot follow.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnReliefSpan {
+    pub from: f64,
+    pub to: f64,
+    pub degrees: f64,
+}
+
+/// The operation made.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnOpResult {
+    pub setup: String,
+    pub operation: String,
+    pub warnings: Vec<String>,
+    pub plan: Option<TurnPlanInfo>,
+}
+
 #[cfg(test)]
 #[path = "machining_tests.rs"]
 mod tests;

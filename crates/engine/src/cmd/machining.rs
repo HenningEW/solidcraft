@@ -624,7 +624,7 @@ enum OpKind {
 
 /// The operation's coolant: `coolant` as `true` (water from outside), `false` or a key of
 /// [`Coolant`]; without it the tool's own on/off choice.
-fn coolant_param(cmd: &str, p: &Value, tool: Option<bool>) -> Result<Coolant> {
+pub(super) fn coolant_param(cmd: &str, p: &Value, tool: Option<bool>) -> Result<Coolant> {
     match p.get("coolant") {
         None | Some(Value::Null) => Ok(if tool.unwrap_or(false) { Coolant::Water } else { Coolant::Off }),
         Some(Value::Bool(b)) => Ok(if *b { Coolant::Water } else { Coolant::Off }),
@@ -1416,6 +1416,9 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     for (i, op) in setup.operations.iter().enumerate() {
         let tool = s.doc.machining.tool(op.tool()).cloned().ok_or_else(|| bad(cmd, format!("operation `{}` needs tool {}", op.name(), op.tool())))?;
+        if op.is_turning() {
+            return Err(bad(cmd, format!("operation `{}` is a turning operation: a lathe post writes it (not available yet), `machining.post` posts milling operations only", op.name())));
+        }
         if tool.kind.turns() {
             return Err(bad(cmd, format!("operation `{}` uses a turning tool ({}): only milling operations are posted so far", op.name(), tool.kind.label())));
         }
@@ -1438,7 +1441,10 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             | CamOperation::Face { coolant, .. }
             | CamOperation::Drill { coolant, .. }
             | CamOperation::Chamfer { coolant, .. }
-            | CamOperation::Thread { coolant, .. } => *coolant,
+            | CamOperation::Thread { coolant, .. }
+            | CamOperation::TurnFace { coolant, .. }
+            | CamOperation::TurnRough { coolant, .. }
+            | CamOperation::TurnFinish { coolant, .. } => *coolant,
         };
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
         // Up to the next operation's clearance before the way to it.
@@ -2079,6 +2085,8 @@ fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         | CamOperation::Thread { spindle_rpm, .. } => *spindle_rpm,
         // Worked out with its path ([`Built::rpm`]).
         CamOperation::Rough { .. } => None,
+        // Constant surface speed on a lathe: the post writes G96 with the cutting speed.
+        CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => None,
     };
     rpm.or(tool.spindle_rpm).unwrap_or(6000.0)
 }
@@ -2096,7 +2104,7 @@ pub(super) fn picked_holes(s: &Session, setup: &CamSetup, geometry: &CamGeometry
 
 /// The holes the operation's limit lets the tool reach (the whole hole centre at the tool's place by the limit's rule).
 fn limit_holes(s: &Session, setup: &CamSetup, op: &CamOperation, holes: Vec<super::machining_holes::Hole>) -> std::result::Result<Vec<super::machining_holes::Hole>, String> {
-    let Some(limit) = &op.cut().limit else { return Ok(holes) };
+    let Some(limit) = &op.mill_cut().limit else { return Ok(holes) };
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     let gate = engine_limit(s, setup, limit)?.gate(tool.radius()).map_err(|e| e.to_string())?;
     let before = holes.len();
@@ -2116,11 +2124,18 @@ pub(super) struct Built {
     warnings: Vec<String>,
     rpm: Option<f64>,
     rough: Option<Value>,
+    /// A turning operation's time (minutes, feeds and rapids): its feeds are mm/rev, which the path's own statistics cannot turn into time.
+    turn_minutes: Option<f64>,
+    turn: Option<Value>,
 }
 
 impl Built {
     /// Remembers the path for the operations after it.
     fn keep(&self, s: &Session, op: &CamOperation, done: &mut Done) {
+        // The dexel simulation of milling knows nothing of a lathe's path.
+        if op.is_turning() {
+            return;
+        }
         if let Some(tool) = s.doc.machining.tool(op.tool()) {
             done.paths.push((self.path.clone(), tool.clone(), matches!(op, CamOperation::Drill { .. })));
         }
@@ -2131,6 +2146,10 @@ impl Built {
 /// Every path ends at the clearance height it starts from.
 pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
     let mut built = build_cuts(s, setup, op, done)?;
+    // A turning path has no height above a work plane: it starts and ends at its own safe radius.
+    if op.is_turning() {
+        return Ok(built);
+    }
     if let Some(clearance) = built.path.start_height() {
         built.path.rise_to(clearance);
     }
@@ -2138,6 +2157,11 @@ pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done:
 }
 
 fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
+    if op.is_turning() {
+        let made = super::machining_turn_ops::build(s, setup, op)?;
+        let turn = serde_json::to_value(&made.info).ok();
+        return Ok(Built { path: made.path, warnings: made.warnings, turn_minutes: Some(made.info.minutes), turn, ..Built::default() });
+    }
     if let CamOperation::Rough { geometry, params, cut, tool, .. } = op {
         let tool = s.doc.machining.tool(*tool).ok_or_else(|| format!("there is no tool {tool}"))?;
         let made = super::machining_rough::build(s, setup, geometry, params, cut, tool, done)?;
@@ -2158,9 +2182,9 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
 /// Cuts the operation's path off at its limit, if it has one. Drilling and hole chamfering filter their holes
 /// before planning instead (a cycle cannot be cut in two); thread milling takes no limit yet.
 fn limit_path(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Built) -> std::result::Result<(), String> {
-    let Some(limit) = &op.cut().limit else { return Ok(()) };
+    let Some(limit) = &op.mill_cut().limit else { return Ok(()) };
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
-    let holes = matches!(op.geometry(), CamGeometry::Holes { .. });
+    let holes = matches!(op.mill_geometry(), CamGeometry::Holes { .. });
     if matches!(op, CamOperation::Thread { .. }) {
         built.warnings.push("a limit has no effect on thread milling yet: the thread is made as picked".into());
         return Ok(());
@@ -2172,7 +2196,7 @@ fn limit_path(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Buil
         return Err("a limit cannot be used with compensation in the control (the path is the part contour, not the tool centre): use compensation in SolidCraft".into());
     }
     let limit = engine_limit(s, setup, limit)?;
-    let cut = engine_cut(s, setup, op.geometry(), op.cut())?;
+    let cut = engine_cut(s, setup, op.mill_geometry(), op.mill_cut())?;
     let trimmed = solidcraft_machining::trim_to_limit(&built.path, tool.radius(), &limit, cut.heights.retract, cut.feeds.plunge).map_err(|e| e.to_string())?;
     if trimmed.cut_off > 0 {
         built.warnings.push(format!("the limit cut off {} pieces of the path", trimmed.cut_off));
@@ -2204,7 +2228,7 @@ fn engine_limit(s: &Session, setup: &CamSetup, limit: &CamLimit) -> std::result:
 /// the stepover of a pocket, adaptive or face); where it is not known, `hmax` counts as the feed per tooth.
 /// Roughing and drilling work their feeds out themselves.
 fn chip_feed(s: &Session, setup: &CamSetup, op: &CamOperation, mut path: solidcraft_machining::Toolpath, warnings: &mut Vec<String>) -> solidcraft_machining::Toolpath {
-    let cut = op.cut();
+    let cut = op.mill_cut();
     if !cut.auto_feed || matches!(op, CamOperation::Rough { .. } | CamOperation::Drill { .. } | CamOperation::Thread { .. }) {
         return path;
     }
@@ -2259,13 +2283,13 @@ fn slot_warning(s: &Session, setup: &CamSetup, op: &CamOperation, path: &solidcr
         CamOperation::Contour { .. } => true,
         _ => return None,
     };
-    let material = if outside { vec![stock_outline(setup).ok()?] } else { resolve_geometry(s, setup, op.geometry()).ok()? };
+    let material = if outside { vec![stock_outline(setup).ok()?] } else { resolve_geometry(s, setup, op.mill_geometry()).ok()? };
     let deepest = path.stats().lowest_z?;
     let (peak, share) = solidcraft_machining::deepest_engagement(path, &material, tool, deepest, 2.6).ok()?;
     if peak < 2.6 || share <= 0.0 {
         return None;
     }
-    let feed = eval_len(s, &op.cut().feed, "feed").ok()?;
+    let feed = eval_len(s, &op.mill_cut().feed, "feed").ok()?;
     Some(format!(
         "full slot: the tool stands in the material with its whole width on {:.0} % of the way. Tool makers halve the feed there: {:.0} instead of {feed:.0} mm/min (or take less depth per pass, or rough the place first)",
         (share * 100.0).max(1.0),
@@ -2275,7 +2299,7 @@ fn slot_warning(s: &Session, setup: &CamSetup, op: &CamOperation, path: &solidcr
 
 /// The toolpath of every operation but roughing.
 fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::Result<(solidcraft_machining::Toolpath, Vec<Cycle>, Vec<String>), String> {
-    let cut = engine_cut(s, setup, op.geometry(), op.cut())?;
+    let cut = engine_cut(s, setup, op.mill_geometry(), op.mill_cut())?;
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     match op {
         CamOperation::Drill { params, geometry, .. } => {
@@ -2295,7 +2319,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             return Ok((path, Vec::new(), warnings));
         }
         CamOperation::Chamfer { params, geometry: CamGeometry::Holes { .. }, .. } => {
-            let holes = limit_holes(s, setup, op, picked_holes(s, setup, op.geometry())?)?;
+            let holes = limit_holes(s, setup, op, picked_holes(s, setup, op.mill_geometry())?)?;
             let params = engine_chamfer(s, params)?;
             let params = ChamferParams { side: Side::Inside, ..params };
             let mut tops: Vec<f64> = Vec::new();
@@ -2319,13 +2343,13 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
         }
         _ => {}
     }
-    if let (CamOperation::Contour { params, .. }, CamGeometry::Edges { edges }) = (op, op.geometry()) {
+    if let (CamOperation::Contour { params, .. }, CamGeometry::Edges { edges }) = (op, op.mill_geometry()) {
         let chains = resolve_chains(s, setup, edges)?;
         let params = engine_contour(s, params)?;
         let Planned { path, warnings } = contour_chains(&chains, tool, &params, &cut).map_err(|e| e.to_string())?;
         return Ok((path, Vec::new(), warnings));
     }
-    let mut regions = resolve_geometry(s, setup, op.geometry())?;
+    let mut regions = resolve_geometry(s, setup, op.mill_geometry())?;
     let mut warnings: Vec<String> = Vec::new();
     // Only these two follow a hole's wall from inside; elsewhere a boss's loop rightly keeps the cutter out.
     let follows_holes = match op {
@@ -2334,7 +2358,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
         _ => false,
     };
     let mut bosses = 0;
-    if follows_holes && let CamGeometry::Faces { faces } = op.geometry() {
+    if follows_holes && let CamGeometry::Faces { faces } = op.mill_geometry() {
         bosses = drop_boss_loops(s, setup, faces, &mut regions)?;
     }
     let path: std::result::Result<solidcraft_machining::Toolpath, String> = match op {
@@ -2371,7 +2395,7 @@ fn plan_path(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::R
             heights.bottom = heights.top;
             chamfer(&regions, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())
         }
-        CamOperation::Drill { .. } | CamOperation::Rough { .. } | CamOperation::Thread { .. } => Err("planned above".into()),
+        CamOperation::Drill { .. } | CamOperation::Rough { .. } | CamOperation::Thread { .. } | CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => Err("planned above".into()),
     };
     if bosses > 0 {
         warnings.push(format!("something stands on a picked face in {bosses} places: its foot is not cut along (pick those faces or edges to machine around it)"));
@@ -2423,6 +2447,17 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
                 let a = start + sweep * t;
                 let p = Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t);
                 run.push(world(p));
+            }
+            *budget = budget.saturating_sub(steps);
+        } else if let solidcraft_machining::Move::ArcXz { center, ccw, .. } = *mv {
+            // A turning arc in the (X, Z) plane, as many points as the arc needs for 0.5 mm / 2 degrees.
+            let sweep = solidcraft_machining::arc_sweep_xz(from, to, center, ccw);
+            let radius = (from.x - center.x).hypot(from.z - center.y);
+            let start = (from.z - center.y).atan2(from.x - center.x);
+            let steps = (sweep.abs() / 2f64.to_radians()).ceil().max((sweep.abs() * radius / 0.5).ceil()).clamp(1.0, 720.0) as usize;
+            for i in 1..=steps {
+                let a = start + sweep * (i as f64 / steps as f64);
+                run.push(world(Vec3::new(center.x + radius * a.cos(), 0.0, center.y + radius * a.sin())));
             }
             *budget = budget.saturating_sub(steps);
         } else {
@@ -2513,7 +2548,7 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
         let drawing = out.len() < budget;
         let feed = match mv {
             Move::Rapid { .. } => 0.0,
-            Move::Feed { feed, .. } | Move::Arc { feed, .. } => feed.max(1.0),
+            Move::Feed { feed, .. } | Move::Arc { feed, .. } | Move::ArcXz { feed, .. } => feed.max(1.0),
             _ => 1.0,
         };
         // Marks the last point of `out` as the end of a line, when the post writes one.
@@ -2570,6 +2605,21 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
                 }
                 line(wrote, &out, &mut marks);
             }
+            Move::ArcXz { center, ccw, .. } => {
+                // A turning arc: one program line, drawn as points in the (X, Z) plane.
+                let wrote = written.write(to, true, true);
+                if drawing {
+                    let sweep = solidcraft_machining::arc_sweep_xz(from, to, center, ccw);
+                    let radius = (from.x - center.x).hypot(from.z - center.y);
+                    let start = (from.z - center.y).atan2(from.x - center.x);
+                    let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
+                    for i in 1..=steps {
+                        let a = start + sweep * (i as f64 / steps as f64);
+                        out.push(world(Vec3::new(center.x + radius * a.cos(), 0.0, center.y + radius * a.sin()), feed));
+                    }
+                }
+                line(wrote, &out, &mut marks);
+            }
             _ => {
                 let wrote = written.write(to, true, true);
                 if drawing {
@@ -2602,11 +2652,11 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut built = built;
                 let note = thin_rough(s, &setup, op, &mut built);
-                let Built { path, cycles, warnings, rough, .. } = built;
+                let Built { path, cycles, warnings, rough, turn_minutes, turn, .. } = built;
                 let stats = path.stats();
                 // The whole time of the operation: feeds and dwells, and the rapids at the machine's rate.
                 let rapid_rate = super::machining_rough::machine(&setup).2.unwrap_or(5000.0);
-                let total_minutes = stats.cut_minutes + stats.rapid_length / rapid_rate.max(1.0);
+                let total_minutes = turn_minutes.unwrap_or(stats.cut_minutes + stats.rapid_length / rapid_rate.max(1.0));
                 let [rapid, feed, plunge] = shown_path(&frame, &path, &mut budget);
                 // The openings of drilled holes, in model coordinates, for the view's markers.
                 let holes: Vec<[f64; 3]> = cycles
@@ -2620,6 +2670,9 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                     "name": op.name(), "tool": op.tool(), "rapid": rapid, "feed": feed, "plunge": plunge,
                     "cut_length": stats.cut_length, "rapid_length": stats.rapid_length, "total_minutes": total_minutes, "holes": holes, "warnings": warnings, "rough": rough,
                 });
+                if let Some(turn) = turn {
+                    shown["turn"] = turn;
+                }
                 if let Some(note) = note {
                     shown["thinning"] = json!(note);
                 }
@@ -2632,9 +2685,13 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     // The simulation follows the program as posted: each operation rises to the next one's clearance first.
-    let heights: Vec<Option<f64>> = sim_paths.iter().map(|(_, path)| path.start_height()).collect();
+    let heights: Vec<Option<f64>> = sim_paths
+        .iter()
+        .map(|(at, path)| if setup.operations.get(*at).is_some_and(CamOperation::is_turning) { None } else { path.start_height() })
+        .collect();
     for (k, (at, path)) in sim_paths.iter_mut().enumerate() {
-        if let Some(Some(height)) = heights.get(k + 1) {
+        let turning = setup.operations.get(*at).is_some_and(CamOperation::is_turning);
+        if let (Some(Some(height)), false) = (heights.get(k + 1), turning) {
             path.rise_to(*height);
         }
         let (points, marks, lines) = sim_path(&frame, path, MAX_SHOWN_POINTS);
@@ -2727,6 +2784,15 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             CamOperation::Thread { name, tool, geometry, params, cut, spindle_rpm, coolant } => json!({
                 "type": "thread", "name": name, "tool": tool, "geometry": geometry,
                 "params": params, "cut": cut, "spindle_rpm": spindle_rpm, "coolant": coolant,
+            }),
+            CamOperation::TurnFace { name, tool, params, coolant } => json!({
+                "type": "turn_face", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnRough { name, tool, params, coolant } => json!({
+                "type": "turn_rough", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnFinish { name, tool, params, coolant } => json!({
+                "type": "turn_finish", "name": name, "tool": tool, "params": params, "coolant": coolant,
             }),
         }).collect::<Vec<_>>(),
     })
@@ -3230,7 +3296,7 @@ mod tests {
         let heights = |s: &Session| {
             let setup = &s.doc.machining.setups[0];
             let op = &setup.operations[0];
-            super::super::machining_heights::resolve(s, setup, op.geometry(), op.cut()).unwrap()
+            super::super::machining_heights::resolve(s, setup, op.mill_geometry(), op.mill_cut()).unwrap()
         };
         let before = heights(&s);
         assert!((before.top - before.bottom - 6.0).abs() < 1e-6 && (before.retract - before.top - 2.0).abs() < 1e-6, "{before:?}");

@@ -370,6 +370,7 @@ mod machining_posts;
 mod machining_rough;
 mod machining_thread;
 mod machining_turn;
+mod machining_turn_ops;
 mod machining_ui;
 mod machining_view;
 mod markups;
@@ -1058,6 +1059,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(machining_materials::COMMANDS.iter());
     v.extend(machining_posts::COMMANDS.iter());
     v.extend(machining_turn::COMMANDS.iter());
+    v.extend(machining_turn_ops::COMMANDS.iter());
     v.extend(machining_ui::COMMANDS.iter());
     v.extend(machining_view::COMMANDS.iter());
     v.extend(frame::COMMANDS.iter());

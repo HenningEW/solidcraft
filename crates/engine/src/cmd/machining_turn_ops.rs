@@ -1,0 +1,333 @@
+//! The turning operations `machining.turn.face`, `machining.turn.rough` and `machining.turn.finish`:
+//! they work on the setup's turning profile (the half section of the part and the stock, the same
+//! as `machining.turn.profile` reads) with a turning tool, and are planned by
+//! `solidcraft_machining::plan_turning`. The path is in the work coordinate system as moves in the
+//! `(X = radius, Z)` plane with Y = 0, feeds in mm per revolution; the post turns the radius into a
+//! diameter. Posting is not part of this: `machining.post` refuses a setup with a turning
+//! operation.
+
+use serde_json::{Value, json};
+use solidcraft_doc::machining::{
+    CamOperation, CamSetup, CamTurnDirection, CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSectionFeed, CamTurnSide, CamTurnStrategy, MAX_OPS,
+};
+use solidcraft_machining::{Dir, Lead, LeadKind, Relief, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnRequest, plan_turning};
+use solidcraft_machining::turn_tool::TurnSide;
+
+use super::CommandSpec;
+use super::machining::{coolant_param, live_setup, setup_material};
+use super::machining_turn::turn_geometry;
+use crate::params::{bad, num, str_};
+use crate::schema::machining::{TurnOpParams, TurnOpResult, TurnPlanInfo, TurnReliefSpan};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const CONTRACT: TypedContract<TurnOpParams> = TypedContract::new();
+
+const PARAMS: &str = "setup; name; tool (number of a turning tool; a boring bar for side inside); side?: outside|inside (default outside; inside and outside are the same operation); \
+     direction?: forward (towards the chuck, default)|backward; strategy?: longitudinal (default)|contour_parallel (roughing); \
+     relief?: ignore|follow|follow_offset (default; what the path does where the insert's edges cannot follow the contour: ignore goes along the contour and reports the gouge, follow keeps the path at the limit angle and leaves the rest as material, follow_offset adds a margin), relief_offset? (degrees, default 3); \
+     depth? (mm per pass; left out: from the insert's largest depth of cut, with a safety factor); allowance?, allowance_axial? (mm left on the contour, roughing default 0.3); \
+     feed? (mm/rev), speed? (m/min) (left out: from the tool's data for the setup's material); clearance? (default 2 mm), retract? (default 1 mm); \
+     lead_in?, lead_out?: {kind?: auto|none|arc|line, size? (mm)} (default auto: an arc as large as fits); contour?: [first piece, last piece] of the finished contour (default all); \
+     sections?: [{from?, to? (mm along the finished contour from the front face) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope of the contour), direction?: forward|backward, feed?: {mode: absolute|percent, value}}]; \
+     face_z? (facing: Z to face to, default the end of the part); coolant? \
+     → {setup, operation, warnings, plan: {depth, feed, speed, css, rpm_limit, runs, levels, relief: [{from, to, degrees}], contour_length, minutes}}. \
+     The path is written as single moves in the (radius, Z) plane of the work coordinate system (Y = 0), feed in mm/rev; it needs the setup's stock and the part's turning profile (machining.turn.profile)";
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("machining.turn.face", "Turn Facing", crate::checked!("machining.turn.face", face_cmd))
+        .icon("settings")
+        .contract(&CONTRACT)
+        .output(output_schema_for::<TurnOpResult>)
+        .params(PARAMS),
+    CommandSpec::new("machining.turn.rough", "Turn Roughing", crate::checked!("machining.turn.rough", rough_cmd))
+        .icon("settings")
+        .contract(&CONTRACT)
+        .output(output_schema_for::<TurnOpResult>)
+        .params(PARAMS),
+    CommandSpec::new("machining.turn.finish", "Turn Finishing", crate::checked!("machining.turn.finish", finish_cmd))
+        .icon("settings")
+        .contract(&CONTRACT)
+        .output(output_schema_for::<TurnOpResult>)
+        .params(PARAMS),
+];
+
+fn face_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.turn.face", TurnKind::Face)
+}
+
+fn rough_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.turn.rough", TurnKind::Rough)
+}
+
+fn finish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    op_cmd(s, p, "machining.turn.finish", TurnKind::Finish)
+}
+
+fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: TurnKind) -> Result<Value> {
+    let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
+    let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
+    let tool_n = num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
+    let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
+    if !tool.kind.turns() {
+        return Err(bad(cmd, format!("tool {tool_n} is a {}: a turning operation needs a turning tool", tool.kind.label())));
+    }
+    let mut rest = p.clone();
+    if let Some(m) = rest.as_object_mut() {
+        for k in ["setup", "name", "tool", "coolant"] {
+            m.remove(k);
+        }
+    }
+    let params: CamTurnParams = serde_json::from_value(rest).map_err(|e| bad(cmd, e.to_string()))?;
+    let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
+    let coolant = coolant_param(cmd, p, tool.coolant)?;
+    let (name2, params2) = (name.clone(), params);
+    let op = match kind {
+        TurnKind::Face => CamOperation::TurnFace { name: name2, tool: tool_n, params: params2, coolant },
+        TurnKind::Rough => CamOperation::TurnRough { name: name2, tool: tool_n, params: params2, coolant },
+        TurnKind::Finish => CamOperation::TurnFinish { name: name2, tool: tool_n, params: params2, coolant },
+    };
+    op.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    let built = build(s, &setup, &op).map_err(|e| bad(cmd, e))?;
+    let doc = s.doc_mut();
+    let setup = doc.machining.setup_mut(&setup_name).ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
+    if let Some(slot) = setup.operations.iter_mut().find(|o| o.name() == name) {
+        *slot = op;
+    } else {
+        if setup.operations.len() >= MAX_OPS {
+            return Err(bad(cmd, format!("a setup has at most {MAX_OPS} operations")));
+        }
+        setup.operations.push(op);
+    }
+    let result = TurnOpResult { setup: setup_name, operation: name, warnings: built.warnings, plan: Some(built.info) };
+    serde_json::to_value(result).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// A planned turning operation.
+pub(super) struct TurnBuilt {
+    pub(super) path: solidcraft_machining::Toolpath,
+    pub(super) warnings: Vec<String>,
+    pub(super) info: TurnPlanInfo,
+}
+
+fn lead_of(l: &solidcraft_doc::machining::CamTurnLead) -> Option<Lead> {
+    match l.kind {
+        CamTurnLeadKind::Auto => l.size.map(|size| Lead { kind: LeadKind::Arc, size, extension: 0.0 }),
+        CamTurnLeadKind::None => Some(Lead { kind: LeadKind::None, size: 0.0, extension: 0.0 }),
+        CamTurnLeadKind::Arc => Some(Lead { kind: LeadKind::Arc, size: l.size.unwrap_or(1.0), extension: 0.0 }),
+        CamTurnLeadKind::Line => Some(Lead { kind: LeadKind::Linear, size: l.size.unwrap_or(1.0), extension: 0.0 }),
+    }
+}
+
+fn dir_of(d: CamTurnDirection) -> Dir {
+    match d {
+        CamTurnDirection::Forward => Dir::Forward,
+        CamTurnDirection::Backward => Dir::Backward,
+    }
+}
+
+/// The planner's parameters for an operation.
+pub(super) fn planner_params(kind: TurnKind, p: &CamTurnParams) -> std::result::Result<TurnParams, String> {
+    let side = match p.side {
+        CamTurnSide::Outside => TurnSide::Outside,
+        CamTurnSide::Inside => TurnSide::Inside,
+    };
+    let mut t = TurnParams::new(kind, side);
+    t.direction = dir_of(p.direction);
+    t.relief = match p.relief {
+        CamTurnRelief::Ignore => Relief::Ignore,
+        CamTurnRelief::Follow => Relief::Follow,
+        CamTurnRelief::FollowOffset => Relief::FollowOffset,
+    };
+    t.relief_offset = p.relief_offset.to_radians();
+    t.strategy = match p.strategy {
+        CamTurnStrategy::Longitudinal => RoughStrategy::Longitudinal,
+        CamTurnStrategy::ContourParallel => RoughStrategy::ContourParallel,
+    };
+    t.depth = p.depth;
+    if let Some(a) = p.allowance {
+        t.allowance = a;
+        t.allowance_axial = p.allowance_axial.unwrap_or(a);
+    } else if let Some(a) = p.allowance_axial {
+        t.allowance_axial = a;
+    }
+    t.feed = p.feed;
+    t.speed = p.speed;
+    if let Some(c) = p.clearance {
+        t.clearance = c;
+    }
+    if let Some(r) = p.retract {
+        t.retract = r;
+    }
+    t.lead_in = lead_of(&p.lead_in);
+    t.lead_out = lead_of(&p.lead_out);
+    t.contour = p.contour.map(|c| (c[0] as usize, c[1] as usize));
+    t.face_z = p.face_z;
+    for sec in &p.sections {
+        let range = if let (Some(from), Some(to)) = (sec.from, sec.to) {
+            SectionRange::Length { from, to }
+        } else if let (Some(from), Some(to)) = (sec.piece_from, sec.piece_to) {
+            SectionRange::Pieces { from: from as usize, to: to as usize }
+        } else if let (Some(from), Some(to)) = (sec.angle_from, sec.angle_to) {
+            SectionRange::Angle { from: from.to_radians(), to: to.to_radians() }
+        } else {
+            return Err("a section needs lengths, pieces or angles".into());
+        };
+        let feed = sec.feed.map(|f| match f {
+            CamTurnSectionFeed::Absolute { value } => SectionFeed::Absolute(value),
+            CamTurnSectionFeed::Percent { value } => SectionFeed::Percent(value),
+        });
+        t.sections.push(Section { range, direction: sec.direction.map(dir_of), feed });
+    }
+    Ok(t)
+}
+
+/// Plans a turning operation of `setup` from the model's profile and the setup's stock.
+pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::result::Result<TurnBuilt, String> {
+    let (kind, params) = match op {
+        CamOperation::TurnFace { params, .. } => (TurnKind::Face, params),
+        CamOperation::TurnRough { params, .. } => (TurnKind::Rough, params),
+        CamOperation::TurnFinish { params, .. } => (TurnKind::Finish, params),
+        _ => return Err("not a turning operation".into()),
+    };
+    let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
+    if !tool.kind.turns() {
+        return Err(format!("tool {} is a {}: a turning operation needs a turning tool", op.tool(), tool.kind.label()));
+    }
+    let geo = turn_geometry(s, setup, None)?;
+    let (_, rect) = geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
+    let (free_z, chuck_at_max_z) = match &setup.workholding {
+        Some(hold) => {
+            let free = hold.free(&rect).ok_or("the holder takes hold of the whole stock: nothing is left to cut")?;
+            (Some(free), hold.end == solidcraft_machining::workholding::HoldEnd::Max)
+        }
+        None => (None, false),
+    };
+    let material = setup_material(s, setup, &super::machining_materials::library().materials);
+    let machine = super::machining_machines::for_setup(setup);
+    let tp = planner_params(kind, params)?;
+    let req = TurnRequest {
+        part: &geo.loops,
+        stock: rect,
+        free_z,
+        chuck_at_max_z,
+        tool,
+        material: material.as_ref().map(|m| m.id.as_str()),
+        machine: machine.as_ref(),
+        params: tp,
+    };
+    let mut plan = plan_turning(&req).map_err(|e| e.to_string())?;
+    if let Some(max) = machine.as_ref().and_then(|m| m.max_feed) {
+        plan.check_machine_feed(max);
+    }
+    let rapid_rate = super::machining_rough::machine(setup).2.unwrap_or(5000.0);
+    let stats = plan.path.stats();
+    let minutes = plan.minutes + stats.rapid_length / rapid_rate.max(1.0);
+    let mut warnings = geo.warnings;
+    warnings.extend(plan.warnings.iter().cloned());
+    if material.is_none() {
+        warnings.push("the setup has no material: the cutting data comes from the tool alone".into());
+    }
+    let info = TurnPlanInfo {
+        depth: plan.depth,
+        feed: plan.cutting.feed,
+        speed: plan.cutting.speed,
+        css: plan.cutting.css,
+        rpm_limit: plan.cutting.rpm_limit,
+        runs: plan.runs as u32,
+        levels: plan.levels.clone(),
+        relief: plan.relief.iter().map(|n| TurnReliefSpan { from: n.s0, to: n.s1, degrees: n.amount }).collect(),
+        contour_length: plan.chain_length,
+        minutes,
+    };
+    let _ = json!(null);
+    Ok(TurnBuilt { path: plan.path, warnings, info })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        match s.execute(id, &p) {
+            Ok(v) => v,
+            Err(e) => panic!("{id} {p}: {e}"),
+        }
+    }
+
+    fn near(a: &Value, b: f64) -> bool {
+        a.as_f64().is_some_and(|a| (a - b).abs() < 1e-6)
+    }
+
+    /// A Ø25 x 20 end and a Ø40 x 30 part behind it, zero at the face, in a Ø44 stock held at the far end.
+    fn lathe() -> Session {
+        let mut s = Session::default();
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]}}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [12.5, 0], [12.5, -20], [20, -20], [20, -50], [0, -50]], "closed": true}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Turn", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
+                   "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}),
+        );
+        s
+    }
+
+    #[test]
+    fn a_roughing_and_a_finishing_operation_are_planned_stored_and_shown() {
+        let mut s = lathe();
+        let r = run(&mut s, "machining.turn.rough", json!({"setup": "Turn", "name": "Rough", "tool": 1, "depth": 2.5, "allowance": 0.5}));
+        assert_eq!(r["operation"], "Rough");
+        // Stock Ø44, the lowest surface is the axis (the front face): 22 / 2.5 = 8.8 -> 9 levels of 2.444 mm.
+        assert_eq!(r["plan"]["levels"].as_array().unwrap().len(), 9, "{r}");
+        assert!(near(&r["plan"]["feed"], 0.5 * 0.8), "{r}");
+        let f = run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "Finish", "tool": 1, "sections": [{"angle_from": 80, "angle_to": 100, "feed": {"mode": "percent", "value": 50}}]}));
+        assert!(f["plan"]["runs"].as_u64().unwrap() >= 1, "{f}");
+        // Both are shown by machining.toolpaths with their own time; the turning path is in the (X, Z) plane.
+        let t = run(&mut s, "machining.toolpaths", json!({"setup": "Turn", "sim": true}));
+        let ops = t["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 2);
+        for op in ops {
+            assert!(op.get("error").is_none(), "{op}");
+            assert!(op["total_minutes"].as_f64().unwrap() > 0.0);
+            assert!(!op["feed"].as_array().unwrap().is_empty());
+        }
+        // Saved with the design and read again.
+        let back = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
+        assert_eq!(back.doc.machining.setups[0].operations.len(), 2);
+        assert!(back.doc.format_pending.iter().any(|n| n == "machining-turn-ops"));
+        // Posting is refused clearly.
+        let e = s.execute("machining.post", &json!({"setup": "Turn"})).unwrap_err().to_string();
+        assert!(e.contains("turning operation"), "{e}");
+    }
+
+    #[test]
+    fn tools_and_parameters_are_checked() {
+        let mut s = lathe();
+        run(&mut s, "machining.tool.define", json!({"number": 2, "diameter": 6, "flute_length": 20}));
+        let e = s.execute("machining.turn.finish", &json!({"setup": "Turn", "name": "F", "tool": 2})).unwrap_err().to_string();
+        assert!(e.contains("turning tool"), "{e}");
+        // A turning tool cannot be used by a milling operation.
+        let e = s.execute("machining.op.contour", &json!({"setup": "Turn", "name": "C", "tool": 1, "outer": [[0, 0], [10, 0], [10, 10]]})).unwrap_err().to_string();
+        assert!(e.contains("turning tool"), "{e}");
+        for bad in [json!({"depth": -1}), json!({"depth": "x"}), json!({"relief_offset": 90}), json!({"contour": [4, 1]}), json!({"sections": [{"feed": {"mode": "percent", "value": 50}}]}), json!({"nonsense": 1})] {
+            let mut p = json!({"setup": "Turn", "name": "F", "tool": 1});
+            p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            assert!(s.execute("machining.turn.finish", &p).is_err(), "{p}");
+        }
+        // Overlapping sections that give the direction both ways are an error.
+        let p = json!({"setup": "Turn", "name": "F", "tool": 1, "sections": [
+            {"from": 0, "to": 20, "direction": "forward"}, {"from": 10, "to": 30, "direction": "backward"}]});
+        assert!(s.execute("machining.turn.finish", &p).is_err());
+        assert!(s.doc.machining.setups[0].operations.is_empty());
+    }
+}

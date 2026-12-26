@@ -89,7 +89,7 @@ pub use chain::{Chain, contour_chains};
 pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor_external, minor_internal, teeth_of, thread_mill};
 pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
 pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side, SidePasses};
-pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep};
+pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep, arc_sweep_xz};
 pub use post::{CommentStyle, LineNumbers, Post, Units};
 pub use program::{MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback};

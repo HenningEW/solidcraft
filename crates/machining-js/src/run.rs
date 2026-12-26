@@ -168,6 +168,9 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
                     c(center.x - from.x), c(center.y - from.y), arc_sweep(from, to, center, ccw)
                 ]));
             }
+            Move::ArcXz { .. } => {
+                return Err(CamError::Unsupported(format!("operation `{}` is a turning path: a lathe post writes it, a milling post has no G2/G3 for the X/Z plane", op.name)));
+            }
             Move::Dwell { seconds } => {
                 if !(seconds >= 0.0) || !seconds.is_finite() {
                     return Err(unsafe_input("a dwell must be 0 seconds or longer".into()));

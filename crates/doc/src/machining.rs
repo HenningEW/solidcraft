@@ -1902,6 +1902,9 @@ impl CamTurnParams {
     }
 }
 
+static NO_MILLING: std::sync::LazyLock<(CamGeometry, CamCut)> =
+    std::sync::LazyLock::new(|| (CamGeometry::StockTop, default_cut(Expr::from("0 mm"), Expr::from("1 mm"))));
+
 impl CamOperation {
     pub fn name(&self) -> &str {
         match self {
@@ -1961,6 +1964,17 @@ impl CamOperation {
             | CamOperation::Thread { geometry, .. } => Some(geometry),
             CamOperation::TurnFace { .. } | CamOperation::TurnRough { .. } | CamOperation::TurnFinish { .. } => None,
         }
+    }
+
+    /// The geometry of a milling operation. A turning operation has none: it gets a placeholder (the
+    /// stock's outline), so code that has already sent turning operations its own way cannot panic.
+    pub fn mill_geometry(&self) -> &CamGeometry {
+        self.geometry().unwrap_or(&NO_MILLING.0)
+    }
+
+    /// The heights and feeds of a milling operation, or a placeholder for a turning operation.
+    pub fn mill_cut(&self) -> &CamCut {
+        self.cut().unwrap_or(&NO_MILLING.1)
     }
 
     /// The heights and feeds of a milling operation; none for a turning operation.
