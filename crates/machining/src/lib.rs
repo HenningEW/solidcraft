@@ -57,6 +57,7 @@ mod thread;
 mod tool;
 mod turn_geom;
 mod turn_relief;
+mod turn_plan;
 pub mod turn_profile;
 pub mod turn_tool;
 pub mod turning;
@@ -123,3 +124,9 @@ pub(crate) fn invalid<T>(why: impl Into<String>) -> Result<T> {
 
 #[cfg(test)]
 mod tests;
+
+pub use turn_plan::{Dir, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnPlan, TurnRequest, plan as plan_turning};
+pub use turn_relief::{Kind as ReliefKind, Relief, ReliefNote};
+
+#[cfg(test)]
+mod turn_tests;

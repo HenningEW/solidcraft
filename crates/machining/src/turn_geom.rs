@@ -63,6 +63,16 @@ impl Chain {
         self.cum.last().copied().unwrap_or(0.0)
     }
 
+    /// Drops the pieces at the end that lie in the held end of the stock (`x >= limit`): a face there is the
+    /// clamped end, not a contour to cut.
+    pub(crate) fn trim_held(&mut self, limit: f64) {
+        while self.pieces.len() > 1 && self.pieces.last().is_some_and(|p| p.start().x >= limit - 1e-6 && p.end().x >= limit - 1e-6) {
+            self.pieces.pop();
+            self.roles.pop();
+            self.cum.pop();
+        }
+    }
+
     /// The point at length `s` (clamped).
     pub(crate) fn point_at(&self, s: f64) -> Option<Vec2> {
         let j = self.piece_at(s)?;

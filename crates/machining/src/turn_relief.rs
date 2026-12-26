@@ -28,7 +28,6 @@
 
 use cad_geom::det;
 use cad_values::Vec2;
-use solidcraft_geom::prelude::*;
 
 use crate::turn_geom::{EPS, El, tangent_angle};
 use crate::turn_tool::{ANGLE_SLACK, Wedge};
@@ -46,7 +45,7 @@ pub enum Relief {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// The surface ahead is too steep.
     Ahead,
     /// The surface behind falls too steeply.
@@ -55,17 +54,17 @@ pub(crate) enum Kind {
 
 /// One span of the path the wedge cannot follow.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ReliefNote {
-    pub(crate) kind: Kind,
+pub struct ReliefNote {
+    pub kind: Kind,
     /// The largest amount (degrees) the slope is beyond the limit.
-    pub(crate) amount: f64,
+    pub amount: f64,
     /// Length along the chain where the span starts and ends.
-    pub(crate) s0: f64,
-    pub(crate) s1: f64,
+    pub s0: f64,
+    pub s1: f64,
     /// A point of the span (the plane).
-    pub(crate) at: Vec2,
+    pub at: Vec2,
     /// Length of the line that replaces the span (0 where the path was left alone).
-    pub(crate) line: f64,
+    pub line: f64,
 }
 
 const BIG: f64 = 1.0e5;
@@ -328,6 +327,7 @@ pub(crate) fn relieve(run: &[El], wedge: &Wedge, mode: Relief, offset: f64) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solidcraft_geom::prelude::*;
     use crate::piece::Piece;
     use crate::turn_tool::{TurnSide, turn_tool};
     use crate::turning::Hand;
