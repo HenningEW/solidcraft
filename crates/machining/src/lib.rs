@@ -143,3 +143,4 @@ pub use turn_relief::{Kind as ReliefKind, Relief, ReliefNote};
 mod turn_tests;
 #[cfg(test)]
 mod turn_sim;
+pub mod turn_simulate;
