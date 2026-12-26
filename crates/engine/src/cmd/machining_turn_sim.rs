@@ -376,9 +376,10 @@ mod tests {
         assert!(close(&ops[0]["removed_volume"], pi * 484.0, 8.0), "{}", ops[0]["removed_volume"]);
         let shaft = ops[1]["removed_volume"].as_f64().unwrap() + ops[2]["removed_volume"].as_f64().unwrap();
         let ideal = pi * 484.0 * 50.0 - pi * (12.5 * 12.5 * 20.0 + 400.0 * 30.0);
-        // Not less than the ideal less the rest in the corner (11 mm^3); the nose radius runs up to 0.8 mm into the held end (the planner's window ends
-        // there for the nose centre), which is at most pi 22^2 x 0.8.
-        assert!(shaft > ideal - 15.0 && shaft < ideal + pi * 484.0 * 0.8, "{shaft} vs {ideal}");
+        // The insert keeps clear of the held end: the nose centre stops 0.8 (its radius) + 0.1 mm before the grip at z -50, the nose circle's
+        // radial exit at the end sweeps up to 0.1 mm before it, so the last 0.1 mm of the Ø40 stays Ø44: pi (22^2 - 20^2) 0.1 = 26.4 mm^3 (and the 11 mm^3 of
+        // the inner corner, as before). Nothing is cut in the held end (before, up to pi 22^2 x 0.8 of it).
+        assert!(shaft > ideal - 26.4 - 15.0 && shaft < ideal + 5.0, "{shaft} vs {ideal}");
         assert!(close(&ops[3]["removed_volume"], pi * (400.0 - 225.0) * 6.0, 0.003 * 3298.7), "{}", ops[3]["removed_volume"]);
         let total: f64 = ops.iter().map(|o| o["removed_volume"].as_f64().unwrap()).sum();
         assert!(close(&r["removed_volume"], total, 1e-6) && close(&r["remaining_volume"], pi * 484.0 * 71.0 - total, 1e-6));
@@ -387,19 +388,18 @@ mod tests {
         assert!(runs.iter().any(|x| close(&x["rings"][0][1], 15.0, 1e-6) && close(&x["z_from"], -36.0, 0.101)), "{runs:?}");
         assert!(runs.iter().any(|x| close(&x["rings"][0][1], 12.5, 1e-6)), "{runs:?}");
         assert!(ops[3]["outline"].as_array().unwrap().len() >= 8);
-        // The deviation from the model: the groove is an overcut of 5 mm, the inner corner's rest is below the nose radius.
+        // The deviation from the model: the groove is an overcut of 5 mm; the inner corner's rest is below the nose radius; the 0.1 mm of Ø44
+        // before the grip is a rest of 22 - 20 = 2 mm over (about) one cell.
         let d = &r["deviation"];
         assert!(close(&d["max_overcut"], 5.0, 0.11), "{d}");
-        assert!(d["max_rest"].as_f64().unwrap() < 0.8 * 0.4142 + 0.1, "{d}");
+        assert!(close(&d["max_rest"], 2.0, 0.01), "{d}");
         let regions = d["regions"].as_array().unwrap();
         assert!(regions.iter().any(|g| g["kind"] == "overcut" && close(&g["z_from"], -36.0, 0.2) && close(&g["z_to"], -30.0, 0.2)), "{regions:?}");
+        assert!(regions.iter().filter(|g| g["kind"] == "rest").all(|g| g["z_from"].as_f64().unwrap() < -49.7 && g["z_to"].as_f64().unwrap() <= -49.8 + 0.2), "{regions:?}");
         // The stock is held from z -70 to -50: that stretch is not compared.
         assert!(d["skipped_z"].as_array().unwrap().iter().any(|z| close(&z[0], -70.0, 1e-6) && close(&z[1], -50.0, 1e-6)));
-        // The right-hand holder stands behind the cut in the air: no rapid and no holder collision; the nose runs up to the radius past the held end.
-        let k = kinds(&r);
-        assert!(!k.contains(&"rapid_in_material") && !k.contains(&"holder_in_material"), "{k:?}");
-        assert!(k.iter().all(|x| matches!(*x, "tool_in_grip" | "tool_in_jaws")), "{k:?}");
-        assert!(r["collisions"].as_array().unwrap().iter().all(|c| c["depth"].as_f64().unwrap() <= 0.8 + 1e-6));
+        // The right-hand holder stands behind the cut in the air, and the insert keeps its distance from the chuck: no collision of any kind.
+        assert!(kinds(&r).is_empty(), "{:?}", r["collisions"]);
         // `until` stops after an operation; `steps: false` gives the profile of the last one only.
         let u = run(&mut s, "machining.turn.simulate", json!({"setup": "Turn", "until": "Rough", "steps": false}));
         assert_eq!(ops_of(&u).len(), 2);

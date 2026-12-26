@@ -130,7 +130,46 @@ pub fn default_orientation(hand: Hand, side: TurnSide) -> u8 {
     }
 }
 
+/// The part of an insert's cutting edges that is checked (mm): the planner and the simulation look this far.
+pub const REACH: f64 = 8.0;
+
 impl Wedge {
+    /// The points whose convex hull is the insert about the nose centre: the nose circle with the two cutting
+    /// edges tangent to it, as far as [`REACH`] (the simulation's cutter body).
+    pub fn outline_points(&self) -> Vec<[f64; 2]> {
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        if self.rho > 1e-9 {
+            for k in 0..32 {
+                let a = std::f64::consts::TAU * f64::from(k) / 32.0;
+                pts.push([self.rho * det::cos(a), self.rho * det::sin(a)]);
+            }
+        } else {
+            pts.push([0.0, 0.0]);
+        }
+        if !self.round {
+            let l = self.edge.min(REACH);
+            let (u, v) = ([det::cos(self.lo), det::sin(self.lo)], [det::cos(self.hi), det::sin(self.hi)]);
+            // The outward normals of the two edges: the wedge lies to the left of `u` and to the right of `v`.
+            let (nu, nv) = ([u[1], -u[0]], [-v[1], v[0]]);
+            for (n, d) in [(nu, u), (nv, v)] {
+                pts.push([self.rho * n[0], self.rho * n[1]]);
+                pts.push([self.rho * n[0] + l * d[0], self.rho * n[1] + l * d[1]]);
+            }
+            pts.push([l * (u[0] + v[0]), l * (u[1] + v[1])]);
+        }
+        pts
+    }
+
+    /// How far the insert reaches from the nose centre towards the chuck (`+x`, mm, at least the corner radius).
+    pub fn forward_extent(&self) -> f64 {
+        self.outline_points().iter().map(|p| p[0]).fold(self.rho.max(0.0), f64::max)
+    }
+
+    /// How far the insert reaches from the nose centre away from the chuck (`-x`, mm, at least the corner radius).
+    pub fn backward_extent(&self) -> f64 {
+        self.outline_points().iter().map(|p| -p[0]).fold(self.rho.max(0.0), f64::max)
+    }
+
     /// The largest slope (radians) the wedge follows with `offset` (radians) of clearance, and the
     /// smallest. A round insert has no limits.
     pub fn limits(&self, offset: f64) -> (f64, f64) {

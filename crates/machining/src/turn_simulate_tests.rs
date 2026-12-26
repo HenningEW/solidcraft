@@ -1,5 +1,7 @@
 //! Tests of the turning simulation with numbers worked out by hand (see each test).
 
+use std::f64::consts::TAU;
+
 use cad_values::Vec3;
 
 use super::*;
@@ -362,5 +364,161 @@ fn the_planners_bore_runs_without_collision_with_the_boring_bar() {
         let d = l.deviation(&contour, &Compare { allowance: al, tolerance: 0.15, z_range: (-40.0, 0.0), skip: vec![] });
         eprintln!("{kind:?}: removed {:.1} rest {:.3} overcut {:.3} {:?}", out.removed, d.max_rest, d.max_overcut, d.regions);
         assert!(d.max_overcut < 0.15, "{kind:?}: {d:?}");
+    }
+}
+
+/// What one operation of [`scenario`] did.
+struct Ran {
+    kind: TurnKind,
+    collisions: Vec<crate::turn_simulate::Collision>,
+    overcut: f64,
+    path: Toolpath,
+    warnings: Vec<String>,
+}
+
+/// The setup of the engine's turning tests: Ø44 stock from z `z0` to 1, the shaft of `shaft()` (Ø25 x 20, Ø40 x 30, ending at z -50), a chuck
+/// of `grip` mm holding the far end of the stock (`None`: nothing is held), a DNMG tool of the hand and the approach angle with a 20 mm shank
+/// and a holder of `holder` mm; facing, roughing (0.5 left) and finishing, each simulated on the stock the one before left.
+fn scenario(z0: f64, grip: Option<f64>, hand: Hand, kappa: f64, dir: Dir, holder: f64) -> Vec<Ran> {
+    scenario_with(&shaft(), z0, grip, hand, kappa, dir, holder, RoughStrategy::Longitudinal)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scenario_with(part: &[Vec<ProfileSeg>], z0: f64, grip: Option<f64>, hand: Hand, kappa: f64, dir: Dir, holder: f64, strategy: RoughStrategy) -> Vec<Ran> {
+    let stock = Rect { r0: 0.0, r1: 22.0, z0, z1: 1.0 };
+    let hold = grip.map(|length| Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length, diameter: 100.0, body_length: 30.0 });
+    let tool = tool_with("DNMG150408", kappa, hand);
+    let tt = turn_tool(&tool, TurnSide::Outside).unwrap();
+    let spec = CutterSpec::Insert { wedge: tt.wedge, orientation: tt.orientation, shank: Some(20.0), holder_length: holder };
+    let cutter = Cutter::new(&spec, TurnSide::Outside, false).unwrap();
+    let mut l = lathe(stock, hold.map(|h| h.zones(&stock)).unwrap_or_default());
+    let contour = Contour::new(part).unwrap();
+    let mut out = Vec::new();
+    for (n, (kind, al)) in [(TurnKind::Face, 0.0), (TurnKind::Rough, 0.5), (TurnKind::Finish, 0.0)].into_iter().enumerate() {
+        let mut pr = TurnParams::new(kind, TurnSide::Outside);
+        pr.depth = Some(2.5);
+        pr.allowance = al;
+        pr.allowance_axial = al;
+        pr.direction = dir;
+        pr.strategy = strategy;
+        let req = TurnRequest { part, stock, free_z: hold.and_then(|h| h.free(&stock)), chuck_at_max_z: false, tool: &tool, material: None, machine: None, params: pr };
+        let plan = plan_turning(&req).unwrap();
+        let before = l.collisions().0.len();
+        l.run(n, &cutter, &plan.path);
+        let d = l.deviation(&contour, &Compare { allowance: al, tolerance: 0.15, z_range: (-50.0, 0.0), skip: vec![] });
+        out.push(Ran { kind, collisions: l.collisions().0[before..].to_vec(), overcut: d.max_overcut, path: plan.path, warnings: plan.warnings });
+    }
+    out
+}
+
+fn kinds(r: &Ran) -> Vec<CollisionKind> {
+    r.collisions.iter().map(|c| c.kind).collect()
+}
+
+#[test]
+fn a_free_zone_keeps_the_whole_insert_out_of_the_grip_and_the_jaws() {
+    // The chuck holds z -70 .. -50, the part ends at -50: before, the nose centre went up to the zone's edge and the nose ran 0.1 to 0.55 mm into it
+    // (6 collisions in roughing, 6 in finishing). Now the centre stops the insert's reach towards the chuck (the nose radius 0.8 of a 93° DNMG,
+    // whose edges lean away) and 0.1 mm before the zone: the tip of a tool in orientation 3 lies the nose radius further, at z = -50 + 0.1.
+    for (kappa, hand) in [(93.0, Hand::Right), (95.0, Hand::Right)] {
+        let ran = scenario(-70.0, Some(20.0), hand, kappa, Dir::Forward, 50.0);
+        for r in &ran {
+            assert!(r.collisions.is_empty(), "{kappa}° {:?}: {:?}", r.kind, r.collisions);
+            assert!(r.overcut < 0.15, "{:?}: overcut {}", r.kind, r.overcut);
+        }
+        let lowest = ran[1].path.moves.iter().chain(&ran[2].path.moves).filter_map(|m| m.target()).map(|t| t.z).fold(f64::INFINITY, f64::min);
+        assert!((lowest - (-49.9)).abs() < 1e-6, "{lowest}");
+        // The end that is left is no surprise: a note says how much.
+        assert!(ran[2].warnings.iter().any(|w| w.contains("before the held end are not cut")), "{:?}", ran[2].warnings);
+    }
+}
+
+#[test]
+fn stock_beyond_the_part_is_left_for_parting_and_the_trailing_edge_never_cuts_the_end_face() {
+    // The stock reaches 20 mm past the part's end (z -50) towards the chuck, once held over 10 mm and once with nothing held: roughing used to run down to
+    // the axis there and the trailing edge of the insert (32° from the axis, rising 0.53 per 1 along it) cut the part's end face up to 5.9 mm deep.
+    for (z0, grip) in [(-70.0, Some(10.0)), (-70.0, None), (-50.0, None)] {
+        for (kappa, dir) in [(93.0, Dir::Forward), (95.0, Dir::Forward), (93.0, Dir::Backward)] {
+            let ran = scenario(z0, grip, Hand::Right, kappa, dir, 50.0);
+            for r in &ran {
+                assert!(r.overcut < 0.15, "z0 {z0} {grip:?} {kappa}° {dir:?} {:?}: overcut {}", r.kind, r.overcut);
+                if dir == Dir::Forward {
+                    assert!(r.collisions.is_empty(), "z0 {z0} {grip:?} {kappa}° {:?}: {:?}", r.kind, r.collisions);
+                }
+            }
+            if z0 < -50.0 && dir == Dir::Forward {
+                assert!(ran[1].warnings.iter().any(|w| w.contains("left for parting off")), "{:?}", ran[1].warnings);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_wedge_of_the_insert_knows_its_reach_towards_and_away_from_the_chuck() {
+    // 55° DNMG, nose radius 0.8, edges checked over 8 mm. Right-hand 93°: the edges leave at 93° and 148°. The leading one leans back (its end
+    // lies at 0.8 x sin 93° + 8 x cos 93° = 0.38 from the centre), so the nose circle is what reaches furthest towards the chuck: 0.8. The trailing one
+    // ends at -(0.8 x sin 32° + 8 x cos 32°) = -7.208. The left-hand tool is the mirror image.
+    let r = real_wedge(Hand::Right);
+    let l = real_wedge(Hand::Left);
+    assert!((r.forward_extent() - 0.8).abs() < 1e-9, "{}", r.forward_extent());
+    assert!((r.backward_extent() - 7.2079).abs() < 1e-3, "{}", r.backward_extent());
+    assert!((l.backward_extent() - 0.8).abs() < 1e-9 && (l.forward_extent() - 7.2079).abs() < 1e-3);
+}
+
+#[test]
+fn a_left_hand_tool_keeps_its_whole_reach_out_of_the_chuck_and_says_what_it_cannot_check() {
+    // The left-hand insert reaches 7.2 mm towards the chuck (its trailing edge lies on that side) and its holder lies there too. The planner keeps the
+    // insert 0.1 mm off the held end and the front approach waits that far before the stock; the holder is not planned: a short one (5 mm, less than the
+    // insert's reach) stays clear of the jaws, a long one (50 mm) lies in them, which is true to the tool and not a fault of the model.
+    for dir in [Dir::Forward, Dir::Backward] {
+        let short = scenario(-70.0, Some(20.0), Hand::Left, 93.0, dir, 5.0);
+        for r in &short {
+            let zone: Vec<_> = kinds(r).into_iter().filter(|k| matches!(k, CollisionKind::ToolInZone(_) | CollisionKind::HolderInZone(_) | CollisionKind::RapidInMaterial)).collect();
+            assert!(zone.is_empty(), "{dir:?} {:?}: {:?}", r.kind, r.collisions);
+            assert!(r.overcut < 0.15, "{dir:?} {:?}: overcut {}", r.kind, r.overcut);
+        }
+        assert!(short[1].warnings.iter().any(|w| w.contains("left-hand tool's holder lies on the chuck side")), "{:?}", short[1].warnings);
+        let long = scenario(-70.0, Some(20.0), Hand::Left, 93.0, dir, 50.0);
+        assert!(long[1].collisions.iter().any(|c| matches!(c.kind, CollisionKind::HolderInZone(ZoneRole::Jaws))), "{dir:?}: {:?}", long[1].collisions);
+        assert!(long.iter().all(|r| r.collisions.iter().all(|c| !matches!(c.kind, CollisionKind::ToolInZone(_)))), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_holder_stands_out_of_the_insert_so_the_nose_can_round_a_corner() {
+    // The holder's flat side begins where the trailing edge's checked stretch ends: 0.8 x cos 148° + 8 x sin 148° = 3.56 mm above the nose centre
+    // (before it began at the nose's lowest point, -0.8, and every nose rolling round a convex corner ran into the part behind it).
+    let w = real_wedge(Hand::Right);
+    let spec = CutterSpec::Insert { wedge: w, orientation: 3, shank: Some(20.0), holder_length: 50.0 };
+    let c = Cutter::new(&spec, TurnSide::Outside, false).unwrap();
+    let holder = c.holder.as_ref().unwrap();
+    let lowest = holder.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let highest = holder.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    let rise = 0.8 * det::cos(148f64.to_radians()) + 8.0 * det::sin(148f64.to_radians());
+    assert!((lowest - rise).abs() < 1e-9 && (highest - (rise + 20.0)).abs() < 1e-9, "{lowest} {highest} {rise}");
+}
+
+#[test]
+fn contour_parallel_roughing_keeps_the_same_distances() {
+    for strategy in [RoughStrategy::Longitudinal, RoughStrategy::ContourParallel] {
+        for (z0, grip) in [(-70.0, Some(20.0)), (-70.0, Some(10.0)), (-70.0, None)] {
+            let ran = scenario_with(&shaft(), z0, grip, Hand::Right, 93.0, Dir::Forward, 50.0, strategy);
+            for r in &ran {
+                assert!(r.collisions.is_empty(), "{strategy:?} z0 {z0} {grip:?} {:?}: {:?}", r.kind, r.collisions);
+                assert!(r.overcut < 0.15, "{strategy:?} z0 {z0} {grip:?} {:?}: overcut {}", r.kind, r.overcut);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_left_hand_tool_turns_a_plain_cylinder_away_from_the_chuck_without_a_collision() {
+    // A Ø30 cylinder from z 0 to -40 on Ø44 stock held over 20 mm at z -70 .. -50 (10 mm clear of the part's end): the left-hand tool (its holder on the
+    // chuck side) goes away from the chuck, so it stands over what it has cut; its 5 mm holder (the nose is at most 2 mm past the cut) ends short of the grip.
+    let line = |from: [f64; 2], to: [f64; 2]| ProfileSeg { kind: Kind::Line, role: Role::Outer, from, to, centre: None, radius: None, sweep: None };
+    let cyl = vec![vec![line([0.0, -40.0], [15.0, -40.0]), line([15.0, -40.0], [15.0, 0.0]), line([15.0, 0.0], [0.0, 0.0]), line([0.0, 0.0], [0.0, -40.0])]];
+    let ran = scenario_with(&cyl, -70.0, Some(20.0), Hand::Left, 93.0, Dir::Backward, 5.0, RoughStrategy::Longitudinal);
+    for r in ran.iter().skip(1) {
+        assert!(r.collisions.is_empty(), "{:?}: {:?}", r.kind, r.collisions);
     }
 }

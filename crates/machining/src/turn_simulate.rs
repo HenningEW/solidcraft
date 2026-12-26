@@ -35,8 +35,9 @@
 //!
 //! The data of a holder is its shank width (or the bar's diameter), its hand and its approach angle; the
 //! head is not described. The simulation assumes a rectangle behind the insert: for a right-hand tool
-//! away from the chuck, for a left-hand tool towards it, `holder_length` long, from the level of the
-//! cutting tip to the shank width above it, its front face the line of the main cutting edge; a neutral
+//! away from the chuck, for a left-hand tool towards it, `holder_length` long, from the level where the
+//! trailing cutting edge's checked stretch ([`REACH`]) ends (the insert stands that far out of the shank's flat
+//! side) to the shank width above it, its front face the line of the main cutting edge; a neutral
 //! tool's shank stands on the nose. Where the shank width is not known nothing is checked and a note says
 //! so. This is an assumption of the simulation, not a measurement of the real tool (see [`Cutter::notes`]).
 //!
@@ -54,7 +55,7 @@
 //! not in solidcore: it is the choice of the cutters' shapes on top of the plain columns and polygons.
 
 use std::collections::BTreeSet;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use cad_geom::det;
 use cad_values::Vec2;
@@ -69,8 +70,7 @@ use crate::{Result, invalid};
 
 type P = [f64; 2];
 
-/// The part of an insert's cutting edges that is simulated (mm): the planner checks them this far.
-pub const REACH: f64 = 8.0;
+pub use crate::turn_tool::REACH;
 /// Most columns of the grid.
 pub const MOST_COLUMNS: usize = 200_000;
 /// Most collisions kept.
@@ -316,32 +316,21 @@ impl Cutter {
 
 /// The insert as a polygon about the nose centre: the nose circle with the cutting edges tangent to it.
 fn insert_body(w: &Wedge) -> Vec<P> {
-    let mut pts: Vec<P> = Vec::new();
-    if w.rho > 1e-9 {
-        for k in 0..32 {
-            let a = TAU * f64::from(k) / 32.0;
-            pts.push([w.rho * det::cos(a), w.rho * det::sin(a)]);
-        }
-    } else {
-        pts.push([0.0, 0.0]);
-    }
-    if !w.round {
-        let l = w.edge.min(REACH);
-        let (u, v) = ([det::cos(w.lo), det::sin(w.lo)], [det::cos(w.hi), det::sin(w.hi)]);
-        // The outward normals of the two edges: the wedge lies to the left of `u` and to the right of `v`.
-        let (nu, nv) = ([u[1], -u[0]], [-v[1], v[0]]);
-        for (n, d) in [(nu, u), (nv, v)] {
-            pts.push([w.rho * n[0], w.rho * n[1]]);
-            pts.push([w.rho * n[0] + l * d[0], w.rho * n[1] + l * d[1]]);
-        }
-        pts.push([l * (u[0] + v[0]), l * (u[1] + v[1])]);
-    }
-    hull(pts)
+    hull(w.outline_points())
 }
 
 /// The assumed holder about the nose centre (see the module's text).
 fn holder_of(w: &Wedge, width: f64, length: f64) -> Vec<P> {
-    let (y0, y1) = (-w.rho, -w.rho + width);
+    // The holder's flat side lies where the trailing edge, as far as it is checked ([`REACH`]), ends: the insert stands out of the
+    // shank by that much (a shank's side that began at the nose's lowest point would be run into by every nose that rolls round a corner).
+    let trailing_end = |angle: f64, normal_y: f64| w.rho * normal_y + w.edge.min(REACH) * det::sin(angle);
+    let low = match w.hand {
+        _ if w.round => -w.rho,
+        crate::turning::Hand::Right => trailing_end(w.hi, det::cos(w.hi)),
+        crate::turning::Hand::Left => trailing_end(w.lo, -det::cos(w.lo)),
+        crate::turning::Hand::Neutral => -w.rho,
+    };
+    let (y0, y1) = (low.max(-w.rho), low.max(-w.rho) + width);
     let face = |angle: f64, y: f64| {
         let s = det::sin(angle);
         if s.abs() < 1e-6 { 0.0 } else { y * det::cos(angle) / s }
