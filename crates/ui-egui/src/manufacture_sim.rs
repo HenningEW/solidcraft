@@ -10,6 +10,8 @@ use serde_json::json;
 use crate::SolveApp;
 use crate::manufacture_material as mat;
 
+/// The spindle speed a turning feed (mm/rev) is shown at (rev/min): display only.
+const TURN_NOMINAL_RPM: f64 = 1000.0;
 /// The speed of a rapid move in the simulation (mm/min) when the machine's is not known.
 const RAPID: f64 = 5000.0;
 /// The newest moves, drawn bright; older ones stay as a faint trace.
@@ -195,10 +197,20 @@ impl Sim {
         let mut plan_ops: Vec<mat::PlanOp> = Vec::new();
         let mut plan_times: Vec<Vec<f64>> = Vec::new();
         let mut incomplete = false;
+        // A lathe setup: the material is the rotation body of `machining.turn.simulate`, not the dexel grid of a mill.
+        let lathe = app.session.doc.machining.setup(setup).is_some_and(|s| s.operations.iter().any(|o| o.is_turning()));
+        let mut turn_ops: Vec<(String, Vec<[f64; 4]>)> = Vec::new();
+        let mut turn_times: Vec<Vec<f64>> = Vec::new();
         for op in reply["operations"].as_array().into_iter().flatten() {
             let name = op["name"].as_str().unwrap_or_default().to_owned();
             let is_hidden = hidden.iter().any(|h| *h == name);
-            let points: Vec<[f64; 4]> = serde_json::from_value(op["sim"].clone()).unwrap_or_default();
+            let mut points: Vec<[f64; 4]> = serde_json::from_value(op["sim"].clone()).unwrap_or_default();
+            if lathe {
+                // A turning feed is mm per revolution: shown as mm/min at a nominal 1000 rev/min (the time comes from the plan).
+                for p in &mut points {
+                    p[3] *= TURN_NOMINAL_RPM;
+                }
+            }
             if points.len() < 2 {
                 // An operation that could not be planned leaves its work undone in the material.
                 incomplete |= op["error"].is_string();
@@ -215,6 +227,17 @@ impl Sim {
             if is_hidden {
                 // A hidden operation still cuts, in its place in the program, without taking time.
                 at.resize(points.len(), clock);
+            } else if lathe {
+                // The plan's own time (feeds are per revolution), spread over the path by its length.
+                let seconds = op["total_minutes"].as_f64().unwrap_or(0.0).max(0.0) * 60.0;
+                let mut lengths = vec![0.0];
+                for w in points.windows(2) {
+                    let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
+                    lengths.push(lengths.last().copied().unwrap_or(0.0) + d);
+                }
+                let all = lengths.last().copied().unwrap_or(0.0).max(1e-9);
+                at.extend(lengths.iter().map(|l| clock + seconds * l / all));
+                clock += seconds;
             } else {
                 at.push(clock);
                 for w in points.windows(2) {
@@ -224,7 +247,18 @@ impl Sim {
                     at.push(clock);
                 }
             }
-            if let (Some((frame, _)), Some(tool)) = (&inputs, tool) {
+            if lathe {
+                if let Some((frame, _)) = &inputs {
+                    let work = points.iter().map(|p| {
+                        let w = frame.to_work([p[0], p[1], p[2]]);
+                        [w[0], w[1], w[2], p[3]]
+                    });
+                    turn_ops.push((name.clone(), work.collect()));
+                    turn_times.push(at.clone());
+                } else {
+                    incomplete = true;
+                }
+            } else if let (Some((frame, _)), Some(tool)) = (&inputs, tool) {
                 let work = points.iter().map(|p| {
                     let w = frame.to_work([p[0], p[1], p[2]]);
                     [w[0], w[1], w[2], p[3]]
@@ -245,14 +279,21 @@ impl Sim {
             return Err("no toolpath".into());
         }
         let upright = crate::manufacture::upright(app);
-        let ground = if upright { Ground::new(&ops) } else { None };
+        let ground = if upright && !lathe { Ground::new(&ops) } else { None };
         let (legend, legend_other) = legend_of(&ops);
-        let material = inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
+        let turned = match (&inputs, lathe && !turn_ops.is_empty()) {
+            (Some((frame, _)), true) => app
+                .run("machining.turn.simulate", json!({"setup": setup, "steps": true, "max_runs": 300}))
+                .ok()
+                .and_then(|r| crate::manufacture_turn::material(&r, *frame, &turn_ops, turn_times, incomplete)),
+            _ => None,
+        };
+        let material = if lathe { turned } else { inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
             let smallest = plan_ops.iter().map(|op| op.tool.diameter).fold(f64::INFINITY, f64::min);
             let cell = mat::cell_for(smallest, [stock.1[0] - stock.0[0], stock.1[1] - stock.0[1]]);
             let model = part_triangles(app, setup, &frame);
             mat::Material::new(mat::Plan { frame, stock, cell, ops: plan_ops, model }, plan_times, incomplete)
-        });
+        }) };
         Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other, material })
     }
 

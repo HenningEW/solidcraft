@@ -688,6 +688,11 @@ machining.turn.rough .retract LengthExpr
 machining.turn.rough .sections[]<TurnSectionArg>.feed<TurnSectionFeedArg>.value LengthExpr
 machining.turn.rough .sections[]<TurnSectionArg>.from LengthExpr
 machining.turn.rough .sections[]<TurnSectionArg>.to LengthExpr
+machining.turn.simulate .allowance LengthExpr
+machining.turn.simulate .cell LengthExpr
+machining.turn.simulate .deviation_tolerance LengthExpr
+machining.turn.simulate .holder_length LengthExpr
+machining.turn.simulate .tolerance LengthExpr
 machining.turn.thread .clearance LengthExpr
 machining.turn.thread .depth LengthExpr
 machining.turn.thread .diameter LengthExpr

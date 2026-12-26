@@ -1102,6 +1102,129 @@ pub struct TurnOpResult {
     pub plan: Option<TurnPlanInfo>,
 }
 
+/// Simulation of the turning operations of a setup on the stock as a solid of revolution.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct TurnSimulateParams {
+    /// The setup whose turning operations run in order on its stock.
+    pub setup: String,
+    /// Stop after this operation (default: all of them).
+    #[serde(default)]
+    pub until: Option<String>,
+    /// Width of a column along the axis (mm); default 0.1, coarser for a very long stock.
+    #[serde(default)]
+    pub cell: Option<LengthExpr>,
+    /// How deep a cutter or holder may stand in material or the chuck before it is a collision (mm, default 0.05).
+    #[serde(default)]
+    pub tolerance: Option<LengthExpr>,
+    /// How far from the allowance or the contour a deviation is reported (mm); default 0.15, never below the column width.
+    #[serde(default)]
+    pub deviation_tolerance: Option<LengthExpr>,
+    /// The material that is meant to be left on the contour (mm). Default: the allowance of the last operation when it is a roughing, else 0.
+    #[serde(default)]
+    pub allowance: Option<LengthExpr>,
+    /// How far an insert holder reaches behind the cutting tip (mm, default 50): an assumption, the tool data has no head geometry.
+    #[serde(default)]
+    pub holder_length: Option<LengthExpr>,
+    /// Most runs of equal columns per operation in the reply (default 300, at most 5000).
+    #[serde(default)]
+    pub max_runs: Option<u32>,
+    /// Give the profile and the runs after every operation (default true); false: only after the last.
+    #[serde(default)]
+    pub steps: Option<bool>,
+}
+
+/// A stretch of the stock with the same rings of material.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimRun {
+    pub z_from: f64,
+    pub z_to: f64,
+    /// `[r_in, r_out]` of each ring of material (mm).
+    pub rings: Vec<[f64; 2]>,
+}
+
+/// One operation of the simulation.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimOp {
+    pub name: String,
+    pub kind: String,
+    pub tool: u32,
+    /// False when it was not simulated (no path could be planned): `error` says why.
+    pub simulated: bool,
+    pub error: Option<String>,
+    /// Material this operation took (mm^3) and what is left after it.
+    pub removed_volume: f64,
+    pub volume_after: f64,
+    pub collisions: u32,
+    /// The outside of the material after the operation as a polyline of `[z, r]` (mm); the bore's as `bore` where there is one.
+    pub outline: Vec<[f64; 2]>,
+    pub bore: Vec<[f64; 2]>,
+    pub runs: Vec<TurnSimRun>,
+    pub notes: Vec<String>,
+}
+
+/// A collision of the cutter or the holder.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimCollision {
+    pub operation: String,
+    /// The move of the operation's path (0-based).
+    pub move_index: u32,
+    /// `rapid_in_material`, `holder_in_material`, `tool_in_grip`, `tool_in_jaws`, `tool_in_chuck_body`,
+    /// `holder_in_grip`, `holder_in_jaws` or `holder_in_chuck_body`.
+    pub kind: String,
+    pub rapid: bool,
+    /// The programmed point `[r, z]` (mm).
+    pub at: [f64; 2],
+    pub depth: f64,
+    pub message: String,
+}
+
+/// A stretch where the material deviates from the finished contour.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimRegion {
+    /// `rest` or `overcut`.
+    pub kind: String,
+    pub z_from: f64,
+    pub z_to: f64,
+    pub max: f64,
+    pub at: [f64; 2],
+}
+
+/// The material against the finished contour after the last operation.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimDeviation {
+    pub allowance: f64,
+    pub tolerance: f64,
+    pub max_rest: f64,
+    pub rest_at: Option<[f64; 2]>,
+    pub max_overcut: f64,
+    pub overcut_at: Option<[f64; 2]>,
+    pub rest_volume: f64,
+    pub overcut_volume: f64,
+    /// The Z range that was compared, and the stretches left out (clamped, threaded).
+    pub compared_z: [f64; 2],
+    pub skipped_z: Vec<[f64; 2]>,
+    pub regions: Vec<TurnSimRegion>,
+    pub regions_truncated: bool,
+}
+
+/// What `machining.turn.simulate` found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnSimulateResult {
+    pub setup: String,
+    pub cell: f64,
+    pub stock_volume: f64,
+    pub remaining_volume: f64,
+    pub removed_volume: f64,
+    /// The stock before the first operation.
+    pub stock: TurnSimRun,
+    pub operations: Vec<TurnSimOp>,
+    pub collisions: Vec<TurnSimCollision>,
+    pub collisions_truncated: bool,
+    pub deviation: Option<TurnSimDeviation>,
+    pub warnings: Vec<String>,
+}
+
 #[cfg(test)]
 #[path = "machining_tests.rs"]
 mod tests;

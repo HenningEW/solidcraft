@@ -66,7 +66,7 @@ impl Frame {
     }
 
     /// A work direction in model coordinates.
-    fn dir_to_model(&self, n: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn dir_to_model(&self, n: [f32; 3]) -> [f32; 3] {
         let n = n.map(f64::from);
         [0, 1, 2].map(|i| (self.x[i] * n[0] + self.y[i] * n[1] + self.z[i] * n[2]) as f32)
     }
@@ -157,7 +157,7 @@ pub(crate) enum Class {
 
 impl Class {
     /// The step of a rest of `amount` mm.
-    fn rest(amount: f64) -> Class {
+    pub(crate) fn rest(amount: f64) -> Class {
         Class::Rest(if amount <= 0.5 {
             0
         } else if amount <= 2.0 {
@@ -530,6 +530,8 @@ enum Link {
     },
     #[cfg(target_arch = "wasm32")]
     Inline(Box<Machine>),
+    /// The pictures are made: one for the stock and one after each operation (a turned part).
+    Fixed(Vec<Arc<MaterialMesh>>),
     Stopped,
 }
 
@@ -559,6 +561,8 @@ pub(crate) struct Material {
     pub compare: bool,
     wanted: Option<usize>,
     in_flight: bool,
+    /// Of a [`Link::Fixed`] material: which picture is shown.
+    shown: Option<usize>,
 }
 
 impl std::fmt::Debug for Material {
@@ -595,7 +599,29 @@ impl Material {
             compare: true,
             wanted: None,
             in_flight: false,
+            shown: None,
         }
+    }
+
+    /// The material of a turned part: `meshes[k]` is the picture after `k` operations (`counts[k]` points each), the
+    /// collisions and the volume are already in `totals`. There is nothing to run.
+    pub(crate) fn fixed(frame: Frame, cell: f64, counts: &[usize], times: Vec<Vec<f64>>, meshes: Vec<MaterialMesh>, totals: Totals, incomplete: bool) -> Material {
+        let mut m = Material::new(Plan { frame, stock: ([0.0; 3], [0.0; 3]), cell, ops: Vec::new(), model: Vec::new() }, times, incomplete);
+        let mut sum = 0;
+        m.prefix = counts
+            .iter()
+            .map(|c| {
+                let at = sum;
+                sum += c;
+                at
+            })
+            .collect();
+        m.total = sum;
+        m.frontier = sum;
+        m.done = true;
+        m.totals = totals;
+        m.link = Link::Fixed(meshes.into_iter().map(Arc::new).collect());
+        m
     }
 
     /// The position of the program at simulated time `time`: the points reached, over all operations.
@@ -635,6 +661,18 @@ impl Material {
 
     /// Takes what the worker has made and asks for the next: call once a frame.
     pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+        if let Link::Fixed(meshes) = &self.link {
+            if let Some(w) = self.wanted.take() {
+                let done = self.prefix.iter().skip(1).filter(|p| **p <= w).count() + usize::from(w >= self.total && !self.prefix.is_empty());
+                let k = done.min(meshes.len().saturating_sub(1));
+                if self.shown != Some(k) {
+                    self.mesh = meshes.get(k).cloned();
+                    self.revision += 1;
+                    self.shown = Some(k);
+                }
+            }
+            return;
+        }
         if let Link::Waiting(plan) = &self.link {
             let plan = plan.clone();
             self.link = start(plan, ctx);
