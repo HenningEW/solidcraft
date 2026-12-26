@@ -4,7 +4,7 @@
 //! and (operations) moves it (`machining.op.move`).
 
 use serde_json::json;
-use solidcraft_engine::doc::machining::{CamDrillCycle, CamOperation, CamSettings};
+use solidcraft_engine::doc::machining::{CamDrillCycle, CamDrivenKind, CamOperation, CamSettings};
 
 use crate::SolveApp;
 use crate::browser::Actions;
@@ -52,6 +52,10 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
         CamOperation::TurnPart { .. } => "cam_contour",
         CamOperation::TurnDrill { .. } => "cam_drill",
         CamOperation::TurnThread { .. } => "cam_tap",
+        CamOperation::TurnDriven { params, .. } => match params.kind {
+            CamDrivenKind::FaceDrill | CamDrivenKind::LateralDrill => "cam_drill",
+            CamDrivenKind::FaceMill | CamDrivenKind::LateralMill => "cam_contour",
+        },
     }
 }
 

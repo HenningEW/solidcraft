@@ -73,6 +73,7 @@ fn kind_of(op: &CamOperation) -> &'static str {
         CamOperation::TurnPart { .. } => "part",
         CamOperation::TurnDrill { .. } => "drill",
         CamOperation::TurnThread { .. } => "thread",
+        CamOperation::TurnDriven { .. } => "driven",
         _ => "other",
     }
 }
@@ -226,6 +227,58 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             runs: Vec::new(),
             notes: Vec::new(),
         };
+        if let CamOperation::TurnDriven { .. } = op {
+            // The column model holds rings about the axis: only a hole on the axis is a column. Everything else is not simulated and says so.
+            match super::machining_turn_driven::build(s, &setup, op) {
+                Ok(made) => {
+                    let tool = s.doc.machining.tool(op.tool());
+                    let centred = made.plan.work.mode == solidcraft_machining::DrivenMode::Face
+                        && made.plan.holes > 0
+                        && made.plan.path.moves.iter().filter_map(Move::target).all(|t| t.x.abs() < 1e-9 && t.y.abs() < 1e-9);
+                    match (centred, tool) {
+                        (true, Some(tool)) => {
+                            let spec = CutterSpec::Drill { diameter: tool.diameter, tip_angle: tool.tip_angle.unwrap_or(118.0) };
+                            match Cutter::new(&spec, TurnSide::Outside, chuck_at_max) {
+                                Ok(cutter) => {
+                                    let out = lathe.run(n, &cutter, &made.plan.path);
+                                    entry.simulated = true;
+                                    entry.removed_volume = out.removed;
+                                    entry.collisions = out.collisions as u32;
+                                    entry.notes.push("a hole on the axis: simulated as a drilled column".into());
+                                    if steps {
+                                        fill(&mut entry, &lathe, max_runs);
+                                    }
+                                    let (all, _) = lathe.collisions();
+                                    for c in all.iter().skip(seen).filter(|c| c.op == n) {
+                                        collisions_json.push(collision_json(c, &name));
+                                    }
+                                    seen = all.len();
+                                }
+                                Err(e) => entry.error = Some(e.to_string()),
+                            }
+                        }
+                        (_, tool) => {
+                            let mut note = String::from("not simulated: the column model holds solids of revolution, work off the axis is not in it (the stock is unchanged here)");
+                            if let (Some(tool), CamOperation::TurnDriven { params, .. }) = (tool, op) {
+                                if matches!(params.kind, solidcraft_doc::machining::CamDrivenKind::FaceDrill | solidcraft_doc::machining::CamDrivenKind::LateralDrill) {
+                                    // n holes: the cylinder pi r^2 x depth and the cone of the point, pi r^2 x r / tan(half the tip angle) / 3.
+                                    let (r, half) = (0.5 * tool.diameter, 0.5 * tool.tip_angle.unwrap_or(118.0).to_radians());
+                                    let cone = r * cad_geom::det::cos(half) / cad_geom::det::sin(half);
+                                    let depth = len(s, &params.depth, "depth").unwrap_or(0.0);
+                                    let volume = made.plan.holes as f64 * std::f64::consts::PI * r * r * (depth + cone / 3.0);
+                                    note.push_str(&format!("; the drilled volume would be about {volume:.1} mm^3 ({} holes, depth {depth:.2} mm and the cone of the point)", made.plan.holes));
+                                }
+                            }
+                            entry.notes.push(note);
+                        }
+                    }
+                }
+                Err(e) => entry.error = Some(e),
+            }
+            entry.volume_after = lathe.volume();
+            ops_json.push(entry);
+            continue;
+        }
         let planned = build(s, &setup, op).and_then(|built| {
             let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
             let (spec, sd) = cutter_of(op, tool, &built.path, holder_length)?;
@@ -397,7 +450,15 @@ mod tests {
         assert!(close(&d["max_rest"], 2.0, 0.01), "{d}");
         let regions = d["regions"].as_array().unwrap();
         assert!(regions.iter().any(|g| g["kind"] == "overcut" && close(&g["z_from"], -36.0, 0.2) && close(&g["z_to"], -30.0, 0.2)), "{regions:?}");
-        assert!(regions.iter().filter(|g| g["kind"] == "rest").all(|g| g["z_from"].as_f64().unwrap() < -49.7 && g["z_to"].as_f64().unwrap() <= -49.8 + 0.2), "{regions:?}");
+        // Two places keep a rest: the 0.1 mm of Ø44 before the grip (2 mm), and the inner corner at z -20, where the nose circle (r 0.8) leaves its
+        // fillet: at most 0.8 (sqrt 2 - 1) = 0.331 mm from the corner point along the diagonal, within 0.8 of the corner in z.
+        assert!(
+            regions.iter().filter(|g| g["kind"] == "rest").all(|g| {
+                let (a, b, m) = (g["z_from"].as_f64().unwrap(), g["z_to"].as_f64().unwrap(), g["max"].as_f64().unwrap());
+                (a < -49.7 && b <= -49.5) || (a > -20.9 && b < -19.1 && m <= 0.331 + 0.01)
+            }),
+            "{regions:?}"
+        );
         // The stock is held from z -70 to -50: that stretch is not compared.
         assert!(d["skipped_z"].as_array().unwrap().iter().any(|z| close(&z[0], -70.0, 1e-6) && close(&z[1], -50.0, 1e-6)));
         // The right-hand holder stands behind the cut in the air, and the insert keeps its distance from the chuck: no collision of any kind.

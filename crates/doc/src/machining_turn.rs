@@ -524,3 +524,269 @@ impl CamTurnThreadParams {
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Driven (live) tools
+
+/// What a driven tool does: drilling or milling on the end face (the C axis positions or interpolates the workpiece) or on the
+/// cylinder (radial work, the C angle and Z place the tool).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamDrivenKind {
+    /// Axial holes in the end face, as listed or on a bolt circle.
+    #[default]
+    FaceDrill,
+    /// A pocket or a contour in the end face.
+    FaceMill,
+    /// Radial holes in the cylinder at a Z and a C angle.
+    LateralDrill,
+    /// A groove or a contour on the unrolled cylinder, a line through `(z, c)` points.
+    LateralMill,
+}
+
+/// A place on the end face in the work coordinates (mm).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamFacePoint {
+    #[serde(deserialize_with = "de_expr")]
+    pub x: Expr,
+    #[serde(deserialize_with = "de_expr")]
+    pub y: Expr,
+}
+
+/// A place on the unrolled cylinder: Z along the axis (mm) and the C angle (degrees).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamLateralPoint {
+    #[serde(deserialize_with = "de_expr")]
+    pub z: Expr,
+    #[serde(deserialize_with = "de_expr")]
+    pub c: Expr,
+}
+
+/// Holes on a bolt circle: `count` holes on the circle of diameter `pcd` about `center` (default the axis), the first at `start_angle`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamBoltCircle {
+    #[serde(deserialize_with = "de_expr")]
+    pub count: Expr,
+    #[serde(deserialize_with = "de_expr")]
+    pub pcd: Expr,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub start_angle: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center: Option<CamFacePoint>,
+}
+
+/// The shape milled in the end face.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+pub enum CamDrivenShape {
+    Circle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<CamFacePoint>,
+        #[serde(deserialize_with = "de_expr")]
+        diameter: Expr,
+    },
+    Rectangle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<CamFacePoint>,
+        #[serde(deserialize_with = "de_expr")]
+        width: Expr,
+        #[serde(deserialize_with = "de_expr")]
+        height: Expr,
+        /// Turned about its centre (degrees).
+        #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+        angle: Option<Expr>,
+    },
+    Polygon { corners: Vec<CamFacePoint> },
+}
+
+/// The most places (holes, corners, line points) one driven operation holds.
+pub const MAX_DRIVEN_POINTS: usize = 1000;
+
+/// The parameters of a driven-tool operation; `kind` says which of them apply. Every number is an expression; a feed is mm per minute
+/// (a live tool is fed per minute), the speed is the live tool's rev/min.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CamTurnDrivenParams {
+    #[serde(default)]
+    pub kind: CamDrivenKind,
+    /// Face drilling: the holes (`x`, `y`); and/or `bolt_circle`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<CamFacePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bolt_circle: Option<CamBoltCircle>,
+    /// Lateral drilling: the holes (`z`, `c`); lateral milling: the points of the line (`z`, `c`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<CamLateralPoint>,
+    /// Face milling: the shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<CamDrivenShape>,
+    /// Depth below the face or the surface (mm).
+    #[serde(deserialize_with = "de_expr")]
+    pub depth: Expr,
+    /// Drilling: the depth of a peck and the dwell at the bottom (seconds).
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub peck: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub dwell: Option<Expr>,
+    /// The tool's line is this far off the axis along Y (mm); needs a machine with a Y axis. Lateral operations only.
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub y_offset: Option<Expr>,
+    /// Face milling: clear the whole shape (`true`) or follow its edge.
+    #[serde(default)]
+    pub pocket: bool,
+    #[serde(default)]
+    pub side: crate::machining::CamSide,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub stepdown: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub stepover: Option<Expr>,
+    #[serde(default = "yes")]
+    pub climb: bool,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub allowance: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in: Option<crate::machining::CamLead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out: Option<crate::machining::CamLead>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<CamTurnSection>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub feed: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub plunge_feed: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<Expr>,
+    #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
+    pub retract: Option<Expr>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl CamTurnDrivenParams {
+    /// A set of parameters of `kind` with the depth `depth`, everything else left out.
+    pub fn new(kind: CamDrivenKind, depth: Expr) -> CamTurnDrivenParams {
+        CamTurnDrivenParams {
+            kind,
+            holes: Vec::new(),
+            bolt_circle: None,
+            places: Vec::new(),
+            shape: None,
+            depth,
+            peck: None,
+            dwell: None,
+            y_offset: None,
+            pocket: false,
+            side: crate::machining::CamSide::Inside,
+            stepdown: None,
+            stepover: None,
+            climb: true,
+            allowance: None,
+            lead_in: None,
+            lead_out: None,
+            sections: Vec::new(),
+            feed: None,
+            plunge_feed: None,
+            speed: None,
+            clearance: None,
+            retract: None,
+        }
+    }
+
+    /// The structure: which places the kind needs, how many, and that every expression is there. The numbers are checked when they are evaluated.
+    pub fn validate(&self) -> Result<()> {
+        let bad = |what: &str| Err(DocError::Invalid(format!("driven tool: {what}")));
+        check(&self.depth, "depth")?;
+        for (e, label) in [
+            (&self.peck, "peck"),
+            (&self.dwell, "dwell"),
+            (&self.y_offset, "y_offset"),
+            (&self.stepdown, "stepdown"),
+            (&self.stepover, "stepover"),
+            (&self.allowance, "allowance"),
+            (&self.feed, "feed"),
+            (&self.plunge_feed, "plunge_feed"),
+            (&self.speed, "speed"),
+            (&self.clearance, "clearance"),
+            (&self.retract, "retract"),
+        ] {
+            check_opt(e, label)?;
+        }
+        let face_points = |p: &CamFacePoint| check(&p.x, "x").and(check(&p.y, "y"));
+        if self.holes.len() > MAX_DRIVEN_POINTS || self.places.len() > MAX_DRIVEN_POINTS {
+            return bad(&format!("at most {MAX_DRIVEN_POINTS} places"));
+        }
+        self.holes.iter().try_for_each(face_points)?;
+        for p in &self.places {
+            check(&p.z, "z")?;
+            check(&p.c, "c")?;
+        }
+        if let Some(b) = &self.bolt_circle {
+            check(&b.count, "count")?;
+            check(&b.pcd, "pcd")?;
+            check_opt(&b.start_angle, "start_angle")?;
+            b.center.as_ref().map_or(Ok(()), face_points)?;
+        }
+        match &self.shape {
+            Some(CamDrivenShape::Circle { center, diameter }) => {
+                check(diameter, "diameter")?;
+                center.as_ref().map_or(Ok(()), face_points)?;
+            }
+            Some(CamDrivenShape::Rectangle { center, width, height, angle }) => {
+                check(width, "width")?;
+                check(height, "height")?;
+                check_opt(angle, "angle")?;
+                center.as_ref().map_or(Ok(()), face_points)?;
+            }
+            Some(CamDrivenShape::Polygon { corners }) => {
+                if corners.len() < 3 || corners.len() > MAX_DRIVEN_POINTS {
+                    return bad("a polygon has 3 to 1000 corners");
+                }
+                corners.iter().try_for_each(face_points)?;
+            }
+            None => {}
+        }
+        for lead in [&self.lead_in, &self.lead_out].into_iter().flatten() {
+            check(&lead.size, "lead size")?;
+            check(&lead.extension, "lead extension")?;
+        }
+        validate_sections(&self.sections, false)?;
+        match self.kind {
+            CamDrivenKind::FaceDrill => {
+                if self.holes.is_empty() && self.bolt_circle.is_none() {
+                    return bad("face drilling needs `holes` or a `bolt_circle`");
+                }
+                if !self.places.is_empty() || self.shape.is_some() || self.y_offset.is_some() {
+                    return bad("face drilling takes `holes` and `bolt_circle` only (no `places`, `shape` or `y_offset`)");
+                }
+            }
+            CamDrivenKind::FaceMill => {
+                if self.shape.is_none() {
+                    return bad("face milling needs a `shape`");
+                }
+                if !self.holes.is_empty() || !self.places.is_empty() || self.bolt_circle.is_some() || self.y_offset.is_some() {
+                    return bad("face milling takes a `shape` only (no `holes`, `places`, `bolt_circle` or `y_offset`)");
+                }
+            }
+            CamDrivenKind::LateralDrill => {
+                if self.places.is_empty() {
+                    return bad("lateral drilling needs `places` (z and the C angle of each hole)");
+                }
+                if !self.holes.is_empty() || self.bolt_circle.is_some() || self.shape.is_some() {
+                    return bad("lateral drilling takes `places` only (no `holes`, `bolt_circle` or `shape`)");
+                }
+            }
+            CamDrivenKind::LateralMill => {
+                if self.places.len() < 2 {
+                    return bad("lateral milling needs the 2 or more points of its line in `places`");
+                }
+                if !self.holes.is_empty() || self.bolt_circle.is_some() || self.shape.is_some() {
+                    return bad("lateral milling takes `places` only (no `holes`, `bolt_circle` or `shape`)");
+                }
+            }
+        }
+        Ok(())
+    }
+}

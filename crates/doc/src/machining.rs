@@ -1712,6 +1712,14 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
         coolant: solidcraft_machining::Coolant,
     },
+    /// Drilling or milling with a driven (live) tool on the end face or the cylinder of the workpiece the C axis holds.
+    TurnDriven {
+        name: String,
+        tool: u32,
+        params: CamTurnDrivenParams,
+        #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
+        coolant: solidcraft_machining::Coolant,
+    },
 }
 
 pub use crate::machining_turn::*;
@@ -1736,7 +1744,8 @@ impl CamOperation {
             | CamOperation::TurnGroove { name, .. }
             | CamOperation::TurnPart { name, .. }
             | CamOperation::TurnDrill { name, .. }
-            | CamOperation::TurnThread { name, .. } => name,
+            | CamOperation::TurnThread { name, .. }
+            | CamOperation::TurnDriven { name, .. } => name,
         }
     }
 
@@ -1756,7 +1765,8 @@ impl CamOperation {
             | CamOperation::TurnGroove { tool, .. }
             | CamOperation::TurnPart { tool, .. }
             | CamOperation::TurnDrill { tool, .. }
-            | CamOperation::TurnThread { tool, .. } => *tool,
+            | CamOperation::TurnThread { tool, .. }
+            | CamOperation::TurnDriven { tool, .. } => *tool,
         }
     }
 
@@ -1779,6 +1789,7 @@ impl CamOperation {
                 | CamOperation::TurnPart { .. }
                 | CamOperation::TurnDrill { .. }
                 | CamOperation::TurnThread { .. }
+                | CamOperation::TurnDriven { .. }
         )
     }
 
@@ -1799,7 +1810,8 @@ impl CamOperation {
             | CamOperation::TurnGroove { coolant, .. }
             | CamOperation::TurnPart { coolant, .. }
             | CamOperation::TurnDrill { coolant, .. }
-            | CamOperation::TurnThread { coolant, .. } => *coolant,
+            | CamOperation::TurnThread { coolant, .. }
+            | CamOperation::TurnDriven { coolant, .. } => *coolant,
         }
     }
 
@@ -1855,6 +1867,7 @@ impl CamOperation {
             CamOperation::TurnPart { params, .. } => return params.validate(),
             CamOperation::TurnDrill { params, .. } => return params.validate(),
             CamOperation::TurnThread { params, .. } => return params.validate(),
+            CamOperation::TurnDriven { params, .. } => return params.validate(),
             _ => {}
         }
         let (Some(geometry), Some(cut)) = (self.geometry(), self.cut()) else { return Ok(()) };
@@ -1874,7 +1887,8 @@ impl CamOperation {
             | CamOperation::TurnGroove { .. }
             | CamOperation::TurnPart { .. }
             | CamOperation::TurnDrill { .. }
-            | CamOperation::TurnThread { .. } => {}
+            | CamOperation::TurnThread { .. }
+            | CamOperation::TurnDriven { .. } => {}
             CamOperation::Contour { params, spindle_rpm, .. } => {
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
                 check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;
@@ -2172,6 +2186,12 @@ mod turn_ops_tests {
             CamOperation::TurnPart { name: "p".into(), tool: 5, params: CamTurnPartParams { chamfer: e("0.5"), ..CamTurnPartParams::default() }, coolant: solidcraft_machining::Coolant::default() },
             CamOperation::TurnDrill { name: "d".into(), tool: 6, params: CamTurnDrillParams { kind: CamTurnDrillKind::Deep, depth: Expr::new("30"), z: None, peck: e("5"), chip_retract: None, dwell: None, feed: None, speed: None, clearance: None }, coolant: solidcraft_machining::Coolant::default() },
             CamOperation::TurnThread { name: "t".into(), tool: 7, params: CamTurnThreadParams { diameter: e("20"), pitch: e("1.5"), length: Expr::new("15"), ..CamTurnThreadParams::default() }, coolant: solidcraft_machining::Coolant::default() },
+            CamOperation::TurnDriven {
+                name: "b".into(),
+                tool: 8,
+                params: CamTurnDrivenParams { bolt_circle: Some(CamBoltCircle { count: Expr::new("6"), pcd: Expr::new("40"), start_angle: None, center: None }), ..CamTurnDrivenParams::new(CamDrivenKind::FaceDrill, Expr::new("8")) },
+                coolant: solidcraft_machining::Coolant::default(),
+            },
         ];
         for op in ops {
             op.validate().unwrap();
@@ -2179,6 +2199,19 @@ mod turn_ops_tests {
             let back: CamOperation = serde_json::from_str(&serde_json::to_string(&op).unwrap()).unwrap();
             assert_eq!(back, op);
         }
+        // A driven operation names what its kind needs, and nothing of the other kinds.
+        let d = |kind| CamTurnDrivenParams::new(kind, Expr::new("5"));
+        assert!(d(CamDrivenKind::FaceDrill).validate().is_err() && d(CamDrivenKind::FaceMill).validate().is_err());
+        assert!(d(CamDrivenKind::LateralDrill).validate().is_err() && d(CamDrivenKind::LateralMill).validate().is_err());
+        let place = |z: &str, c: &str| CamLateralPoint { z: Expr::new(z), c: Expr::new(c) };
+        assert!(CamTurnDrivenParams { places: vec![place("-20", "0")], ..d(CamDrivenKind::LateralDrill) }.validate().is_ok());
+        assert!(CamTurnDrivenParams { places: vec![place("-20", "0")], ..d(CamDrivenKind::LateralMill) }.validate().is_err(), "a line needs two points");
+        assert!(CamTurnDrivenParams { places: vec![place("-20", "0"), place("-30", "90")], holes: vec![CamFacePoint { x: Expr::new("1"), y: Expr::new("1") }], ..d(CamDrivenKind::LateralMill) }.validate().is_err());
+        assert!(CamTurnDrivenParams { shape: Some(CamDrivenShape::Polygon { corners: Vec::new() }), ..d(CamDrivenKind::FaceMill) }.validate().is_err());
+        assert!(CamTurnDrivenParams { depth: Expr::new(" "), ..d(CamDrivenKind::FaceDrill) }.validate().is_err());
+        let json = serde_json::json!({"kind": "face_mill", "depth": 3, "shape": {"shape": "rectangle", "width": 12, "height": "h"}, "pocket": true});
+        let back: CamTurnDrivenParams = serde_json::from_value(json).unwrap();
+        assert!(back.validate().is_ok() && back.depth.as_str() == "3" && back.climb);
         assert!(CamTurnThreadParams { starts: 9, length: Expr::new("5"), ..CamTurnThreadParams::default() }.validate().is_err());
         assert!(CamTurnThreadParams::default().validate().is_err());
     }

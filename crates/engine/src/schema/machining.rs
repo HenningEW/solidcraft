@@ -545,6 +545,9 @@ pub struct LibrarySaveToolParams {
     pub turret: Option<u32>,
     #[serde(default)]
     pub station: Option<u32>,
+    /// A driven (live) tool: a mill or a drill that turns in its turret station, for the `machining.turn.driven.*` operations.
+    #[serde(default)]
+    pub driven: Option<bool>,
     /// The tool's measured offsets (mm): X as the machine counts it, and Z.
     #[serde(default)]
     pub offset_x: Option<f64>,
@@ -1100,6 +1103,196 @@ pub struct TurnOpResult {
     pub operation: String,
     pub warnings: Vec<String>,
     pub plan: Option<TurnPlanInfo>,
+}
+
+/// A place on the end face (work coordinates).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenFacePoint {
+    pub x: LengthExpr,
+    pub y: LengthExpr,
+}
+
+/// A place on the unrolled cylinder: Z along the axis and the C angle.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenLateralPoint {
+    pub z: LengthExpr,
+    /// The C angle in degrees.
+    pub c: AngleExpr,
+}
+
+/// Holes on a bolt circle.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenBoltCircle {
+    pub count: NumberExpr,
+    /// Diameter of the circle.
+    pub pcd: LengthExpr,
+    /// Angle of the first hole in degrees (default 0, from +X towards +Y).
+    #[serde(default)]
+    pub start_angle: Option<AngleExpr>,
+    /// Centre of the circle (default the axis).
+    #[serde(default)]
+    pub center: Option<DrivenFacePoint>,
+}
+
+/// The shape milled in the end face.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenShapeArg {
+    /// `circle` (centre, diameter), `rectangle` (centre, width, height, angle) or `polygon` (corners).
+    pub shape: DrivenShapeKind,
+    #[serde(default)]
+    pub center: Option<DrivenFacePoint>,
+    #[serde(default)]
+    pub diameter: Option<LengthExpr>,
+    #[serde(default)]
+    pub width: Option<LengthExpr>,
+    #[serde(default)]
+    pub height: Option<LengthExpr>,
+    /// A rectangle's turn about its centre (degrees).
+    #[serde(default)]
+    pub angle: Option<AngleExpr>,
+    #[serde(default)]
+    pub corners: Option<Vec<DrivenFacePoint>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrivenShapeKind {
+    Circle,
+    Rectangle,
+    Polygon,
+}
+
+/// A lead-in or lead-out of a face contour.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct DrivenLeadArg {
+    /// `none`, `linear` or `arc`.
+    #[serde(default)]
+    pub kind: Option<DrivenLeadKind>,
+    /// An arc's radius or a line's length (default 3 mm).
+    #[serde(default)]
+    pub size: Option<LengthExpr>,
+    #[serde(default)]
+    pub extension: Option<LengthExpr>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrivenLeadKind {
+    None,
+    Linear,
+    Arc,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrivenSideArg {
+    Outside,
+    Inside,
+    On,
+}
+
+/// Drilling or milling with a driven (live) tool on the end face or the cylinder: the parameters of the four
+/// `machining.turn.driven.*` commands (which of them each takes is in the command's text).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct TurnDrivenParams {
+    pub setup: String,
+    pub name: String,
+    /// The number of a driven tool (a drill or a mill defined with `driven: true`).
+    pub tool: u32,
+    /// Face drilling: the hole positions.
+    #[serde(default)]
+    pub holes: Option<Vec<DrivenFacePoint>>,
+    /// Face drilling: holes on a bolt circle (together with `holes` or alone).
+    #[serde(default)]
+    pub bolt_circle: Option<DrivenBoltCircle>,
+    /// Lateral drilling: the holes (z, C angle); lateral milling: the points of the line (z, C angle), at least two.
+    #[serde(default)]
+    pub places: Option<Vec<DrivenLateralPoint>>,
+    /// Face milling: the shape.
+    #[serde(default)]
+    pub shape: Option<DrivenShapeArg>,
+    /// Depth below the face or the surface (mm).
+    pub depth: LengthExpr,
+    #[serde(default)]
+    pub peck: Option<LengthExpr>,
+    #[serde(default)]
+    pub dwell: Option<NumberExpr>,
+    /// Lateral operations: the tool's line is this far off the axis along Y (needs a Y axis).
+    #[serde(default)]
+    pub y_offset: Option<LengthExpr>,
+    /// Face milling: clear the whole shape.
+    #[serde(default)]
+    pub pocket: Option<bool>,
+    #[serde(default)]
+    pub side: Option<DrivenSideArg>,
+    #[serde(default)]
+    pub stepdown: Option<LengthExpr>,
+    #[serde(default)]
+    pub stepover: Option<LengthExpr>,
+    #[serde(default)]
+    pub climb: Option<bool>,
+    #[serde(default)]
+    pub allowance: Option<LengthExpr>,
+    #[serde(default)]
+    pub lead_in: Option<DrivenLeadArg>,
+    #[serde(default)]
+    pub lead_out: Option<DrivenLeadArg>,
+    #[serde(default)]
+    pub sections: Option<Vec<TurnSectionArg>>,
+    /// Cutting feed (mm/min).
+    #[serde(default)]
+    pub feed: Option<LengthExpr>,
+    #[serde(default)]
+    pub plunge_feed: Option<LengthExpr>,
+    /// The live tool's speed (rev/min).
+    #[serde(default)]
+    pub speed: Option<NumberExpr>,
+    #[serde(default)]
+    pub clearance: Option<LengthExpr>,
+    #[serde(default)]
+    pub retract: Option<LengthExpr>,
+    #[serde(default)]
+    pub coolant: Option<serde_json::Value>,
+}
+
+/// What a driven-tool operation worked out.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DrivenPlanInfo {
+    /// `face` or `lateral`.
+    pub mode: String,
+    /// Holes drilled (0 for milling).
+    pub holes: u32,
+    /// The live tool's speed (rev/min).
+    pub rpm: f64,
+    /// Cutting feed (mm/min).
+    pub feed: f64,
+    /// The depth (mm).
+    pub depth: f64,
+    /// The tool's offset along Y (mm; 0 on the axis).
+    pub y_offset: f64,
+    /// Time at feed and rapid (minutes).
+    pub minutes: f64,
+}
+
+/// The driven-tool operation made.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DrivenOpResult {
+    pub setup: String,
+    pub operation: String,
+    pub warnings: Vec<String>,
+    pub plan: DrivenPlanInfo,
 }
 
 /// Simulation of the turning operations of a setup on the stock as a solid of revolution.

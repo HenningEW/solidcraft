@@ -39,7 +39,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
          cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
          tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; overhang? (mm, how far it reaches out of the holder, default its flute length), tool_material? (carbide|hss, default carbide: for the bend limit of roughing); \
-         turret?, station? (1-99: where the tool sits on a lathe; any kind), offset_x?, offset_z? (mm: the tool's measured offsets); \
+         turret?, station? (1-99: where the tool sits on a lathe; any kind), driven? (true: a live tool, a mill or a drill that turns in its station, for machining.turn.driven.*), offset_x?, offset_z? (mm: the tool's measured offsets); \
          turning?: {insert: {code? (ISO 1832, e.g. CNMG120408: shape, clearance, tolerance, edge_length, thickness and corner_radius are read from it where not given), shape? (letter A|B|C|D|E|F|H|K|L|M|O|P|R|S|T|V|W, case does not matter), clearance? (deg), tolerance?, edge_length? (mm), thickness? (mm), corner_radius? (mm), material? (carbide|cermet|ceramic|cbn|pcd|hss), coating?, wiper?}, \
          holder: {style? (straight|offset|boring_bar|blade), hand? (right|left|neutral), approach_angle? (deg, kappa), shank_width?, shank_height? (mm; a round bar uses shank_diameter), tip_orientation? (1-9), internal? (can work inside a bore), min_bore? (mm)}, groove_width? (mm), thread_profile? (iso_metric|unified|whitworth|trapezoid|acme|buttress|other)} \
          for kind turning_tool|grooving_tool|parting_tool|thread_turning_tool (diameter and flute_length then default to the shank and the cutting edge; the deepest cut is worked out from the insert size); presets?: [{name, material? (id in the material library), trochoidal?, cutting_speed?, feed_per_tooth?, spindle_rpm?, \
@@ -208,6 +208,7 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     tool.turning = turning;
     tool.turret = num(p, "turret").filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= 1000.0).map(|n| n as u32);
     tool.station = num(p, "station").filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= 1000.0).map(|n| n as u32);
+    tool.driven = p.get("driven").and_then(Value::as_bool).unwrap_or(false);
     tool.offset_x = num(p, "offset_x");
     tool.offset_z = num(p, "offset_z");
     if let Some(d) = str_(p, "description") {
@@ -1910,7 +1911,7 @@ fn engine_contour(s: &Session, p: &CamContourParams) -> std::result::Result<Cont
     })
 }
 
-fn engine_lead(s: &Session, lead: &CamLead, key: &str) -> std::result::Result<Lead, String> {
+pub(super) fn engine_lead(s: &Session, lead: &CamLead, key: &str) -> std::result::Result<Lead, String> {
     Ok(Lead {
         kind: match lead.kind {
             CamLeadKind::None => LeadKind::None,
@@ -2087,7 +2088,8 @@ fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         | CamOperation::TurnGroove { .. }
         | CamOperation::TurnPart { .. }
         | CamOperation::TurnDrill { .. }
-        | CamOperation::TurnThread { .. } => None,
+        | CamOperation::TurnThread { .. }
+        | CamOperation::TurnDriven { .. } => None,
     };
     rpm.or(tool.spindle_rpm).unwrap_or(6000.0)
 }
@@ -2176,6 +2178,12 @@ pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done:
 }
 
 fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
+    if let CamOperation::TurnDriven { .. } = op {
+        let made = super::machining_turn_driven::build(s, setup, op)?;
+        let turn = Some(super::machining_turn_driven::info_json(&made.info));
+        let (lathe, rpm) = (solidcraft_machining::LatheSpindle::driven(made.plan.work), made.plan.rpm);
+        return Ok(Built { path: made.plan.path, warnings: made.warnings, turn_minutes: Some(made.info.minutes), turn, lathe: Some(lathe), rpm: Some(rpm), ..Built::default() });
+    }
     if op.is_turning() {
         let made = super::machining_turn_ops::build(s, setup, op)?;
         let turn = serde_json::to_value(&made.info).ok();
@@ -2883,6 +2891,9 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             }),
             CamOperation::TurnThread { name, tool, params, coolant } => json!({
                 "type": "turn_thread", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::TurnDriven { name, tool, params, coolant } => json!({
+                "type": "turn_driven", "name": name, "tool": tool, "params": params, "coolant": coolant,
             }),
         }).collect::<Vec<_>>(),
     })
