@@ -408,7 +408,7 @@ fn drill_program() -> Program {
         comment: String::new(),
         work_offset: None,
         name: "Bracket (rev 2)".into(),
-        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: Coolant::Water, path, cycles: Vec::new() }],
+        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: Coolant::Water, path, cycles: Vec::new(), lathe: None }],
     }
 }
 
@@ -477,7 +477,7 @@ fn written_program_reads_back_as_the_same_path() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new() }],
+        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None }],
     };
     for arcs in [true, false] {
         let mut post = Post::rs274();
@@ -510,7 +510,7 @@ fn every_post_writes_within_its_own_precision() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new() }],
+        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None }],
     };
     let mut inch = Post::rs274();
     inch.units = Units::Inch;
@@ -550,6 +550,7 @@ fn every_post_writes_within_its_own_precision() {
         operations: vec![Operation {
             path: Toolpath { moves: vec![Move::Rapid { to: Vec3::new(0.0, 0.0, 10.0) }] },
             cycles: Vec::new(),
+            lathe: None,
             ..program.operations[0].clone()
         }],
     };
@@ -569,7 +570,7 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: Coolant::Off, path: Toolpath { moves }, cycles: Vec::new() }],
+        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: Coolant::Off, path: Toolpath { moves }, cycles: Vec::new(), lathe: None }],
     };
     let text = emit(&program, &Post::rs274()).unwrap();
     assert!(!text.contains("G2 ") && !text.contains("G3 "), "{text}");
@@ -645,7 +646,7 @@ fn hostile_values_are_errors_never_panics() {
             comment: String::new(),
             work_offset: None,
             name: "x".into(),
-            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: Coolant::Off, path, cycles: Vec::new() }],
+            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None }],
         };
         let _ = emit(&program, &Post::rs274());
     }
@@ -1379,7 +1380,7 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     let program = Program {
         name: "comp".into(),
         comment: String::new(),
-        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: Coolant::Off, path: p.path.clone(), cycles: Vec::new() }],
+        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: Coolant::Off, path: p.path.clone(), cycles: Vec::new(), lathe: None }],
         work_offset: None,
     };
     let post = Post::rs274();

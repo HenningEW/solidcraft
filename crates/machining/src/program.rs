@@ -26,6 +26,42 @@ pub struct Operation {
     /// post that knows canned cycles writes these; every other writes the plain moves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cycles: Vec<Cycle>,
+    /// How a turning operation runs its spindle. `Some` marks the operation as a turning one: its
+    /// path is in (radius, 0, Z), its feeds are mm per revolution, and only a lathe post writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lathe: Option<LatheSpindle>,
+}
+
+/// The spindle of a turning operation: constant surface speed (G96) or a fixed speed, and the limit
+/// for the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LatheSpindle {
+    /// Constant surface speed (m/min) when the speed follows the diameter; `None`: the fixed speed
+    /// `spindle_rpm` of the operation (and its `Move::Spindle` moves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<f64>,
+    /// The highest spindle speed (rev/min) for constant surface speed (G50 or the like).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<f64>,
+}
+
+impl LatheSpindle {
+    /// Fixed spindle speed.
+    pub fn fixed() -> LatheSpindle {
+        LatheSpindle { css: None, rpm_limit: None }
+    }
+
+    /// Constant surface speed `speed` (m/min) with a speed limit.
+    pub fn css(speed: f64, rpm_limit: Option<f64>) -> LatheSpindle {
+        LatheSpindle { css: Some(speed), rpm_limit }
+    }
+}
+
+impl Program {
+    /// Whether the program has turning operations (and so wants a lathe post).
+    pub fn turns(&self) -> bool {
+        self.operations.iter().any(|op| op.lathe.is_some())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

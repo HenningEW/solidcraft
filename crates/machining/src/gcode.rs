@@ -27,7 +27,7 @@ pub fn work_offset_code(n: u8) -> Result<String> {
 }
 
 /// `v` with at most `decimals` decimals and no trailing zeros.
-fn number(v: f64, decimals: u8) -> String {
+pub(crate) fn number(v: f64, decimals: u8) -> String {
     let mut s = format!("{:.*}", usize::from(decimals), v);
     if s.contains('.') {
         while s.ends_with('0') {
@@ -41,7 +41,7 @@ fn number(v: f64, decimals: u8) -> String {
 }
 
 /// Text that is safe inside any comment style.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| c.is_ascii_alphanumeric() || " ._-+/:=,#".contains(*c)).take(MAX_COMMENT).collect::<String>().trim().to_string()
 }
 
@@ -202,6 +202,16 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     if program.operations.len() > MAX_OPERATIONS {
         return Err(CamError::TooLarge(format!("more than {MAX_OPERATIONS} operations")));
     }
+    // A program of turning operations goes to the lathe writer; a milling post refuses it and a lathe post refuses milling.
+    if program.turns() {
+        let Some(lathe) = &post.lathe else {
+            return Err(CamError::Unsupported(format!("post `{}` writes milling programs: a turning program needs a lathe post", plain(&post.name))));
+        };
+        return crate::gcode_turn::emit_turn(program, post, lathe);
+    }
+    if post.lathe.is_some() {
+        return invalid(format!("post `{}` is a lathe post: it writes turning operations only", plain(&post.name)));
+    }
     let mut w = Writer { post, out: String::new(), line: post.line_numbers.map(|n| n.start), x: None, y: None, z: None, pos: None, feed: None };
     let offset = program.work_offset.unwrap_or(1);
     // A post that leaves the offset to the operator can only mean the first one.
@@ -319,7 +329,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
 }
 
 /// The words of one line: `(letter, value)`.
-fn words(line: &str, n: usize) -> Result<Vec<(char, f64)>> {
+pub(crate) fn words(line: &str, n: usize) -> Result<Vec<(char, f64)>> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {

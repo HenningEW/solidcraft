@@ -37,7 +37,7 @@ fn cut(bottom: f64, stepdown: f64) -> Cut {
 }
 
 fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
-    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new() }
+    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new(), lathe: None }
 }
 
 /// A contour round a plate with a round island (true arcs) and a pocket, two tools.

@@ -10,6 +10,7 @@ use cad_values::Vec3;
 use solidcraft_geom::prelude::*;
 
 use crate::gcode::parse;
+use crate::gcode_turn::{Spin, parse_turn};
 use crate::path::{CompMode, Move, Toolpath};
 use crate::post::Post;
 use crate::program::Program;
@@ -55,6 +56,9 @@ pub fn allowed_deviation(post: &Post) -> f64 {
 /// Reads `text` (written by [`crate::emit`] from `program` through `post`) back and measures how
 /// far its cutting moves are from the program's toolpaths.
 pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> {
+    if program.turns() {
+        return readback_turn(text, program, post);
+    }
     let written = Toolpath { moves: parse(text)? };
     let planned = Toolpath { moves: program.operations.iter().flat_map(|op| op.path.moves.iter().copied()).collect() };
     let allowed = allowed_deviation(post);
@@ -187,4 +191,139 @@ fn directed(from: &[(Vec3, Vec3)], to: &[(Vec3, Vec3)], reach: f64) -> Result<f6
         }
     }
     Ok(worst)
+}
+
+/// One run of cutting moves with the same kind, feed and spindle state: what a lathe program must
+/// keep between its plan and its text.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    /// 0 line, 1 arc, 2 thread.
+    kind: u8,
+    feed: f64,
+    spin: Option<Spin>,
+}
+
+fn spin_close(a: Option<Spin>, b: Option<Spin>, digit: f64, inch: bool) -> bool {
+    let css = if inch { 0.5 * 0.3048 } else { 0.5 };
+    let _ = digit;
+    match (a, b) {
+        (Some(Spin::Rpm(x)), Some(Spin::Rpm(y))) => (x - y).abs() <= 0.5 + 1e-6,
+        (Some(Spin::Css { speed: x, limit: l }), Some(Spin::Css { speed: y, limit: m })) => {
+            (x - y).abs() <= css + 1e-6
+                && match (l, m) {
+                    (Some(l), Some(m)) => (l - m).abs() <= 0.5 + 1e-6,
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// The cutting runs of moves with their spindle states (`spins` parallel to `moves`), short
+/// moves below `min_len` left out.
+fn runs(moves: &[Move], spins: &[Option<Spin>], arcs: bool, min_len: f64) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    let mut pos: Option<Vec3> = None;
+    for (m, spin) in moves.iter().zip(spins) {
+        let kind_feed = match *m {
+            Move::Feed { feed, .. } => Some((0u8, feed)),
+            Move::ArcXz { feed, .. } => Some((if arcs { 1 } else { 0 }, feed)),
+            Move::Thread { lead, .. } => Some((2, lead)),
+            _ => None,
+        };
+        if let (Some((kind, feed)), Some(p), Some(to)) = (kind_feed, pos, m.target())
+            && p.dist(to) >= min_len
+        {
+            let same = out.last().is_some_and(|r| r.kind == kind && (r.feed - feed).abs() < 1e-9 && r.spin == *spin);
+            if !same {
+                out.push(Run { kind, feed, spin: *spin });
+            }
+        }
+        if let Some(to) = m.target() {
+            pos = Some(to);
+        }
+    }
+    out
+}
+
+/// Why the written lathe program differs from the plan beyond the position of its moves: the
+/// feed kind (per revolution), feeds, thread leads, constant surface speed and its limit. Empty when it keeps them.
+pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec<String>> {
+    let Some(lathe) = &post.lathe else {
+        return Err(CamError::Unsupported(format!("post `{}` is not a lathe post", post.name)));
+    };
+    let read = parse_turn(text, lathe.diameter)?;
+    let mut why = Vec::new();
+    // Planned: the same moves with the spindle state at each.
+    let mut pmoves = Vec::new();
+    let mut pspin = Vec::new();
+    for op in &program.operations {
+        let mut state = op.lathe.map(|l| match l.css {
+            Some(speed) => Spin::Css { speed, limit: l.rpm_limit },
+            None => Spin::Rpm(op.spindle_rpm),
+        });
+        for m in &op.path.moves {
+            if let Move::Spindle { rpm } = *m {
+                state = Some(Spin::Rpm(rpm));
+            }
+            pmoves.push(*m);
+            pspin.push(state);
+        }
+    }
+    if read.moves.iter().zip(&read.per_rev).any(|(m, rev)| matches!(m, Move::Feed { .. } | Move::ArcXz { .. } | Move::Thread { .. }) && !rev) {
+        why.push("a cutting move is written in feed per minute: the plan's feeds are per revolution".into());
+    }
+    let mm = post.units.mm();
+    let digit = 0.5 * 10f64.powi(-i32::from(post.decimals)) * mm;
+    let min_len = 4.0 * digit;
+    let (a, b) = (runs(&read.moves, &read.spin, post.arcs, min_len), runs(&pmoves, &pspin, post.arcs, min_len));
+    if a.len() != b.len() {
+        why.push(format!("{} runs of cutting moves written, {} planned (kind, feed or spindle state)", a.len(), b.len()));
+        return Ok(why);
+    }
+    let fdigit = 0.5 * 10f64.powi(-i32::from(lathe.feed_decimals)) * mm;
+    let inch = mm > 1.0;
+    for (i, (w, p)) in a.iter().zip(&b).enumerate() {
+        if w.kind != p.kind {
+            why.push(format!("run {i}: a {} was planned and a {} written", ["line", "arc", "thread"][usize::from(p.kind.min(2))], ["line", "arc", "thread"][usize::from(w.kind.min(2))]));
+        }
+        let tol = if p.kind == 2 && inch { fdigit * 1e-2 } else { fdigit } * 1.01 + 1e-9;
+        if (w.feed - p.feed).abs() > tol {
+            why.push(format!("run {i}: the {} is {:.5} mm written and {:.5} mm planned", if p.kind == 2 { "thread lead" } else { "feed per revolution" }, w.feed, p.feed));
+        }
+        if !spin_close(w.spin, p.spin, digit, inch) {
+            why.push(format!("run {i}: spindle state {:?} written, {:?} planned", w.spin, p.spin));
+        }
+    }
+    Ok(why)
+}
+
+fn readback_turn(text: &str, program: &Program, post: &Post) -> Result<Readback> {
+    let Some(lathe) = &post.lathe else {
+        return Err(CamError::Unsupported(format!("post `{}` is not a lathe post: a turning program needs one", post.name)));
+    };
+    let read = parse_turn(text, lathe.diameter)?;
+    let written = Toolpath { moves: read.moves };
+    let planned = Toolpath { moves: program.operations.iter().flat_map(|op| op.path.moves.iter().copied()).collect() };
+    let allowed = allowed_deviation(post);
+    let reach = (allowed * 10.0).max(1.0);
+    let tol = post.arc_tolerance;
+    // The grid works in the plane of its first two coordinates: the lathe's are X and Z.
+    let flip = |segs: Vec<(Vec3, Vec3)>| -> Vec<(Vec3, Vec3)> { segs.into_iter().map(|(p, q)| (Vec3::new(p.x, p.z, 0.0), Vec3::new(q.x, q.z, 0.0))).collect() };
+    let (a, b) = (flip(cutting_segments(&written, tol)), flip(cutting_segments(&planned, tol)));
+    let mut max_deviation = directed(&a, &b, reach)?.max(directed(&b, &a, reach)?);
+    if !turn_mismatches(text, program, post)?.is_empty() {
+        max_deviation = reach;
+    }
+    let (ws, ps) = (written.stats(), planned.stats());
+    Ok(Readback {
+        max_deviation,
+        allowed,
+        reach,
+        cut_length: ws.cut_length,
+        planned_cut_length: ps.cut_length,
+        cut_minutes: ws.cut_minutes,
+        planned_cut_minutes: ps.cut_minutes,
+    })
 }

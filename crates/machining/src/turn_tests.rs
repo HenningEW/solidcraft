@@ -1,6 +1,7 @@
 //! Tests of the turning planner with numbers worked out by hand (see each test).
 
-use cad_values::Vec3;
+use cad_values::{Vec2, Vec3};
+use solidcraft_geom::prelude::*;
 
 use crate::turn_profile::{Kind, ProfileSeg, Rect, Role};
 use crate::turn_tool::{TurnSide, tests::tool_with};
@@ -1124,4 +1125,169 @@ fn no_groove_cuts_the_part_or_rapids_into_material_on_any_side_orientation_and_c
             }
         }
     }
+}
+
+// ---- G-code of a lathe program ------------------------------------------------------------------
+
+fn tip(r: f64, z: f64) -> Vec3 {
+    Vec3::new(r, 0.0, z)
+}
+
+/// A Ø44 bar turned to Ø40 with a 2 mm fillet at Z-30, then a thread M22 x 1.5 on Ø22 (tool 3, station 3).
+fn stepped_program() -> Program {
+    let mut turn_tool = tool();
+    turn_tool.number = 1;
+    let mut thread_tool = tool();
+    thread_tool.number = 3;
+    thread_tool.station = Some(3);
+    let rough = Toolpath {
+        moves: vec![
+            Move::Rapid { to: tip(22.0, 2.0) },
+            Move::Rapid { to: tip(20.0, 2.0) },
+            Move::Feed { to: tip(20.0, -30.0), feed: 0.25 },
+            // From (20, -30) to (22, -32) about (22, -30): the angle from +X towards +Z grows by a quarter turn.
+            Move::ArcXz { to: tip(22.0, -32.0), center: Vec2::new(22.0, -30.0), ccw: true, feed: 0.2 },
+            Move::Feed { to: tip(22.0, -32.0), feed: 0.2 },
+            Move::Rapid { to: tip(23.0, -32.0) },
+            Move::Rapid { to: tip(23.0, 2.0) },
+        ],
+    };
+    let thread = Toolpath {
+        moves: vec![
+            Move::Spindle { rpm: 800.0 },
+            Move::Rapid { to: tip(12.0, 3.0) },
+            Move::Rapid { to: tip(11.0, 3.0) },
+            Move::Thread { to: tip(11.0, -20.0), lead: 1.5 },
+            Move::Rapid { to: tip(13.0, -20.0) },
+            Move::Rapid { to: tip(13.0, 3.0) },
+        ],
+    };
+    Program {
+        name: "Welle".into(),
+        comment: String::new(),
+        operations: vec![
+            Operation { name: "Schruppen".into(), tool: turn_tool, spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))) },
+            Operation { name: "Gewinde".into(), tool: thread_tool, spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()) },
+        ],
+        work_offset: Some(1),
+    }
+}
+
+fn lathe_post() -> Post {
+    Post { trailing_decimal: true, ..Post::rs274_lathe() }
+}
+
+fn has(text: &str, line: &str) {
+    assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
+}
+
+#[test]
+fn a_stepped_shaft_is_written_in_diameters_with_css_a_limit_and_a_g32_thread() {
+    let text = emit(&stepped_program(), &lathe_post()).unwrap();
+    // Derived: Ø = 2 r; CSS 200 m/min with the limit 3000 first; T station and offset; feed per revolution once.
+    for line in [
+        "G18 G21 G40 G80 G54",
+        "T0101",
+        "G50 S3000",
+        "G96 S200 M3",
+        "G99",
+        "G0 X44. Z2.",
+        "G0 X40.",
+        "G1 Z-30. F0.25",
+        // I is the radius distance (22 - 20), K the Z distance (-30 - -30).
+        "G2 X44. Z-32. I2. K0. F0.2",
+        "T0303",
+        "G97 S800 M3",
+        "G0 X24. Z3.",
+        "G0 X22.",
+        "G32 X22. Z-20. F1.5",
+        "M30",
+    ] {
+        has(&text, line);
+    }
+    // Between the tools the way to the change point and the spindle stops.
+    let at = |s: &str| text.lines().position(|l| l == s);
+    assert!(at("G53 X0") < at("T0303"));
+    // Read back: the same moves, G2 with the centre as it was, one thread of lead 1.5, and the spindle states.
+    let read = parse_turn(&text, true).unwrap();
+    let arc = read.moves.iter().find_map(|m| if let Move::ArcXz { to, center, ccw, .. } = m { Some((*to, *center, *ccw)) } else { None }).unwrap();
+    assert!(arc.2 && arc.1.dist(Vec2::new(22.0, -30.0)) < 1e-9 && arc.0.dist(tip(22.0, -32.0)) < 1e-9);
+    assert!((arc_sweep_xz(tip(20.0, -30.0), arc.0, arc.1, arc.2) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    assert!(read.moves.iter().any(|m| matches!(m, Move::Thread { lead, .. } if (lead - 1.5).abs() < 1e-9)));
+    let rb = readback(&text, &stepped_program(), &lathe_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+    assert!(rb.max_deviation <= rb.allowed);
+}
+
+#[test]
+fn radius_programming_inch_and_chords_write_what_they_say_and_read_back() {
+    let mut post = lathe_post();
+    post.lathe = Some(LathePost { diameter: false, ..LathePost::fanuc() });
+    let text = emit(&stepped_program(), &post).unwrap();
+    has(&text, "G0 X22. Z2.");
+    has(&text, "G2 X22. Z-32. I2. K0. F0.2");
+    assert!(readback(&text, &stepped_program(), &post).unwrap().within());
+
+    // Inch: lengths / 25.4, surface speed in feet per minute (200 m/min = 656 ft/min), the lead as 1.5 / 25.4.
+    let mut inch = lathe_post();
+    inch.units = Units::Inch;
+    inch.decimals = 5;
+    let text = emit(&stepped_program(), &inch).unwrap();
+    has(&text, "G18 G20 G40 G80 G54");
+    has(&text, "G96 S656 M3");
+    has(&text, "G32 X0.86614 Z-0.7874 F0.059055");
+    let rb = readback(&text, &stepped_program(), &inch).unwrap();
+    assert!(rb.within(), "{rb:?}");
+
+    // Arcs as short lines: the same path within the chord error.
+    let mut chords = lathe_post();
+    chords.arcs = false;
+    let text = emit(&stepped_program(), &chords).unwrap();
+    assert!(!text.lines().any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")), "{text}");
+    let rb = readback(&text, &stepped_program(), &chords).unwrap();
+    assert!(rb.within(), "{rb:?}");
+}
+
+#[test]
+fn a_lathe_program_that_loses_its_feed_kind_lead_or_speed_is_caught() {
+    let program = stepped_program();
+    let post = lathe_post();
+    let text = emit(&program, &post).unwrap();
+    for (from, to) in [("G99", "G98"), ("F1.5", "F1.6"), ("G96 S200", "G96 S180"), ("G50 S3000", "G50 S2500"), ("G97 S800", "G97 S600"), ("X44. Z-32.", "X44. Z-31.")] {
+        let bad = text.replace(from, to);
+        assert_ne!(bad, text, "{from}");
+        let rb = readback(&bad, &program, &post);
+        assert!(rb.map_or(true, |r| !r.within()), "{from} -> {to} went unnoticed");
+    }
+}
+
+#[test]
+fn lathe_and_milling_posts_refuse_each_others_programs() {
+    let program = stepped_program();
+    assert!(matches!(emit(&program, &Post::rs274()), Err(CamError::Unsupported(_))));
+    let mut mill = program.clone();
+    for op in &mut mill.operations {
+        op.lathe = None;
+        op.path.moves.retain(|m| matches!(m, Move::Rapid { .. } | Move::Feed { .. }));
+    }
+    assert!(emit(&mill, &lathe_post()).is_err());
+    // Constant surface speed with no limit is a spindle that runs away at the centre.
+    let mut open = program.clone();
+    if let Some(op) = open.operations.first_mut() {
+        op.lathe = Some(LatheSpindle::css(200.0, None));
+    }
+    assert!(matches!(emit(&open, &lathe_post()), Err(CamError::Unsafe(_))));
+    // A thread at constant surface speed.
+    let mut css_thread = program.clone();
+    if let Some(op) = css_thread.operations.get_mut(1) {
+        op.lathe = Some(LatheSpindle::css(100.0, Some(2000.0)));
+        op.path.moves.remove(0);
+    }
+    assert!(matches!(emit(&css_thread, &lathe_post()), Err(CamError::Unsafe(_))));
+    // No G41/G42 on a lathe, no XY arc.
+    let mut comp = program.clone();
+    if let Some(op) = comp.operations.first_mut() {
+        op.path.moves.insert(1, Move::Compensate { mode: CompMode::Left, d: 1 });
+    }
+    assert!(matches!(emit(&comp, &lathe_post()), Err(CamError::Unsupported(_))));
 }

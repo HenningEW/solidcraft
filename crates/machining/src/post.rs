@@ -102,6 +102,77 @@ pub struct Post {
     /// asks for it is refused by a post without.
     #[serde(default = "yes")]
     pub cutter_compensation: bool,
+    /// How a lathe is written: `Some` for a post that writes turning programs (their operations
+    /// carry [`crate::LatheSpindle`]), `None` for a milling post, which refuses them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lathe: Option<LathePost>,
+}
+
+/// How a lathe post writes its programs: plane G18 (X across, Z along the spindle), feed per
+/// revolution, constant surface speed with a speed limit, the thread as `G32` single blocks, a
+/// tool as `T` with the station and its offset (`T0101`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LathePost {
+    /// X is the diameter (the usual way a lathe is programmed): the radius of the path times two.
+    /// Off: X is the radius. The arc centre `I` is always a radius, as on Fanuc and Haas controls.
+    pub diameter: bool,
+    /// The code for feed per revolution (`G99` Fanuc and Haas, `G95` Siemens).
+    pub feed_per_rev: String,
+    /// The codes for constant surface speed on and off (`G96`, `G97`).
+    pub css_on: String,
+    pub css_off: String,
+    /// The code whose `S` is the highest spindle speed (`G50`, or `G92`).
+    pub speed_limit: String,
+    /// The code for a thread cut of one pass (`G32`, or `G33`).
+    pub thread: String,
+    /// Decimals of feeds per revolution (1 to 5); threads take two more for inch.
+    pub feed_decimals: u8,
+    /// Written before every tool change except the first: the way to the change point, e.g. `G53 X0`.
+    pub change_point: Vec<String>,
+}
+
+impl LathePost {
+    /// Fanuc style: diameter programming, `G99`, `G96`/`G97`, `G50`, `G32`.
+    pub fn fanuc() -> LathePost {
+        LathePost {
+            diameter: true,
+            feed_per_rev: "G99".into(),
+            css_on: "G96".into(),
+            css_off: "G97".into(),
+            speed_limit: "G50".into(),
+            thread: "G32".into(),
+            feed_decimals: 4,
+            change_point: lines(&["G53 X0", "G53 Z0"]),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        for (what, code) in [
+            ("feed per revolution", &self.feed_per_rev),
+            ("constant surface speed on", &self.css_on),
+            ("constant surface speed off", &self.css_off),
+            ("speed limit", &self.speed_limit),
+            ("thread", &self.thread),
+        ] {
+            let digits = code.strip_prefix('G').unwrap_or("");
+            if digits.is_empty() || digits.len() > 3 || !digits.chars().all(|c| c.is_ascii_digit()) {
+                return invalid(format!("the lathe code for {what} must be a G word like G99, not `{code}`"));
+            }
+        }
+        if !(1..=5).contains(&self.feed_decimals) {
+            return invalid("a lathe post writes 1 to 5 decimals of the feed per revolution");
+        }
+        if self.change_point.len() > MAX_TEMPLATE_LINES {
+            return Err(CamError::TooLarge(format!("a post template has more than {MAX_TEMPLATE_LINES} lines")));
+        }
+        for line in &self.change_point {
+            if line.len() > MAX_TEMPLATE_LEN || line.chars().any(char::is_control) {
+                return invalid("a post template line is too long or has control characters");
+            }
+            fill(line, &Values::default())?;
+        }
+        Ok(())
+    }
 }
 
 fn yes() -> bool {
@@ -143,6 +214,20 @@ impl Post {
             two_digit_codes: false,
             dwell: default_dwell(),
             cutter_compensation: true,
+            lathe: None,
+        }
+    }
+
+    /// A lathe controller of the Fanuc family (Haas, and relatives): G18, millimetres, diameter
+    /// programming, feed per revolution, constant surface speed with a limit, threads as G32.
+    pub fn rs274_lathe() -> Post {
+        Post {
+            name: "rs274-lathe".into(),
+            header: lines(&["G18 {units} G40 G80 {work_offset}"]),
+            tool_change: Vec::new(),
+            tool_change_first: false,
+            lathe: Some(LathePost::fanuc()),
+            ..Post::rs274()
         }
     }
 
@@ -178,6 +263,9 @@ impl Post {
             return invalid("the post's dwell template is too long or has control characters");
         }
         fill(&self.dwell, &Values::default())?;
+        if let Some(lathe) = &self.lathe {
+            lathe.validate()?;
+        }
         for block in [&self.header, &self.tool_change, &self.spindle_on, &self.spindle_off, &self.coolant_on, &self.coolant_off, &self.footer] {
             if block.len() > MAX_TEMPLATE_LINES {
                 return Err(CamError::TooLarge(format!("a post template has more than {MAX_TEMPLATE_LINES} lines")));
