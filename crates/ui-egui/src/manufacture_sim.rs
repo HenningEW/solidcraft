@@ -957,7 +957,8 @@ fn paint_ground(ground: &Ground, painter: &egui::Painter, proj: &crate::viewport
 
 /// A turning tool: the holder as a faint polygon behind the insert, the insert filled, both in the work X-Z plane at the programmed point.
 fn paint_turn_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], outline: &TurnOutline, t: &solidcraft_theme::Tokens) {
-    let place = |list: &[[f64; 2]]| -> Option<Vec<Pos2>> { list.iter().map(|d| proj.on_screen_at([0, 1, 2].map(|i| at[i] + d[0] * outline.x[i] + d[1] * outline.z[i]))).collect() };
+    let frame = mat::Frame { o: at, x: outline.x, y: [0.0; 3], z: outline.z };
+    let place = |list: &[[f64; 2]]| -> Option<Vec<Pos2>> { list.iter().map(|d| proj.on_screen_at(frame.to_model([d[0], 0.0, d[1]]))).collect() };
     let colour = t.sel_edge;
     if let Some(holder) = place(&outline.holder).filter(|p| p.len() >= 3) {
         painter.add(egui::Shape::convex_polygon(holder, colour.gamma_multiply(0.12), Stroke::new(1.2, t.text_dim)));
