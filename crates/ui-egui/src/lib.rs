@@ -233,6 +233,7 @@ mod manufacture_materials;
 mod manufacture_output;
 mod manufacture_sim;
 mod manufacture_turn;
+mod manufacture_turn_view;
 mod material_card_review;
 mod material_editor;
 #[cfg(test)]

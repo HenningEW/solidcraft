@@ -28,7 +28,15 @@
     "manufacture.stock_front": "Front offset",
     "manufacture.stock_length": "Length",
     "manufacture.stock_round": "Cylinder around the model",
-    "manufacture.stock_tube": "Tube of fixed size"
+    "manufacture.stock_tube": "Tube of fixed size",
+    "manufacture.turn_hull": "Profile: hull cylinder of the part's box (not a solid of revolution)",
+    "manufacture.turn_role_axis": "Axis",
+    "manufacture.turn_role_face": "Shoulder or end face",
+    "manufacture.turn_role_inner": "Bore",
+    "manufacture.turn_role_outer": "Outer wall",
+    "manufacture.turn_zone_body": "Holder body",
+    "manufacture.turn_zone_grip": "Clamped stock",
+    "manufacture.turn_zone_jaws": "Jaws"
   },
   "de": {
     "manufacture.hold_body": "Länge des Futterkörpers",
@@ -59,6 +67,14 @@
     "manufacture.stock_front": "Aufmaß vorn",
     "manufacture.stock_length": "Länge",
     "manufacture.stock_round": "Zylinder um das Modell",
-    "manufacture.stock_tube": "Rohr fester Größe"
+    "manufacture.stock_tube": "Rohr fester Größe",
+    "manufacture.turn_hull": "Profil: Hüllzylinder des Modellkastens (kein Drehteil)",
+    "manufacture.turn_role_axis": "Achse",
+    "manufacture.turn_role_face": "Absatz oder Stirnfläche",
+    "manufacture.turn_role_inner": "Bohrung",
+    "manufacture.turn_role_outer": "Außenwand",
+    "manufacture.turn_zone_body": "Futterkörper",
+    "manufacture.turn_zone_grip": "Gespanntes Rohteil",
+    "manufacture.turn_zone_jaws": "Backen"
   }
 }

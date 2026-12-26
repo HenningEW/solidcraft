@@ -98,6 +98,25 @@ pub(crate) struct SimOp {
     pub marks: Vec<usize>,
     /// The program lines of motion of the whole operation (also those past the points the view was given).
     pub lines: usize,
+    /// A turning tool's outline from `machining.turn.simulate`, drawn in place of the milling cutter.
+    pub outline: Option<TurnOutline>,
+}
+
+/// The insert and its holder as offsets `[dr, dz]` from the programmed point, with the work X and Z axes in the model.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnOutline {
+    pub x: [f64; 3],
+    pub z: [f64; 3],
+    pub body: Vec<[f64; 2]>,
+    pub holder: Vec<[f64; 2]>,
+}
+
+/// The outline of operation `name` in a `machining.turn.simulate` reply.
+fn turn_outline(reply: &serde_json::Value, name: &str, frame: &mat::Frame) -> Option<TurnOutline> {
+    let op = reply["operations"].as_array()?.iter().find(|o| o["name"] == name)?;
+    let list = |v: &serde_json::Value| -> Vec<[f64; 2]> { serde_json::from_value::<Vec<[f64; 2]>>(v.clone()).unwrap_or_default() };
+    let body = list(&op["cutter"]["body"]);
+    (body.len() >= 3).then(|| TurnOutline { x: frame.x, z: frame.z, body, holder: list(&op["cutter"]["holder"]) })
 }
 
 /// A running or paused simulation.
@@ -275,7 +294,7 @@ impl Sim {
             }
             let usual = usual_feed(&points);
             let lines = op["lines"].as_u64().map_or(marks.len(), |n| n as usize);
-            ops.push(SimOp { name, radius, length, points, at, usual, marks, lines });
+            ops.push(SimOp { name, radius, length, points, at, usual, marks, lines, outline: None });
         }
         if ops.is_empty() {
             return Err("no toolpath".into());
@@ -283,11 +302,17 @@ impl Sim {
         let upright = crate::manufacture::upright(app);
         let ground = if upright && !lathe { Ground::new(&ops) } else { None };
         let (legend, legend_other) = legend_of(&ops);
-        let turned = match (&inputs, lathe && !turn_ops.is_empty()) {
-            (Some((frame, _)), true) => app
-                .run("machining.turn.simulate", json!({"setup": setup, "steps": true, "max_runs": 300}))
-                .ok()
-                .and_then(|r| crate::manufacture_turn::material(&r, *frame, &turn_ops, turn_times, incomplete)),
+        let turn_reply = match (&inputs, lathe && !turn_ops.is_empty()) {
+            (Some(_), true) => app.run("machining.turn.simulate", json!({"setup": setup, "steps": true, "max_runs": 300})).ok(),
+            _ => None,
+        };
+        if let (Some(r), Some((frame, _))) = (&turn_reply, &inputs) {
+            for op in &mut ops {
+                op.outline = turn_outline(r, &op.name, frame);
+            }
+        }
+        let turned = match (&inputs, &turn_reply) {
+            (Some((frame, _)), Some(r)) => crate::manufacture_turn::material(r, *frame, &turn_ops, turn_times, incomplete),
             _ => None,
         };
         let material = if lathe { turned } else { inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
@@ -844,7 +869,10 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         paint_marks(sim, op, painter, proj, &t);
     }
     if let Some((op, at)) = cutter {
-        paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge);
+        match &op.outline {
+            Some(outline) => paint_turn_cutter(painter, proj, at, outline, &t),
+            None => paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge),
+        }
     }
 }
 
@@ -925,6 +953,18 @@ fn paint_ground(ground: &Ground, painter: &egui::Painter, proj: &crate::viewport
         }
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A turning tool: the holder as a faint polygon behind the insert, the insert filled, both in the work X-Z plane at the programmed point.
+fn paint_turn_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], outline: &TurnOutline, t: &solidcraft_theme::Tokens) {
+    let place = |list: &[[f64; 2]]| -> Option<Vec<Pos2>> { list.iter().map(|d| proj.on_screen_at([0, 1, 2].map(|i| at[i] + d[0] * outline.x[i] + d[1] * outline.z[i]))).collect() };
+    let colour = t.sel_edge;
+    if let Some(holder) = place(&outline.holder).filter(|p| p.len() >= 3) {
+        painter.add(egui::Shape::convex_polygon(holder, colour.gamma_multiply(0.12), Stroke::new(1.2, t.text_dim)));
+    }
+    if let Some(body) = place(&outline.body) {
+        painter.add(egui::Shape::convex_polygon(body, colour.gamma_multiply(0.55), Stroke::new(1.6, colour)));
+    }
 }
 
 /// The cutter as a cylinder of its own size: the end that cuts filled, the flank as lines.
@@ -1121,6 +1161,7 @@ mod tests {
             usual: 600.0,
             marks: (0..n).collect(),
             lines: n,
+            outline: None,
         };
         let (legend, other) = legend_of(&[op]);
         let listed: usize = legend.iter().filter(|(c, _)| *c != FeedClass::Rapid).map(|(_, f)| f.len()).sum();

@@ -62,6 +62,8 @@ pub struct State {
     pub(crate) planning: Option<Planning>,
     /// The simulation of a setup's toolpaths, while it is on.
     pub(crate) sim: Option<crate::manufacture_sim::Sim>,
+    /// The turned part's half section, stock and holder in the view, for a lathe setup.
+    pub(crate) turn_view: Option<crate::manufacture_turn_view::TurnView>,
 }
 
 pub fn active(app: &SolveApp) -> bool {
@@ -314,6 +316,7 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
 /// operations themselves are rows of the Browser ([`crate::manufacture_browser`]).
 pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     refresh(app, ui.ctx());
+    crate::manufacture_turn_view::refresh(app);
     crate::manufacture_library::show(app, ui.ctx());
     crate::manufacture_machines::show(app, ui.ctx());
     crate::manufacture_materials::show(app, ui.ctx());
@@ -331,7 +334,7 @@ pub(crate) fn shown_op<'a>(app: &'a SolveApp, setup: &str, name: &str) -> Option
 /// (`CamSetup::stock`). `None` without a setup, a stock or in another workspace.
 /// The setup whose stock and work zero the view shows: the one the Browser picked, else the first.
 /// `None` when it is hidden (its eye).
-fn previewed_setup(app: &SolveApp) -> Option<&solidcraft_engine::doc::machining::CamSetup> {
+pub(crate) fn previewed_setup(app: &SolveApp) -> Option<&solidcraft_engine::doc::machining::CamSetup> {
     let cam = &app.session.doc.machining;
     let picked = app.manufacture.picked.as_ref().and_then(|(setup, _)| cam.setup(setup));
     picked.or_else(|| cam.setups.first()).filter(|setup| cam.setup_shown(&setup.name))
@@ -420,6 +423,10 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
     if crate::manufacture_sim::material_replaces_stock(app) {
         return;
     }
+    // Round stock is drawn as its half section with the turned part.
+    if crate::manufacture_turn_view::round_stock(app) {
+        return;
+    }
     let Some((lo, hi)) = stock_preview(app) else { return };
     let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
     let grow = (diagonal * 1.0e-3).max(0.01);
@@ -500,6 +507,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     if !active(app) {
         return;
     }
+    crate::manufacture_turn_view::paint(app, painter, proj);
     crate::manufacture_sim::paint(app, painter, proj);
     let t = solidcraft_theme::Tokens::get();
     if let Some(seconds) = planning_seconds(app) {
