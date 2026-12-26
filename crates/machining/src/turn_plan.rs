@@ -235,6 +235,9 @@ struct Ctx<'a> {
     runs: usize,
     /// The distance the centre keeps from the part where it cuts (mm), for the gouge check.
     keep: f64,
+    /// Lengths along the finished chain at the start of its pieces, where the part is grown by
+    /// different radial and axial allowances (`shape` and the chain used are then the grown ones).
+    orig_cum: Option<Vec<f64>>,
 }
 
 fn sorted(a: f64, b: f64) -> (f64, f64) {
@@ -252,8 +255,34 @@ fn auto_lead() -> Lead {
 }
 
 impl Ctx<'_> {
-    fn allowance(&self) -> f64 {
-        self.params.allowance.max(self.params.allowance_axial)
+    /// The offset of `chain` by `d` as runs, with the lengths along the chain of the contour (where the
+    /// allowance differs along and across the axis the chain is the grown one and its lengths are mapped back).
+    fn offset(&self, chain: &crate::turn_geom::Chain, d: f64) -> Result<Vec<Vec<El>>> {
+        let mut runs = offset_runs(&self.shape, chain, d)?;
+        if let Some(orig) = &self.orig_cum {
+            let to = chain.length();
+            let from = orig.last().copied().unwrap_or(0.0);
+            let same = orig.len() == chain.cum.len();
+            let map = |s: f64| -> f64 {
+                if same {
+                    let j = chain.cum.iter().skip(1).position(|c| s <= *c + 1e-12).unwrap_or(chain.cum.len().saturating_sub(2));
+                    let (c0, c1) = (chain.cum[j], chain.cum[j + 1]);
+                    let f = if c1 > c0 { ((s - c0) / (c1 - c0)).clamp(0.0, 1.0) } else { 0.0 };
+                    orig[j] + f * (orig[j + 1] - orig[j])
+                } else if to > 0.0 {
+                    s * from / to
+                } else {
+                    s
+                }
+            };
+            for run in &mut runs {
+                for el in run {
+                    el.s0 = map(el.s0);
+                    el.s1 = map(el.s1);
+                }
+            }
+        }
+        Ok(runs)
     }
 
     fn rapid(&mut self, to: Vec2) {
@@ -898,6 +927,7 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         relief_notes: Vec::new(),
         runs: 0,
         keep: rho,
+        orig_cum: None,
     };
     let _ = ctx.tool_rec;
     for n in ctx.cut.notes.clone() {
@@ -953,9 +983,24 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
             chain_length = chain.length();
             let set = resolve_sections(&chain, &params.sections)?;
             let base = ctx.cut.feed;
-            let d_path = rho + if params.kind == TurnKind::Rough { ctx.allowance() } else { 0.0 };
+            let (a_rad, a_ax) = (params.allowance, params.allowance_axial);
+            // Radial allowance on the cylinders, axial on the plane faces: the part grown by them and the
+            // path at the corner radius from that; where both are equal, the plain offset by their sum.
+            let d_path = if (a_rad - a_ax).abs() > 1e-9 {
+                let grown = part.with_allowance(a_rad, a_ax);
+                ctx.shape = grown.shape()?;
+                let mut chain2 = grown.chain(params.side, params.contour)?;
+                if req.free_z.is_some() {
+                    chain2.trim_held(ctx.win.1);
+                }
+                ctx.orig_cum = Some(chain.cum.clone());
+                chain = chain2;
+                rho
+            } else {
+                rho + a_rad
+            };
             ctx.keep = d_path.max(rho);
-            let raw = offset_runs(&ctx.shape, &chain, d_path)?;
+            let raw = ctx.offset(&chain, d_path)?;
             let mut runs: Vec<Vec<El>> = Vec::new();
             for run in &raw {
                 let (path, notes) = relieve(run, &ctx.tool.wedge, params.relief, params.relief_offset);
@@ -1067,7 +1112,7 @@ fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: 
             for k in (1..=n).rev() {
                 let d = base_d + step * k as f64;
                 levels.push(step * k as f64);
-                let shifted = offset_runs(&ctx.shape, chain, d)?;
+                let shifted = ctx.offset(chain, d)?;
                 let mut parts: Vec<Vec<El>> = Vec::new();
                 for r in &shifted {
                     let (relieved, _) = relieve(r, &ctx.tool.wedge, ctx.params.relief, ctx.params.relief_offset);

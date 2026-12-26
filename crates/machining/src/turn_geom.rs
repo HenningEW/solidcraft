@@ -127,6 +127,22 @@ impl PartPlane {
         PartPlane { loops }
     }
 
+    /// The part grown by an allowance that differs along and across the axis: every piece moves away
+    /// from the material by `|nx| * axial + |ny| * radial` (`n` the normal of the piece, at the middle
+    /// of an arc), so a cylinder takes the radial, a plane face the axial, a slope the share of both.
+    /// Neighbours are joined at the meeting of their shifted lines (arcs: by a short bridge).
+    pub(crate) fn with_allowance(&self, radial: f64, axial: f64) -> PartPlane {
+        let loops = self
+            .loops
+            .iter()
+            .map(|lp| {
+                let shifted: Vec<(Piece, Role)> = lp.iter().filter_map(|(p, r)| shift_piece(p, radial, axial).map(|q| (q, *r))).collect();
+                join_pieces(&shifted)
+            })
+            .collect();
+        PartPlane { loops }
+    }
+
     pub(crate) fn shape(&self) -> Result<Shape> {
         if self.loops.is_empty() {
             return invalid("the part has no profile to turn");
@@ -204,6 +220,68 @@ impl PartPlane {
         }
         Ok(Chain { pieces, cum, roles })
     }
+}
+
+/// The piece moved to the air side by its share of the allowances; `None` when it shrinks to nothing.
+fn shift_piece(p: &Piece, radial: f64, axial: f64) -> Option<Piece> {
+    match *p {
+        Piece::Line { a, b } => {
+            let d = (b - a).normalized()?;
+            // The loop keeps the material on its left: the air is on the right.
+            let n = Vec2::new(d.y, -d.x);
+            let t = n.x.abs() * axial + n.y.abs() * radial;
+            Some(Piece::Line { a: a + n * t, b: b + n * t })
+        }
+        Piece::Arc { c, r, a0, sweep } => {
+            let mid = Vec2::from_angle(a0 + 0.5 * sweep);
+            // Outward from the material: away from the centre for a counter-clockwise arc, towards it otherwise.
+            let out = if sweep > 0.0 { mid } else { -mid };
+            let t = out.x.abs() * axial + out.y.abs() * radial;
+            let r2 = if sweep > 0.0 { r + t } else { r - t };
+            (r2 > 1e-9).then_some(Piece::Arc { c, r: r2, a0, sweep })
+        }
+    }
+}
+
+/// Joins consecutive pieces of a closed loop where their ends do not meet.
+fn join_pieces(pieces: &[(Piece, Role)]) -> Vec<(Piece, Role)> {
+    let n = pieces.len();
+    let mut ends: Vec<(Piece, Role)> = pieces.to_vec();
+    // Lines first meet their neighbour line at the crossing of the two straight lines.
+    for i in 0..n {
+        let j = (i + 1) % n;
+        if let (Piece::Line { a: a1, b: b1 }, Piece::Line { a: a2, b: b2 }) = (ends[i].0, ends[j].0) {
+            let (d1, d2) = (b1 - a1, b2 - a2);
+            let den = d1.cross(d2);
+            if den.abs() > 1e-9 * d1.len() * d2.len() {
+                let t = (a2 - a1).cross(d2) / den;
+                let x = a1 + d1 * t;
+                // A miter that runs away (a very sharp corner) is left to the bridge.
+                if x.dist(b1) < 10.0 && x.dist(a2) < 10.0 {
+                    ends[i].0 = Piece::Line { a: a1, b: x };
+                    ends[j].0 = Piece::Line { a: x, b: b2 };
+                }
+            }
+        }
+    }
+    let mut out: Vec<(Piece, Role)> = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (p, role) = ends[i];
+        // A line the joining turned round is gone.
+        if let Piece::Line { a, b } = p
+            && let Piece::Line { a: oa, b: ob } = pieces[i].0
+            && (b - a).dot(ob - oa) <= 0.0
+        {
+            continue;
+        }
+        out.push((p, role));
+        let next = ends[j].0.start();
+        if p.end().dist(next) > 1e-7 && n > 1 {
+            out.push((Piece::Line { a: p.end(), b: next }, role));
+        }
+    }
+    out
 }
 
 /// One piece of a path with the length along the chain it belongs to at its start and end.

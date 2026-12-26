@@ -271,7 +271,7 @@ fn hostile_parameters_are_errors_not_panics() {
 // ---------------------------------------------------------------------------------------------
 // The grid simulation (turn_sim): no rapid touches stock, no feed goes below part plus allowance.
 
-fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKind, Dir, Option<RoughStrategy>)], allowance: f64) -> Vec<String> {
+fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKind, Dir, Option<RoughStrategy>)], contour: Option<(usize, usize)>) -> Vec<String> {
     use crate::turn_sim::Sim;
     let mut t = tool();
     t.turning.as_mut().unwrap().holder.internal = side == TurnSide::Inside;
@@ -286,6 +286,7 @@ fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKin
             pr.strategy = *s;
         }
         pr.depth = Some(2.5);
+        pr.contour = contour;
         let al = if *kind == TurnKind::Rough { 0.3 } else { 0.0 };
         pr.allowance = al;
         pr.allowance_axial = al;
@@ -293,7 +294,7 @@ fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKin
         match plan_turning(&req) {
             Ok(plan) => {
                 let n = log.len();
-                sim.run(&plan.path, al.max(allowance * 0.0), true);
+                sim.run(&plan.path, al, true);
                 for l in sim.log.drain(..) {
                     log.push(format!("{kind:?} {dir:?} {strategy:?}: {l}"));
                 }
@@ -320,7 +321,7 @@ fn no_operation_touches_stock_at_rapid_or_cuts_into_the_part() {
             (vec![(TurnKind::Rough, dir, Some(RoughStrategy::Longitudinal)), (TurnKind::Finish, dir, None)], "rough long + finish"),
             (vec![(TurnKind::Rough, dir, Some(RoughStrategy::ContourParallel)), (TurnKind::Finish, dir, None)], "rough contour + finish"),
         ] {
-            for l in sim_run(&shaft(), face_stock(), TurnSide::Outside, &kinds, 0.0) {
+            for l in sim_run(&shaft(), face_stock(), TurnSide::Outside, &kinds, None) {
                 bad.push(format!("outside {label}: {l}"));
             }
         }
@@ -329,10 +330,228 @@ fn no_operation_touches_stock_at_rapid_or_cuts_into_the_part() {
             (vec![(TurnKind::Rough, dir, Some(RoughStrategy::Longitudinal)), (TurnKind::Finish, dir, None)], "rough long + finish"),
             (vec![(TurnKind::Rough, dir, Some(RoughStrategy::ContourParallel)), (TurnKind::Finish, dir, None)], "rough contour + finish"),
         ] {
-            for l in sim_run(&tube(), bore_stock, TurnSide::Inside, &kinds, 0.0) {
+            for l in sim_run(&tube(), bore_stock, TurnSide::Inside, &kinds, None) {
                 bad.push(format!("inside {label}: {l}"));
             }
         }
     }
     assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn the_allowance_is_radial_on_cylinders_and_axial_on_plane_faces() {
+    // Radial 0.5, axial 0.2. The Ø25 cylinder is left at X = 12.5 + 0.5 = 13.0, the shoulder wall at Z -20 at
+    // Z = -20 + 0.2 = -19.8 (the stock stays on the side the tool comes from), the front face at Z = 0.2: the
+    // tip stands at the grown part, each wall by its own allowance (corner radius and tip offset cancel on the tip).
+    let mut pr = params(TurnKind::Finish);
+    pr.allowance = 0.5;
+    pr.allowance_axial = 0.2;
+    let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    let f = feeds(&p);
+    assert!(f.iter().any(|v| (v.x - 13.0).abs() < 1e-6 && (v.z + 19.8).abs() < 1e-6), "{f:?}");
+    assert!(f.iter().any(|v| (v.z - 0.2).abs() < 1e-6 && v.x > 1.0), "{f:?}");
+    // Along the cylinder the tip is at 13.0 and nowhere lower than that between the face and the shoulder.
+    assert!(f.iter().filter(|v| v.z < -1.0 && v.z > -19.7).all(|v| (v.x - 13.0).abs() < 1e-6), "{f:?}");
+    // Equal allowances give the plain offset: radial 0.5 and axial 0.5 leave the shoulder at -19.5.
+    let mut pr = params(TurnKind::Finish);
+    pr.allowance = 0.5;
+    pr.allowance_axial = 0.5;
+    let q = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    assert!(feeds(&q).iter().any(|v| (v.x - 13.0).abs() < 1e-6 && (v.z + 19.5).abs() < 1e-6), "{:?}", feeds(&q));
+    // A slope takes the share of both: the 45° chamfer (normal at 45°) is grown by (0.5 + 0.2) * 0.7071 = 0.495 mm
+    // along its normal; the tip of the nose of 0.8 (orientation 3) stands sqrt(2) * 0.8 off the nose centre against
+    // that normal, the centre 0.8 + 0.495 off the chamfer: the tip is 0.495 + 0.8 - 1.1314 = 0.1636 mm off the chamfer
+    // line r + z = -10, on the air side.
+    let chamfered = vec![vec![
+        line(Role::Face, [0.0, -50.0], [20.0, -50.0]),
+        line(Role::Outer, [20.0, -50.0], [20.0, -30.0]),
+        line(Role::Outer, [20.0, -30.0], [12.5, -22.5]),
+        line(Role::Outer, [12.5, -22.5], [12.5, 0.0]),
+        line(Role::Face, [12.5, 0.0], [0.0, 0.0]),
+        line(Role::Axis, [0.0, 0.0], [0.0, -50.0]),
+    ]];
+    let mut pr = params(TurnKind::Finish);
+    pr.allowance = 0.5;
+    pr.allowance_axial = 0.2;
+    let p = plan_with(&chamfered, stock(20.0), &tool(), pr);
+    let expect = 0.7 * std::f64::consts::FRAC_1_SQRT_2 + 0.8 - 0.8 * std::f64::consts::SQRT_2;
+    let on_chamfer: Vec<f64> = feeds(&p).iter().filter(|v| ((v.x + v.z + 10.0) * std::f64::consts::FRAC_1_SQRT_2 - expect).abs() < 1e-6).map(|v| v.x).collect();
+    assert!(on_chamfer.len() >= 2, "{:?}", feeds(&p));
+    assert!((expect - 0.1636).abs() < 1e-3, "{expect}");
+}
+
+fn cut_runs(p: &TurnPlan) -> Vec<Vec<Vec3>> {
+    let mut runs: Vec<Vec<Vec3>> = Vec::new();
+    let mut cutting = false;
+    for m in &p.path.moves {
+        match m {
+            Move::Feed { to, .. } | Move::ArcXz { to, .. } => {
+                if !cutting {
+                    runs.push(Vec::new());
+                    cutting = true;
+                }
+                if let Some(r) = runs.last_mut() {
+                    r.push(*to);
+                }
+            }
+            Move::Rapid { .. } => cutting = false,
+            _ => {}
+        }
+    }
+    runs
+}
+
+#[test]
+fn contour_parallel_roughing_takes_equal_layers_each_a_step_further_from_the_part() {
+    // Stock Ø40, the Ø25 end 20 mm long, depth 2.5: the stock goes down to the axis (the front face is part of the
+    // contour), (20 - 0) / 2.5 = 8 layers: their distances from the contour 20, 17.5 ... 2.5 mm, outermost first.
+    let mut pr = params(TurnKind::Rough);
+    pr.depth = Some(2.5);
+    pr.strategy = RoughStrategy::ContourParallel;
+    let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    assert_eq!(p.levels.len(), 8);
+    for (k, l) in p.levels.iter().enumerate() {
+        close(*l, 20.0 - 2.5 * k as f64);
+    }
+    // The layers along the Ø25 cylinder stand at the tip radius 12.5 + 0.3 + 2.5 k: 15.3 and 17.8 lie inside the
+    // stock (r <= 20), 20.3 does not, and the finishing pass at 12.8 closes the sequence; nothing lies between.
+    let f = feeds(&p);
+    let radii: Vec<f64> = f.iter().filter(|v| v.z < -2.0 && v.z > -19.95).map(|v| v.x).collect();
+    for want in [12.8, 15.3, 17.8] {
+        assert!(radii.iter().any(|r| (r - want).abs() < 1e-6), "{want} in {radii:?}");
+    }
+    // The only other radius is 19.2, where the finishing pass leaves the shoulder wall (the rim at 20, less
+    // the corner radius 0.8); no layer lies between 17.8 and the rim, and 20.3 is outside the stock.
+    assert!(radii.iter().all(|r| [12.8, 15.3, 17.8, 19.2].iter().any(|w| (r - w).abs() < 1e-6)), "{radii:?}");
+    // Safe by the grid check forwards and backwards.
+    for dir in [Dir::Forward, Dir::Backward] {
+        assert!(sim_run(&shaft(), face_stock(), TurnSide::Outside, &[(TurnKind::Rough, dir, Some(RoughStrategy::ContourParallel))], None).is_empty());
+    }
+}
+
+#[test]
+fn a_direction_chosen_by_angle_gives_four_runs_each_the_way_it_was_asked() {
+    // The slope of the contour: front face +90°, Ø25 0°, shoulder +90°, Ø40 0°, back face -90°. The stretches of
+    // 80° to 100° are the front face and the shoulder, backward: the runs are front face (down to the axis),
+    // Ø25 (towards the chuck), shoulder (down from the rim), Ø40 and back face (towards the chuck and out).
+    let mut pr = params(TurnKind::Finish);
+    pr.sections = vec![Section { range: SectionRange::Angle { from: 80f64.to_radians(), to: 100f64.to_radians() }, direction: Some(Dir::Backward), feed: None }];
+    let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    let runs = cut_runs(&p);
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    assert_eq!(p.runs, 4);
+    // Run 1 and 3 are backward walls: the radius falls along them; run 2 and 4 go towards the chuck: Z falls.
+    let (a, b) = first_last(&runs[0]);
+    assert!(b.x < a.x - 5.0, "front face: {a:?} -> {b:?}");
+    let (a, b) = first_last(&runs[1]);
+    assert!(b.z < a.z - 15.0, "cylinder: {a:?} -> {b:?}");
+    let (a, b) = first_last(&runs[2]);
+    assert!(b.x < a.x - 5.0, "shoulder: {a:?} -> {b:?}");
+    let (a, b) = first_last(&runs[3]);
+    assert!(b.z < a.z - 25.0, "Ø40: {a:?} -> {b:?}");
+}
+
+fn first_last(r: &[Vec3]) -> (Vec3, Vec3) {
+    (r[0], r[r.len() - 1])
+}
+
+#[test]
+fn facing_levels_with_a_face_z_an_allowance_and_both_directions() {
+    let st = Rect { r0: 0.0, r1: 20.0, z0: -50.0, z1: 2.0 };
+    // To Z = -5 (into the part's end): 7 mm in passes of at most 2: 4 passes, the roughing ones at Z 0.25, -1.5, -3.25
+    // (7 / 4 = 1.75 apart from the stock's end at Z 2) and the last along the face at -5.
+    for dir in [Dir::Forward, Dir::Backward] {
+        let mut pr = params(TurnKind::Face);
+        pr.depth = Some(2.0);
+        pr.face_z = Some(-5.0);
+        pr.direction = dir;
+        pr.allowance_axial = 0.0;
+        let p = plan_with(&shaft(), st, &tool(), pr);
+        for (l, want) in p.levels.iter().zip([0.25, -1.5, -3.25, -5.0]) {
+            close(*l, want);
+        }
+        assert_eq!(p.levels.len(), 4);
+        // The face is the last cut: no feed target is at a Z beyond it but the tip's own offset of the nose.
+        assert!(feeds(&p).iter().all(|v| v.z >= -5.0 - 1e-9), "{:?}", feeds(&p));
+    }
+    // An allowance of 0.3 on the face: the roughing passes end 0.3 short of Z 0, 1.7 mm in passes of at most 1:
+    // 2 passes at Z 1.15 and 0.3, then the face.
+    let mut pr = params(TurnKind::Face);
+    pr.depth = Some(1.0);
+    pr.allowance_axial = 0.3;
+    let p = plan_with(&shaft(), st, &tool(), pr);
+    assert_eq!(p.levels.len(), 3);
+    for (l, want) in p.levels.iter().zip([1.15, 0.3, 0.0]) {
+        close(*l, want);
+    }
+    // Facing inside a tube, from the bore outwards (the only way a boring bar can go): backward is said to be unused.
+    let tube_stock = Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 2.0 };
+    let mut pr = TurnParams::new(TurnKind::Face, TurnSide::Inside);
+    pr.depth = Some(1.0);
+    pr.direction = Dir::Backward;
+    let mut t = tool();
+    t.turning.as_mut().unwrap().holder.internal = true;
+    let req = TurnRequest { part: &tube(), stock: tube_stock, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+    let p = plan_turning(&req).unwrap();
+    assert!(p.warnings.iter().any(|w| w.contains("boring bar faces from the bore")), "{:?}", p.warnings);
+    assert_eq!(p.levels.len(), 2);
+    for dir in [Dir::Forward, Dir::Backward] {
+        assert!(sim_run(&tube(), tube_stock, TurnSide::Inside, &[(TurnKind::Face, dir, None)], None).is_empty());
+    }
+}
+
+#[test]
+fn leads_stay_off_the_contour_outside_and_inside() {
+    // The nose centre is never closer than the corner radius to the part, on a lead either: the grid
+    // check cuts the roughing first and flags any feed nearer than that (outside, the Ø25 piece and the shoulder
+    // wall that takes the steps off; inside, the bore pieces).
+    let log = sim_run(&shaft(), face_stock(), TurnSide::Outside, &[(TurnKind::Rough, Dir::Forward, None), (TurnKind::Finish, Dir::Forward, None)], Some((1, 2)));
+    assert!(log.is_empty(), "{log:?}");
+    let bore = Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 2.0 };
+    for contour in [Some((0, 1)), Some((2, 2)), None] {
+        let log = sim_run(&tube(), bore, TurnSide::Inside, &[(TurnKind::Rough, Dir::Forward, None), (TurnKind::Finish, Dir::Forward, None)], contour);
+        assert!(log.is_empty(), "{contour:?} {log:?}");
+    }
+    // The lead-in arc of the outside Ø25 piece has the size asked: 1 mm radius, ends tangent on the cylinder at X = 12.5.
+    let mut pr = params(TurnKind::Finish);
+    pr.contour = Some((1, 1));
+    let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    let arc = p.path.moves.iter().find_map(|m| if let Move::ArcXz { to, center, .. } = m { Some((*to, *center)) } else { None }).unwrap();
+    close(cad_geom::det::sqrt((arc.0.x - arc.1.x) * (arc.0.x - arc.1.x) + (arc.0.z - arc.1.y) * (arc.0.z - arc.1.y)), 1.0);
+    close(arc.0.x, 12.5);
+    // A lead of 0.5 mm asked for.
+    let mut pr = params(TurnKind::Finish);
+    pr.contour = Some((1, 1));
+    pr.lead_in = Some(crate::params::Lead { kind: crate::params::LeadKind::Arc, size: 0.5, extension: 0.0 });
+    let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
+    let arc = p.path.moves.iter().find_map(|m| if let Move::ArcXz { to, center, .. } = m { Some((*to, *center)) } else { None }).unwrap();
+    close(cad_geom::det::sqrt((arc.0.x - arc.1.x) * (arc.0.x - arc.1.x) + (arc.0.z - arc.1.y) * (arc.0.z - arc.1.y)), 0.5);
+}
+
+#[test]
+fn a_chamfer_moves_the_tip_by_the_corner_radius_times_one_minus_tan_half_the_turn() {
+    // Ø25 into a 45° chamfer (rising towards the chuck) at Z -22.5: the nose centre path turns where its two
+    // offset lines meet, at rho * tan(22.5°) = 0.3314 before the corner's own place; the tip, rho in front of the
+    // centre, ends the cylinder at rho * (1 - tan(22.5°)) = 0.4686 mm beyond the corner: Z = -22.5 - 0.4686. The
+    // 90° shoulder has none (tan 45° = 1): the tip ends at the wall.
+    let chamfered = vec![vec![
+        line(Role::Face, [0.0, -50.0], [20.0, -50.0]),
+        line(Role::Outer, [20.0, -50.0], [20.0, -30.0]),
+        line(Role::Outer, [20.0, -30.0], [12.5, -22.5]),
+        line(Role::Outer, [12.5, -22.5], [12.5, 0.0]),
+        line(Role::Face, [12.5, 0.0], [0.0, 0.0]),
+        line(Role::Axis, [0.0, 0.0], [0.0, -50.0]),
+    ]];
+    let tan = cad_geom::det::sin(22.5f64.to_radians()) / cad_geom::det::cos(22.5f64.to_radians());
+    let shift = 0.8 * (1.0 - tan);
+    assert!((shift - 0.4686).abs() < 1e-4, "{shift}");
+    let p = plan_with(&chamfered, stock(20.0), &tool(), params(TurnKind::Finish));
+    let f = feeds(&p);
+    assert!(f.iter().any(|v| (v.x - 12.5).abs() < 1e-9 && (v.z + 22.5 + shift).abs() < 1e-9 + 1e-6 && v.z < -22.5), "{f:?}");
+    // The tip then runs on the chamfer's line: sqrt(2) * rho - rho = 0.3314 mm inside it (against the normal).
+    let inside = 0.8 * (std::f64::consts::SQRT_2 - 1.0);
+    assert!(f.iter().any(|v| ((v.x + v.z + 10.0) * std::f64::consts::FRAC_1_SQRT_2 + inside).abs() < 1e-6), "{f:?}");
+    // The same tool at the 90° shoulder ends at the wall.
+    let q = plan_with(&shaft(), stock(20.0), &tool(), params(TurnKind::Finish));
+    assert!(feeds(&q).iter().any(|v| (v.x - 12.5).abs() < 1e-9 && (v.z + 20.0).abs() < 1e-9));
 }
