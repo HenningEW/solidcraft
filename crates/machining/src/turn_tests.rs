@@ -992,3 +992,135 @@ fn a_thread_that_ends_at_a_shoulder_or_in_the_chuck_is_refused_and_hostile_numbe
     odd.pitch = None;
     assert!(go(odd, None).is_err(), "no pitch known for a size that is not standard");
 }
+
+/// A grid check of a groove: the material is the part plus the groove's room, in the plane `(x, r)` (x towards the
+/// chuck); a feed takes away what the tool's rectangle covers, a rapid must not touch material, and no feed may take
+/// part material (beyond 0.03 mm).
+fn groove_grid(side: TurnSide, axial: bool, cz: f64) -> Vec<String> {
+    const CELL: f64 = 0.1;
+    let inside = side == TurnSide::Inside;
+    // The groove's room (x range, r range) and the part's radial extent (r range) in plane coordinates.
+    let (room, r_part): (((f64, f64), (f64, f64)), (f64, f64)) = match (inside, axial) {
+        (false, false) => (((30.0, 36.0), (15.0, 22.0)), (0.0, 22.0)),
+        (true, false) => (((20.0, 26.0), (10.0, 13.0)), (10.0, 20.0)),
+        (false, true) => (((0.0, 5.0), (10.0, 16.0)), (0.0, 22.0)),
+        (true, true) => (((0.0, 5.0), (11.0, 17.0)), (8.0, 20.0)),
+    };
+    let ((x0, x1), (ra, rb)) = room;
+    // Cells: material[ix][ir] over x 0..50 and r 0..25.
+    let (nx, nr) = (500usize, 250usize);
+    let cx = |i: usize| (i as f64 + 0.5) * CELL;
+    let cr = |j: usize| (j as f64 + 0.5) * CELL;
+    let in_room = |x: f64, r: f64| x > x0 && x < x1 && r > ra && r < rb;
+    let in_stock = |x: f64, r: f64| r >= r_part.0 && r <= r_part.1 && (0.0..=50.0).contains(&x);
+    let mut mat = vec![vec![false; nr]; nx];
+    let mut keep = vec![vec![false; nr]; nx];
+    for i in 0..nx {
+        for j in 0..nr {
+            let (x, r) = (cx(i), cr(j));
+            mat[i][j] = in_stock(x, r);
+            keep[i][j] = in_stock(x, r) && !in_room(x, r);
+        }
+    }
+    let t = {
+        let mut t = edge_tool(ToolKind::GroovingTool, 3.0, 0.0);
+        t.turning.as_mut().unwrap().holder.internal = inside;
+        t
+    };
+    let stock = if inside { Rect { r0: r_part.0, r1: r_part.1, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } } } else { Rect { r0: 0.0, r1: 22.0, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } } };
+    let mut g = GrooveParams::new(side, axial);
+    g.feed = Some(0.1);
+    if axial {
+        g.from = Some(ra);
+        g.to = Some(rb);
+        g.bottom = Some(cz * x1);
+    } else {
+        g.from = Some(cz * x0);
+        g.to = Some(cz * x1);
+        g.bottom = Some(2.0 * if inside { rb } else { ra });
+    }
+    let plan = plan_groove(&GrooveRequest { part: &[], base: TurnBase { stock, free_z: None, chuck_at_max_z: cz > 0.0, tool: &t, material: None, machine: None }, params: g }).unwrap();
+    // The footprint of the insert with its front corner at (r, z).
+    let (b, long) = (3.0, 20.0);
+    let s = if inside { -1.0 } else { 1.0 };
+    let rect = |r: f64, z: f64| -> ((f64, f64), (f64, f64)) {
+        let xc = cz * z;
+        if axial {
+            // Across the radius from the corner by b (towards the axis for a bore), along x from the front by `long`.
+            let (r_lo, r_hi) = if inside { (r - b, r) } else { (r, r + b) };
+            ((xc - long, xc), (r_lo, r_hi))
+        } else {
+            let (r_lo, r_hi) = if inside { (r - long, r) } else { (r, r + long) };
+            ((xc, xc + b), (r_lo, r_hi))
+        }
+    };
+    let _ = s;
+    let mut problems = Vec::new();
+    let mut at: Option<(f64, f64)> = None;
+    let cells = |rc: ((f64, f64), (f64, f64)), shrink: f64| -> Vec<(usize, usize)> {
+        let ((xa, xb), (ya, yb)) = rc;
+        let (i0, i1) = (((xa + shrink) / CELL).floor().max(0.0) as usize, (((xb - shrink) / CELL).ceil().max(0.0) as usize).min(nx));
+        let (j0, j1) = (((ya + shrink) / CELL).floor().max(0.0) as usize, (((yb - shrink) / CELL).ceil().max(0.0) as usize).min(nr));
+        let mut v = Vec::new();
+        for i in i0..i1 {
+            for j in j0..j1 {
+                let (x, r) = (cx(i), cr(j));
+                if x > xa + shrink && x < xb - shrink && r > ya + shrink && r < yb - shrink {
+                    v.push((i, j));
+                }
+            }
+        }
+        v
+    };
+    for m in &plan.path.moves {
+        let (to, feed) = match *m {
+            Move::Rapid { to } => (to, false),
+            Move::Feed { to, .. } => (to, true),
+            _ => continue,
+        };
+        let Some(from) = at else {
+            at = Some((to.x, to.z));
+            continue;
+        };
+        let len = ((to.x - from.0).powi(2) + (to.z - from.1).powi(2)).sqrt();
+        let n = ((len / 0.05).ceil() as usize).max(1);
+        for k in 1..=n {
+            let (r, z) = (from.0 + (to.x - from.0) * k as f64 / n as f64, from.1 + (to.z - from.1) * k as f64 / n as f64);
+            let rc = rect(r, z);
+            if feed {
+                for (i, j) in cells(rc, 0.03) {
+                    if keep[i][j] && mat[i][j] {
+                        problems.push(format!("a feed cuts the part at x {:.2}, r {:.2} (tool at r {r:.2}, z {z:.2})", cx(i), cr(j)));
+                        break;
+                    }
+                }
+                for (i, j) in cells(rc, 1e-6) {
+                    mat[i][j] = false;
+                }
+            } else if cells(rc, 0.02).iter().any(|&(i, j)| mat[i][j]) {
+                problems.push(format!("a rapid touches material (tool at r {r:.2}, z {z:.2})"));
+            }
+            if problems.len() > 3 {
+                return problems;
+            }
+        }
+        at = Some((to.x, to.z));
+    }
+    let left = (0..nx).flat_map(|i| (0..nr).map(move |j| (i, j))).filter(|&(i, j)| mat[i][j] && in_room(cx(i), cr(j))).count();
+    if left > 0 {
+        problems.push(format!("{left} cells of the groove are not cleared"));
+    }
+    problems
+}
+
+#[test]
+fn no_groove_cuts_the_part_or_rapids_into_material_on_any_side_orientation_and_chuck() {
+    for side in [TurnSide::Outside, TurnSide::Inside] {
+        for axial in [false, true] {
+            for cz in [-1.0, 1.0] {
+                let p = groove_grid(side, axial, cz);
+                assert!(p.is_empty(), "{side:?} axial {axial} cz {cz}: {p:?}");
+            }
+        }
+    }
+}
