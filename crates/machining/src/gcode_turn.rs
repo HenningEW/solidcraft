@@ -40,6 +40,20 @@ pub struct TurnRead {
     pub per_rev: Vec<bool>,
     /// For each move: the spindle's state.
     pub spin: Vec<Option<Spin>>,
+    /// The driven-tool sections (from `M133`/`M134` to `M135`), whose moves are not among `moves`.
+    pub driven: Vec<DrivenRead>,
+}
+
+/// One driven-tool section read back: its moves are in the coordinates of the plan (see [`crate::DrivenMode`]): on the face `(x, y, z)`,
+/// on the cylinder `(radius, C degrees, Z)`, feeds in mm per minute.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrivenRead {
+    pub mode: crate::DrivenMode,
+    /// The speed after `P` of the live tool's start.
+    pub rpm: Option<f64>,
+    /// The Y word of the cylinder moves (mm), 0 when none.
+    pub y_offset: f64,
+    pub moves: Vec<Move>,
 }
 
 struct TurnWriter<'a> {
@@ -182,6 +196,132 @@ impl TurnWriter<'_> {
     }
 }
 
+impl TurnWriter<'_> {
+    /// A length word ` X1.5` in the post's units (no diameter doubling).
+    fn len_word(&self, letter: char, v: f64) -> String {
+        format!(" {letter}{}", self.value(v / self.post.units.mm(), self.post.decimals))
+    }
+
+    /// An angle word ` C90.` in degrees (never scaled for inch).
+    fn angle_word(&self, v: f64) -> String {
+        format!(" C{}", self.value(v, 3))
+    }
+
+    fn feed_min(&self, feed: f64) -> String {
+        format!(" F{}", self.value(feed / self.post.units.mm(), 2))
+    }
+
+    /// The moves of a driven operation as blocks, in the plane its mode names.
+    fn driven_moves(&mut self, op: &crate::program::Operation, work: &crate::DrivenWork, values: &mut Values) -> Result<()> {
+        use crate::DrivenMode;
+        let side = work.mode == DrivenMode::Lateral;
+        let name = plain(&op.name);
+        let mut at: Option<Vec3> = None;
+        for m in &op.path.moves {
+            if m.target().is_some_and(|t| !t.is_finite()) {
+                return Err(CamError::Unsafe(format!("operation `{name}` has a coordinate that is not a finite number")));
+            }
+            let axes = |w: &Self, to: Vec3| -> String {
+                if side {
+                    let x = w.len_word('X', if w.lathe.diameter { 2.0 * to.x } else { to.x });
+                    let y = if work.y_offset != 0.0 { w.len_word('Y', work.y_offset) } else { String::new() };
+                    format!("{x}{y}{}{}", w.angle_word(to.y), w.len_word('Z', to.z))
+                } else {
+                    // On the face X and Y are Cartesian, X as a radius (the control's rule under the Cartesian-to-polar conversion).
+                    format!("{}{}{}", w.len_word('X', to.x), w.len_word('Y', to.y), w.len_word('Z', to.z))
+                }
+            };
+            match *m {
+                Move::Rapid { to } => {
+                    let a = axes(self, to);
+                    let code = self.motion(0);
+                    self.block(&format!("{code}{a}"));
+                }
+                Move::Feed { to, feed } => {
+                    if !(feed > 0.0) || !feed.is_finite() {
+                        return Err(CamError::Unsafe(format!("operation `{name}` has a feed that is not above 0")));
+                    }
+                    let a = axes(self, to);
+                    let code = self.motion(1);
+                    let f = self.feed_min(feed);
+                    self.block(&format!("{code}{a}{f}"));
+                }
+                Move::Arc { to, center, ccw, feed } if !side => {
+                    let Some(from) = at else { return Err(CamError::Unsafe("an arc before the first positioning move".into())) };
+                    if !(feed > 0.0) || !feed.is_finite() {
+                        return Err(CamError::Unsafe(format!("operation `{name}` has a feed that is not above 0")));
+                    }
+                    let code = self.motion(if ccw { 3 } else { 2 });
+                    let (i, j) = (self.len_word('I', center.x - from.x), self.len_word('J', center.y - from.y));
+                    let a = axes(self, to);
+                    let f = self.feed_min(feed);
+                    self.block(&format!("{code}{a}{i}{j}{f}"));
+                }
+                Move::Dwell { seconds } => {
+                    if !(seconds >= 0.0) || !seconds.is_finite() {
+                        return Err(CamError::Unsafe("a dwell must be 0 seconds or longer".into()));
+                    }
+                    values.seconds = self.value(seconds, 3);
+                    values.milliseconds = number(seconds * 1000.0, 0);
+                    let dwell = fill(&self.post.dwell, values)?;
+                    self.block(&dwell);
+                }
+                _ => return Err(CamError::Unsupported(format!("operation `{name}`: this move cannot be written for a driven tool (arcs only on the face, no threads, spindle or compensation moves)"))),
+            }
+            if let Some(t) = m.target() {
+                at = Some(t);
+            }
+        }
+        Ok(())
+    }
+
+    /// A whole driven operation after its tool is in: the main spindle stopped, feed per minute, the plane, the live tool, the moves, and back to
+    /// the turning state (`G18`).
+    fn driven_op(&mut self, op: &crate::program::Operation, work: &crate::DrivenWork, values: &mut Values) -> Result<()> {
+        use crate::DrivenMode;
+        let live = &self.lathe.live;
+        let (face_plane, side_plane, side_y, fpm, on, off) = (live.face_plane.clone(), live.side_plane.clone(), live.side_plane_y.clone(), live.feed_per_min.clone(), live.tool_on.clone(), live.tool_off.clone());
+        let (c_on, c_off, face_on, face_off) = (live.c_engage.clone(), live.c_release.clone(), live.face_on.clone(), live.face_off.clone());
+        if !(work.diameter > 0.0) || !work.diameter.is_finite() {
+            return Err(CamError::Unsafe(format!("operation `{}`: the stock diameter for the C feed is not above 0", plain(&op.name))));
+        }
+        self.comment(&format!("driven tool: C feed at diameter {:.3} mm (the control's setting for it must match)", work.diameter));
+        self.block(&fpm);
+        let plane = match work.mode {
+            DrivenMode::Face => &face_plane,
+            DrivenMode::Lateral if work.y_offset != 0.0 => &side_y,
+            DrivenMode::Lateral => &side_plane,
+        };
+        self.block(plane);
+        if let Some(c) = &c_on {
+            self.block(c);
+        }
+        self.block(&format!("P{} {on}", number(op.spindle_rpm, 0)));
+        self.reset();
+        if work.mode == DrivenMode::Face {
+            // A safe place for the first block, then the Cartesian conversion on.
+            let first = op.path.moves.iter().find_map(Move::target);
+            let z = first.map_or(0.0, |t| t.z);
+            let far = if self.lathe.diameter { work.diameter + 20.0 } else { 0.5 * work.diameter + 10.0 };
+            let (x, z) = (self.value(far / self.post.units.mm(), self.post.decimals), self.z_word(z));
+            let code = self.motion(0);
+            self.block(&format!("{code} X{x} C0 Z{z}"));
+            self.block(&face_on);
+        }
+        self.driven_moves(op, work, values)?;
+        if work.mode == DrivenMode::Face {
+            self.block(&face_off);
+        }
+        self.block(&off);
+        if let Some(c) = &c_off {
+            self.block(c);
+        }
+        self.block(&side_plane);
+        self.reset();
+        Ok(())
+    }
+}
+
 fn station_of(tool: &crate::tool::Tool) -> Result<u32> {
     let station = tool.station.unwrap_or(tool.number);
     if !(1..=99).contains(&station) {
@@ -239,6 +379,31 @@ pub(crate) fn emit_turn(program: &Program, post: &Post, lathe: &LathePost) -> Re
             w.block(&format!("T{station:02}{station:02}"));
             tool = Some(op.tool.number);
             spin = None;
+        }
+        if let Some(work) = spindle.driven {
+            if !(op.spindle_rpm > 0.0) {
+                return invalid(format!("operation `{}`: the live tool's speed must be above 0", plain(&op.name)));
+            }
+            if running {
+                w.template(&post.spindle_off, &values)?;
+                running = false;
+            }
+            spin = None;
+            if op.coolant != coolant {
+                if coolant == Coolant::Water {
+                    w.template(&post.coolant_off, &values)?;
+                }
+                match op.coolant {
+                    Coolant::Off => {}
+                    Coolant::Water => w.template(&post.coolant_on, &values)?,
+                    other => w.comment(&format!("coolant {} is not supported by this post", other.key())),
+                }
+                coolant = op.coolant;
+            }
+            w.driven_op(op, &work, &mut values)?;
+            // The turning that follows starts its feed mode and spindle anew.
+            per_rev = false;
+            continue;
         }
         // The spindle: constant surface speed with its limit, or a fixed speed.
         let (code, text) = match spindle.css {
@@ -362,7 +527,10 @@ pub fn parse_turn(text: &str, diameter: bool) -> Result<TurnRead> {
     let mut rpm: Option<f64> = None;
     let (mut x, mut z): (Option<f64>, Option<f64>) = (None, None);
     let mut pos: Option<Vec3> = None;
-    let mut out = TurnRead { moves: Vec::new(), per_rev: Vec::new(), spin: Vec::new() };
+    let mut out = TurnRead { moves: Vec::new(), per_rev: Vec::new(), spin: Vec::new(), driven: Vec::new() };
+    let mut live: Option<DrivenRead> = None;
+    let (mut plane, mut cart) = (18_i64, false);
+    let mut cy: Option<f64> = None;
     let half = if diameter { 0.5 } else { 1.0 };
     for (i, line) in text.lines().enumerate() {
         let n = i + 1;
@@ -396,13 +564,100 @@ pub fn parse_turn(text: &str, diameter: bool) -> Result<TurnRead> {
                     css_line = true;
                 }
                 970 => css = false,
-                180 | 400 | 410 | 420 | 800 | 900 => {}
-                170 | 190 => return Err(CamError::Parse(n, "a lathe program works in the plane G18".into())),
+                180 => plane = 18,
+                400 | 410 | 420 | 800 | 900 => {}
+                170 | 190 => plane = (v * 10.0).round() as i64 / 10,
+                1120 => cart = true,
+                1130 => cart = false,
                 910 => return Err(CamError::Parse(n, "not supported yet: incremental coordinates (G91)".into())),
                 _ => {}
             }
         }
         let word = |letter: char| ws.iter().find(|(c, _)| *c == letter).map(|(_, v)| *v);
+        for &(c, v) in &ws {
+            if c != 'M' {
+                continue;
+            }
+            match v.round() as i64 {
+                133 | 134 => {
+                    if live.is_some() {
+                        return Err(CamError::Parse(n, "the live tool is started again before it was stopped (M135)".into()));
+                    }
+                    let mode = if plane == 17 { crate::DrivenMode::Face } else { crate::DrivenMode::Lateral };
+                    live = Some(DrivenRead { mode, rpm: word('P'), y_offset: 0.0, moves: Vec::new() });
+                    cy = None;
+                    pos = None;
+                    x = None;
+                    z = None;
+                }
+                135 => {
+                    if let Some(d) = live.take() {
+                        out.driven.push(d);
+                    }
+                    cart = false;
+                    pos = None;
+                    x = None;
+                    z = None;
+                }
+                _ => {}
+            }
+        }
+        if live.is_none() && plane != 18 && ws.iter().any(|(c, _)| matches!(c, 'X' | 'Z')) {
+            return Err(CamError::Parse(n, "a move in the plane G17 or G19 outside a live tool section (M133 to M135)".into()));
+        }
+        if let Some(d) = live.as_mut() {
+            // A driven section: its own coordinates, feeds per minute, not in the turning path.
+            if let Some(f) = word('F') {
+                feed = Some(f * units);
+            }
+            let face = d.mode == crate::DrivenMode::Face;
+            let (tx, ty, tz, tc) = (word('X'), word('Y'), word('Z'), word('C'));
+            if dwell {
+                d.moves.push(Move::Dwell { seconds: word('X').or(word('P')).unwrap_or(0.0).max(0.0) });
+                continue;
+            }
+            if tx.is_none() && ty.is_none() && tz.is_none() && tc.is_none() {
+                continue;
+            }
+            if face && !cart {
+                // The block that puts the tool in front of the face before the conversion starts.
+                continue;
+            }
+            if mode.is_none() {
+                return Err(CamError::Parse(n, "coordinates before any G0, G1, G2 or G3".into()));
+            }
+            if face {
+                x = tx.map(|v| v * units).or(x);
+                cy = ty.map(|v| v * units).or(cy);
+            } else {
+                x = tx.map(|v| v * units * half).or(x);
+                cy = tc.or(cy);
+                if let Some(y) = ty {
+                    d.y_offset = y * units;
+                }
+            }
+            z = tz.map(|v| v * units).or(z);
+            let (Some(px), Some(py), Some(pz)) = (x, cy, z) else { continue };
+            let to = Vec3::new(px, py, pz);
+            match mode {
+                Some(0) => d.moves.push(Move::Rapid { to }),
+                Some(m @ 1..=3) => {
+                    let Some(f) = feed.filter(|f| *f > 0.0) else { return Err(CamError::Parse(n, "a cutting move without a feed rate".into())) };
+                    if m == 1 {
+                        d.moves.push(Move::Feed { to, feed: f });
+                    } else {
+                        let (Some(from), true) = (pos, face) else {
+                            return Err(CamError::Parse(n, "arcs are only read on the face, after a position".into()));
+                        };
+                        let (ti, tj) = (word('I').unwrap_or(0.0) * units, word('J').unwrap_or(0.0) * units);
+                        d.moves.push(Move::Arc { to, center: Vec2::new(from.x + ti, from.y + tj), ccw: m == 3, feed: f });
+                    }
+                }
+                _ => {}
+            }
+            pos = Some(to);
+            continue;
+        }
         if let Some(s) = word('S') {
             if limit_line {
                 limit = Some(s);

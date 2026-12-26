@@ -227,6 +227,10 @@ pub struct Tool {
     pub turret: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station: Option<u32>,
+    /// The tool's turret station drives it (a live tool on a lathe: a mill or a drill that turns while the workpiece stands or is turned
+    /// by the C axis). Its spindle speed is `spindle_rpm`. Only for tools that do not turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub driven: bool,
     /// The measured offsets of the tool against the reference (mm): X as the machine counts it
     /// (diameter or radius, as its control does), and Z.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +279,7 @@ impl Tool {
             turning: None,
             turret: None,
             station: None,
+            driven: false,
             offset_x: None,
             offset_z: None,
         }
@@ -314,6 +319,9 @@ impl Tool {
         }
         if !(1..=100).contains(&self.flutes) {
             return invalid("a tool has 1 to 100 flutes");
+        }
+        if self.driven && self.kind.turns() {
+            return invalid("a turning tool cannot be a driven tool: a driven tool is a mill or a drill that turns in its station");
         }
         if [self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return invalid("a tool's spindle speed, feeds, stepdown and stepover must be above 0");

@@ -247,6 +247,56 @@ fn runs(moves: &[Move], spins: &[Option<Spin>], arcs: bool, min_len: f64) -> Vec
     out
 }
 
+/// Why the driven-tool sections written differ from the planned ones: how many, the mode, the live tool's speed, the Y offset, and
+/// every move (kind and place; C in degrees to a thousandth, never scaled; feeds in mm/min to the written 0.01).
+fn driven_mismatches(read: &[crate::gcode_turn::DrivenRead], planned: &[(crate::DrivenWork, &crate::program::Operation)], digit: f64, mm: f64) -> Vec<String> {
+    let mut why = Vec::new();
+    if read.len() != planned.len() {
+        why.push(format!("{} driven-tool sections written, {} planned", read.len(), planned.len()));
+        return why;
+    }
+    for (i, (r, (work, op))) in read.iter().zip(planned).enumerate() {
+        if r.mode != work.mode {
+            why.push(format!("driven section {i}: mode {:?} written, {:?} planned", r.mode, work.mode));
+        }
+        if r.rpm.is_none_or(|v| (v - op.spindle_rpm).abs() > 0.5) {
+            why.push(format!("driven section {i}: the live tool's speed is {:?} written and {} planned", r.rpm, op.spindle_rpm));
+        }
+        if (r.y_offset - work.y_offset).abs() > digit {
+            why.push(format!("driven section {i}: Y offset {:.4} written, {:.4} planned", r.y_offset, work.y_offset));
+        }
+        // Rapids that only reposition are compared like cutting ones: all moves, in order.
+        let keep = |m: &&Move| !matches!(m, Move::Dwell { .. });
+        let (a, b): (Vec<&Move>, Vec<&Move>) = (r.moves.iter().filter(keep).collect(), op.path.moves.iter().filter(keep).collect());
+        if a.len() != b.len() {
+            why.push(format!("driven section {i}: {} moves written, {} planned", a.len(), b.len()));
+            continue;
+        }
+        for (k, (w, p)) in a.iter().zip(&b).enumerate() {
+            let (wt, pt) = (w.target(), p.target());
+            let same_kind = std::mem::discriminant(*w) == std::mem::discriminant(*p);
+            let near = |u: f64, v: f64, tol: f64| (u - v).abs() <= tol;
+            let ok = match (wt, pt) {
+                (Some(u), Some(v)) => {
+                    // Lateral: y is the C angle in degrees, to the written 0.001; else the post's digit.
+                    let ytol = if work.mode == crate::DrivenMode::Lateral { 0.0006 } else { digit * 1.01 + 1e-9 };
+                    near(u.x, v.x, digit * 1.01 + 1e-9) && near(u.y, v.y, ytol) && near(u.z, v.z, digit * 1.01 + 1e-9)
+                }
+                _ => true,
+            };
+            let feed_ok = match (w, p) {
+                (Move::Feed { feed: a, .. } | Move::Arc { feed: a, .. }, Move::Feed { feed: b, .. } | Move::Arc { feed: b, .. }) => near(*a, *b, 0.005 * mm + 1e-9),
+                _ => true,
+            };
+            if !(same_kind && ok && feed_ok) {
+                why.push(format!("driven section {i}, move {k}: {w:?} written, {p:?} planned"));
+                break;
+            }
+        }
+    }
+    why
+}
+
 /// Why the written lathe program differs from the plan beyond the position of its moves: the
 /// feed kind (per revolution), feeds, thread leads, constant surface speed and its limit. Empty when it keeps them.
 pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec<String>> {
@@ -258,7 +308,12 @@ pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec
     // Planned: the same moves with the spindle state at each.
     let mut pmoves = Vec::new();
     let mut pspin = Vec::new();
+    let mut pdriven = Vec::new();
     for op in &program.operations {
+        if let Some(work) = op.lathe.and_then(|l| l.driven) {
+            pdriven.push((work, op));
+            continue;
+        }
         let mut state = op.lathe.map(|l| match l.css {
             Some(speed) => Spin::Css { speed, limit: l.rpm_limit },
             None => Spin::Rpm(op.spindle_rpm),
@@ -276,6 +331,7 @@ pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec
     }
     let mm = post.units.mm();
     let digit = 0.5 * cad_geom::det::powi(10.0, -i32::from(post.decimals)) * mm;
+    why.extend(driven_mismatches(&read.driven, &pdriven, digit, mm));
     let min_len = 4.0 * digit;
     let (a, b) = (runs(&read.moves, &read.spin, post.arcs, min_len), runs(&pmoves, &pspin, post.arcs, min_len));
     if a.len() != b.len() {
@@ -305,7 +361,7 @@ fn readback_turn(text: &str, program: &Program, post: &Post) -> Result<Readback>
     };
     let read = parse_turn(text, lathe.diameter)?;
     let written = Toolpath { moves: read.moves };
-    let planned = Toolpath { moves: program.operations.iter().flat_map(|op| op.path.moves.iter().copied()).collect() };
+    let planned = Toolpath { moves: program.operations.iter().filter(|op| op.lathe.and_then(|l| l.driven).is_none()).flat_map(|op| op.path.moves.iter().copied()).collect() };
     let allowed = allowed_deviation(post);
     let reach = (allowed * 10.0).max(1.0);
     let tol = post.arc_tolerance;

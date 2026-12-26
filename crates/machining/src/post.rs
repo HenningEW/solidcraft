@@ -129,6 +129,76 @@ pub struct LathePost {
     pub feed_decimals: u8,
     /// Written before every tool change except the first: the way to the change point, e.g. `G53 X0`.
     pub change_point: Vec<String>,
+    /// How driven tools are written (see [`LiveCodes`]).
+    #[serde(default)]
+    pub live: LiveCodes,
+}
+
+/// The codes of a lathe's driven (live) tools. The defaults follow the Haas lathe manual (NGC, 2020): `P<rpm> M133` / `M135` for the live
+/// tool, `G17` with `G112`/`G113` (Cartesian to polar) for the face, `G18` (`G19` with a Y offset) for the cylinder, `G98` feed per minute.
+/// The manual says the C axis engages by itself when it is commanded: `c_engage` and `c_release` (e.g. `M154`/`M155` of other Haas controls,
+/// which are NOT in that manual) are written only when set. The main spindle is stopped with the post's `spindle_off` before a driven operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveCodes {
+    pub tool_on: String,
+    pub tool_off: String,
+    pub face_on: String,
+    pub face_off: String,
+    pub face_plane: String,
+    pub side_plane: String,
+    pub side_plane_y: String,
+    pub feed_per_min: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_engage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_release: Option<String>,
+}
+
+impl Default for LiveCodes {
+    fn default() -> LiveCodes {
+        let t = |s: &str| s.to_owned();
+        LiveCodes {
+            tool_on: t("M133"),
+            tool_off: t("M135"),
+            face_on: t("G112"),
+            face_off: t("G113"),
+            face_plane: t("G17"),
+            side_plane: t("G18"),
+            side_plane_y: t("G19"),
+            feed_per_min: t("G98"),
+            c_engage: None,
+            c_release: None,
+        }
+    }
+}
+
+impl LiveCodes {
+    fn validate(&self) -> Result<()> {
+        let mut all = vec![
+            ("live tool on", &self.tool_on),
+            ("live tool off", &self.tool_off),
+            ("face transformation on", &self.face_on),
+            ("face transformation off", &self.face_off),
+            ("face plane", &self.face_plane),
+            ("cylinder plane", &self.side_plane),
+            ("cylinder plane with Y", &self.side_plane_y),
+            ("feed per minute", &self.feed_per_min),
+        ];
+        if let Some(c) = &self.c_engage {
+            all.push(("C axis engage", c));
+        }
+        if let Some(c) = &self.c_release {
+            all.push(("C axis release", c));
+        }
+        for (what, code) in all {
+            let mut chars = code.chars();
+            let ok = matches!(chars.next(), Some('G' | 'M')) && code.len() <= 5 && code.len() >= 2 && chars.all(|c| c.is_ascii_digit());
+            if !ok {
+                return invalid(format!("the lathe code for {what} must be a G or M word like M133, not `{code}`"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl LathePost {
@@ -143,6 +213,7 @@ impl LathePost {
             thread: "G32".into(),
             feed_decimals: 4,
             change_point: lines(&["G53 X0", "G53 Z0"]),
+            live: LiveCodes::default(),
         }
     }
 
@@ -162,6 +233,7 @@ impl LathePost {
         if !(1..=5).contains(&self.feed_decimals) {
             return invalid("a lathe post writes 1 to 5 decimals of the feed per revolution");
         }
+        self.live.validate()?;
         if self.change_point.len() > MAX_TEMPLATE_LINES {
             return Err(CamError::TooLarge(format!("a post template has more than {MAX_TEMPLATE_LINES} lines")));
         }

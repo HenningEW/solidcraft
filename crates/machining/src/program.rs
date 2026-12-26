@@ -43,17 +43,53 @@ pub struct LatheSpindle {
     /// The highest spindle speed (rev/min) for constant surface speed (G50 or the like).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rpm_limit: Option<f64>,
+    /// A driven (live) tool works on the stopped, C-clamped or C-positioned workpiece: how it works. The path of such an operation is not in
+    /// `(radius, 0, Z)` but as [`DrivenWork::mode`] says, its feeds are mm per minute, and `Operation::spindle_rpm` is the speed of the tool's own spindle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven: Option<DrivenWork>,
+}
+
+/// Where a driven tool works, which sets what the coordinates of its path mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrivenMode {
+    /// On the end face: the path is Cartesian in the face plane, `(x, y, z)` in the work coordinates (Z along the axis, out of the face). The control turns
+    /// it into X and C (Haas: `G112`), the tool stands parallel to the axis.
+    Face,
+    /// On the cylinder: the path is `(radius, C angle in degrees, Z)`, the tool stands along the radius, a straight line in it is a straight line on the
+    /// unrolled surface (the control interpolates C and Z, and X for the depth).
+    Lateral,
+}
+
+/// How a driven tool works.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DrivenWork {
+    pub mode: DrivenMode,
+    /// The tool is held off the axis by this much along Y (mm; [`DrivenMode::Lateral`] only, needs a Y axis); 0 on the axis.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub y_offset: f64,
+    /// The diameter of the stock at the surface the C axis feeds at (mm): the control's feed on C moves is taken at this diameter (Haas setting 102).
+    pub diameter: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl LatheSpindle {
     /// Fixed spindle speed.
     pub fn fixed() -> LatheSpindle {
-        LatheSpindle { css: None, rpm_limit: None }
+        LatheSpindle { css: None, rpm_limit: None, driven: None }
     }
 
     /// Constant surface speed `speed` (m/min) with a speed limit.
     pub fn css(speed: f64, rpm_limit: Option<f64>) -> LatheSpindle {
-        LatheSpindle { css: Some(speed), rpm_limit }
+        LatheSpindle { css: Some(speed), rpm_limit, driven: None }
+    }
+
+    /// A driven tool at work.
+    pub fn driven(work: DrivenWork) -> LatheSpindle {
+        LatheSpindle { css: None, rpm_limit: None, driven: Some(work) }
     }
 }
 

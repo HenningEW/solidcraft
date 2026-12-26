@@ -58,6 +58,7 @@ mod thin;
 mod thread;
 mod tool;
 mod turn_drill;
+pub mod turn_driven;
 mod turn_geom;
 pub mod turn_groove;
 mod turn_pen;
@@ -97,8 +98,8 @@ pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor
 pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
 pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side, SidePasses};
 pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep, arc_sweep_xz};
-pub use post::{CommentStyle, LathePost, LineNumbers, Post, Units};
-pub use program::{LatheSpindle, MachineCode, MachineOutput, Operation, Program};
+pub use post::{CommentStyle, LathePost, LiveCodes, LineNumbers, Post, Units};
+pub use program::{DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, Operation, Program};
 pub use readback::{Readback, allowed_deviation, readback, turn_mismatches};
 pub use thin::{ThinLimits, Thinned, thin_path};
 pub use stiffness::{CORE, MAX_DEFLECTION, ToolMaterial, bending_length, core_moment, deflection, force_limit, stiffness};
@@ -139,6 +140,8 @@ pub use turn_pen::Base as TurnBase;
 pub use turn_plan::{Dir, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnPlan, TurnRequest, plan as plan_turning};
 pub use turn_relief::{Kind as ReliefKind, Relief, ReliefNote};
 
+#[cfg(test)]
+mod turn_driven_tests;
 #[cfg(test)]
 mod turn_tests;
 #[cfg(test)]
