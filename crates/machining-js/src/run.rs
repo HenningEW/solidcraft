@@ -122,7 +122,25 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
     put("name", json!(m.name));
     put("controller", Some(m.controller.clone()).filter(|c| !c.is_empty()).map_or(Value::Null, Value::from));
     put("technologies", json!({"milling": t.milling, "turning": t.turning, "cutting": t.cutting, "printing": t.printing}));
-    put("rotaryAxes", json!(m.rotary_axes));
+    put("rotaryAxes", json!(m.axis_names()));
+    if !m.rotary.is_default() {
+        let axes: Vec<Value> = m
+            .rotary
+            .axes
+            .iter()
+            .map(|a| {
+                let d = a.direction.vector();
+                json!({
+                    "name": a.name, "direction": {"x": d[0], "y": d[1], "z": d[2]}, "kind": match a.kind {
+                        solidcraft_machining::RotaryKind::Table => "table",
+                        solidcraft_machining::RotaryKind::Head => "head",
+                    },
+                    "min": a.min, "max": a.max, "offset": {"x": a.offset[0] / per, "y": a.offset[1] / per, "z": a.offset[2] / per},
+                })
+            })
+            .collect();
+        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "axes": axes}));
+    }
     put("maxSpindleRpm", json!(m.max_spindle_rpm));
     put("toolPositions", json!(m.tool_positions));
     put("travel", json!({"x": m.travel_x.map(|v| v / per), "y": m.travel_y.map(|v| v / per), "z": m.travel_z.map(|v| v / per)}));
@@ -138,7 +156,7 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
 }
 
 
-fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64) -> Result<String, CamError> {
+fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: Option<&solidcraft_machining::Orientation>, per: f64) -> Result<String, CamError> {
     op.tool.validate()?;
     if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
         return Err(CamError::Invalid(format!("operation `{}`: the spindle speed must be above 0", op.name)));
@@ -215,10 +233,14 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         }
     }
     let cycles = cycles_json(op, per)?;
+    let tilt = tilt_json(op, before, per)?;
     let mut value = json!({
         "index": index, "name": op.name, "cycles": cycles, "previousTool": previous, "tool": tool_json(&op.tool, per),
         "spindleRpm": op.spindle_rpm, "coolant": !op.coolant.is_off(), "coolantMode": op.coolant.key(), "moves": moves,
     });
+    if let (Some(t), Some(map)) = (tilt, value.as_object_mut()) {
+        map.insert("tilt".into(), t);
+    }
     // A turning operation: how its spindle runs. Cutting speed in m/min, and in the post's units (feet per minute for inch).
     if let (Some(l), Some(map)) = (&op.lathe, value.as_object_mut()) {
         let mut lathe = json!({"rpmLimit": l.rpm_limit});
@@ -238,6 +260,39 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         map.insert("lathe".into(), without_nulls(lathe));
     }
     serde_json::to_string(&value).map_err(|e| CamError::Invalid(e.to_string()))
+}
+
+/// A tilted work plane for the post's `onOrientation`: `changes` (the axes that turn, each `{ axis, degrees, direction, kind }`),
+/// `axes` (every axis in use with its angle), `reset` (the plane goes back to the setup's), `toolAxis`, the tilted plane's
+/// `x`, `y`, `z` axes, its `origin` and the `pivot` (lengths in the post's units), all in setup coordinates. Only when the
+/// operation or the one before is tilted; `None` otherwise.
+fn tilt_json(op: &Operation, before: Option<&solidcraft_machining::Orientation>, per: f64) -> Result<Option<Value>, CamError> {
+    if let Some(o) = &op.orientation {
+        o.validate()?;
+    }
+    if op.orientation.is_none() && before.is_none() {
+        return Ok(None);
+    }
+    let changes = solidcraft_machining::Orientation::changes(before, op.orientation.as_ref());
+    let axis = |a: &solidcraft_machining::TiltAxis| {
+        json!({"axis": a.name, "degrees": a.degrees, "direction": a.direction, "kind": match a.kind {
+            solidcraft_machining::RotaryKind::Table => "table",
+            solidcraft_machining::RotaryKind::Head => "head",
+        }})
+    };
+    let v = |p: [f64; 3]| json!({"x": p[0] / per, "y": p[1] / per, "z": p[2] / per});
+    let dir = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+    let mut out = json!({"changes": changes.iter().map(axis).collect::<Vec<_>>(), "reset": op.orientation.is_none()});
+    if let (Some(o), Some(map)) = (&op.orientation, out.as_object_mut()) {
+        map.insert("axes".into(), json!(o.axes.iter().map(axis).collect::<Vec<_>>()));
+        map.insert("toolAxis".into(), dir(o.tool_axis));
+        map.insert("x".into(), dir(o.frame[0]));
+        map.insert("y".into(), dir(o.frame[1]));
+        map.insert("z".into(), dir(o.frame[2]));
+        map.insert("origin".into(), v(o.origin));
+        map.insert("pivot".into(), v(o.pivot));
+    }
+    Ok(Some(out))
 }
 
 /// The operation's canned cycles for the post's `onCycle`: lengths in the post's units, and
@@ -295,6 +350,11 @@ pub(crate) fn encode(
             return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed (G96)", m.name)));
         }
     }
+    if let (true, Some(m)) = (program.tilts(), machine) {
+        if !m.rotary.can_tilt() {
+            return Err(CamError::Unsupported(format!("machine `{}` has no rotary axes set up for a tilted work plane (3+2)", m.name)));
+        }
+    }
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
     let mut prog = json!({
         "name": program.name, "comment": program.comment, "workOffset": offset, "operationCount": program.operations.len(),
@@ -308,8 +368,10 @@ pub(crate) fn encode(
     sandbox.set_text("__prog", &prog.to_string())?;
     sandbox.run("post script", "__host.begin(__cfg, __prog)")?;
     let mut previous = None;
+    let mut before: Option<&solidcraft_machining::Orientation> = None;
     for (index, op) in program.operations.iter().enumerate() {
-        let json = operation_json(index, op, previous, per)?;
+        let json = operation_json(index, op, previous, before, per)?;
+        before = op.orientation.as_ref();
         sandbox.set_text("__op", &json)?;
         sandbox.run("post script", "__host.operation(__op)")?;
         previous = Some(op.tool.number);

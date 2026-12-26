@@ -39,7 +39,7 @@ fn cut(bottom: f64, stepdown: f64) -> Cut {
 }
 
 fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
-    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new(), lathe: None }
+    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new(), lathe: None, orientation: None }
 }
 
 /// A contour round a plate with a round island (true arcs) and a pocket, two tools.
@@ -961,8 +961,8 @@ fn turning_program() -> Program {
         comment: String::new(),
         work_offset: Some(1),
         operations: vec![
-            Operation { name: "Schruppen".into(), tool: turn_tool(1, 1), spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))) },
-            Operation { name: "Gewinde".into(), tool: turn_tool(3, 3), spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()) },
+            Operation { name: "Schruppen".into(), tool: turn_tool(1, 1), spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))), orientation: None },
+            Operation { name: "Gewinde".into(), tool: turn_tool(3, 3), spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()), orientation: None },
         ],
     }
 }
@@ -1126,6 +1126,7 @@ fn driven_program(plan: &solidcraft_machining::turn_driven::DrivenPlan, tool: &T
             path: plan.path.clone(),
             cycles: Vec::new(),
             lathe: Some(LatheSpindle::driven(plan.work)),
+            orientation: None,
         }],
     }
 }
@@ -1207,5 +1208,90 @@ fn a_post_without_the_driven_events_refuses_a_driven_operation_and_a_milling_pos
     assert!(e.contains("onDrivenStart"), "{e}");
     for name in SHIPPED {
         assert!(bundled(name).encode(&program).is_err(), "{name}");
+    }
+}
+
+/// A flat operation, a tilted one (an A table at -90 degrees) and a flat one again.
+fn tilted_program() -> Program {
+    use solidcraft_machining::{AxisDirection, Orientation, RotaryAxis, RotaryKind};
+    let axis = RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: -120.0, max: 120.0, offset: [0.0; 3] };
+    let tilt = Orientation::build(&[axis], &[-90.0], [0.0; 3]).unwrap();
+    let side = |name: &str, z: f64, orientation: Option<Orientation>| {
+        let path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: Vec3::new(5.0, 6.0, 10.0) },
+                Move::Feed { to: Vec3::new(5.0, 6.0, z), feed: 300.0 },
+                Move::Feed { to: Vec3::new(25.0, 6.0, z), feed: 300.0 },
+                Move::Rapid { to: Vec3::new(25.0, 6.0, 10.0) },
+            ],
+        };
+        Operation { orientation, ..op(name, tool(1, 6.0), false, path) }
+    };
+    Program { comment: String::new(), name: "tilt".into(), work_offset: None, operations: vec![side("flat", -1.0, None), side("side", -2.0, Some(tilt)), side("flat again", -3.0, None)] }
+}
+
+/// A machine with an A table, the way a post sees it.
+fn a_table_machine() -> solidcraft_machining::Machine {
+    use solidcraft_machining::{AxisDirection, RotaryAxis, RotaryCaps, RotaryKind};
+    let mut machine = solidcraft_machining::Machine::new("mini", "Minimill");
+    machine.rotary = RotaryCaps {
+        positioned: true,
+        fourth: true,
+        simultaneous: false,
+        axes: vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: -120.0, max: 120.0, offset: [0.0; 3] }],
+    };
+    machine
+}
+
+/// `onOrientation` is called before the moves of a tilted operation and again when it goes back to 0, with the
+/// derived frame; a post without it refuses the program, and so does a machine without rotary axes.
+#[test]
+fn a_tilted_operation_calls_on_orientation_and_a_post_without_it_refuses() {
+    let program = tilted_program();
+    let post = load(
+        r#"
+        function onOrientation(o, op) {
+          block("(TILT", op.name, o.reset ? "reset" : "set", ")");
+          o.changes.forEach(function (c) { block("A", c.axis, fmt(c.degrees), c.direction, c.kind); });
+          if (!o.reset) { block("(AXIS", String(Math.round(o.toolAxis.x)), String(Math.round(o.toolAxis.y)), String(Math.round(o.toolAxis.z)), ")"); }
+        }"#,
+    );
+    let text = post.encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap().text;
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no `{needle}` in\n{text}"));
+    // A=-90 about +X: the tool axis is +Y (derived in kinematics.rs).
+    assert!(lines[at("(AXIS")].contains("0 1 0"), "{text}");
+    assert!(at("(TILT side set") < at("(AXIS") && at("(AXIS") < at("(TILT flat again reset"), "{text}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("(TILT")).count(), 2, "an untilted first operation calls nothing\n{text}");
+    assert!(lines[at("(TILT flat again")..].iter().any(|l| l.starts_with("A A") && l.contains("table")), "{text}");
+
+    let e = load("").encode(&program).unwrap_err().to_string();
+    assert!(e.contains("onOrientation"), "{e}");
+    let e = post.encode_for(&program, Some(&solidcraft_machining::Machine::new("flat", "Flat")), &Map::new()).unwrap_err().to_string();
+    assert!(e.contains("rotary"), "{e}");
+}
+
+/// The shipped LinuxCNC and Haas posts write the angle as an axis word with a retract first, and the read-back
+/// accepts it, rejects a changed angle, and rejects a missing one.
+#[test]
+fn the_shipped_posts_write_the_angle_and_the_readback_checks_it() {
+    let program = tilted_program();
+    for name in ["linuxcnc", "haas"] {
+        let post = bundled(name);
+        let text = post.encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap().text;
+        let lines: Vec<&str> = text.lines().collect();
+        let set = lines.iter().position(|l| l.contains("A-90")).unwrap_or_else(|| panic!("{name}: no A-90 in\n{text}"));
+        assert!(lines[..set].iter().rev().take(3).any(|l| l.contains("G53")), "{name}: retract before turning\n{text}");
+        assert!(lines[set..].iter().any(|l| l.contains('A') && l.contains("G0") && !l.contains("-90")), "{name}: back to 0\n{text}");
+        let rb = readback(&text, &program, &post.readback_post()).unwrap();
+        assert!(rb.within(), "{name}: {rb:?}");
+        let wrong = text.replace("A-90", "A-80");
+        assert!(!readback(&wrong, &program, &post.readback_post()).unwrap().within(), "{name}: a changed angle must not pass");
+        let missing = text.replace("A-90", "(A)");
+        assert!(!readback(&missing, &program, &post.readback_post()).unwrap().within(), "{name}: a missing angle must not pass");
+        // An untilted program is written as before.
+        let mut flat = tilted_program();
+        flat.operations.retain(|o| o.orientation.is_none());
+        assert!(!post.encode(&flat).unwrap().text.contains("A-90"), "{name}");
     }
 }

@@ -35,6 +35,8 @@ pub(crate) struct Draft {
     technologies: Technologies,
     /// What a lathe can do besides turning; shown and saved only with the turning technology.
     lathe: LatheDraft,
+    /// What a mill can do with rotary axes (3+2, 4th axis, 5 axes) and the axes; shown and saved only with the milling technology.
+    tilt: TiltDraft,
 }
 
 /// The lathe capabilities as they are typed: flags, and numbers as text until they are saved.
@@ -95,6 +97,92 @@ impl LatheDraft {
     }
 }
 
+/// The rotary axes of a mill as they are typed: the three abilities, and one row per axis (two at most),
+/// listed from the workpiece to the tool.
+#[derive(Clone, Debug, Default)]
+struct TiltDraft {
+    /// 3+2 positioned, 4th axis, 5 axes simultaneous.
+    flags: [bool; 3],
+    axes: Vec<AxisDraft>,
+}
+
+/// One rotary axis as it is typed.
+#[derive(Clone, Debug, Default)]
+struct AxisDraft {
+    /// An index into [`AXES`].
+    name: usize,
+    /// An index into [`DIRECTIONS`].
+    direction: usize,
+    /// An index into table, head.
+    head: usize,
+    min: String,
+    max: String,
+    offset: [String; 3],
+}
+
+/// The abilities in the order of [`TiltDraft::flags`]: the keys of the machine file and the words of the editor.
+const TILT_FLAGS: [(&str, &str); 3] = [
+    ("positioned", "manufacture.machines.rotary_positioned"),
+    ("fourth", "manufacture.machines.rotary_fourth"),
+    ("simultaneous", "manufacture.machines.rotary_simultaneous"),
+];
+
+/// The directions an axis turns about, as the machine file names them.
+const DIRECTIONS: [&str; 6] = ["x", "-x", "y", "-y", "z", "-z"];
+
+impl TiltDraft {
+    fn of(rotary: &Value) -> TiltDraft {
+        let number = |v: &Value| v.as_f64().map(|x| ((x * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default();
+        TiltDraft {
+            flags: TILT_FLAGS.map(|(key, _)| rotary[key].as_bool().unwrap_or(false)),
+            axes: rotary["axes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(solidcraft_machining::MAX_ROTARY_AXES)
+                .map(|a| AxisDraft {
+                    name: AXES.iter().position(|n| a["name"].as_str() == Some(*n)).unwrap_or(0),
+                    direction: DIRECTIONS.iter().position(|d| a["direction"].as_str() == Some(*d)).unwrap_or(0),
+                    head: usize::from(a["kind"].as_str() == Some("head")),
+                    min: number(&a["min"]),
+                    max: number(&a["max"]),
+                    offset: [number(&a["offset"][0]), number(&a["offset"][1]), number(&a["offset"][2])],
+                })
+                .collect(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.flags.iter().any(|f| *f)
+    }
+
+    /// The `rotary` parameter, or what is wrong with the typed numbers.
+    fn params(&self, app: &SolveApp) -> Result<Value, String> {
+        let parse = |text: &str, what: &str| -> Result<Option<f64>, String> {
+            if text.trim().is_empty() {
+                return Ok(None);
+            }
+            crate::dialogs_manufacture::number(text).map(Some).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+        };
+        let mut axes = Vec::new();
+        for a in &self.axes {
+            let mut axis = json!({"name": AXES.get(a.name).copied().unwrap_or("A"), "direction": DIRECTIONS.get(a.direction).copied().unwrap_or("x"), "kind": if a.head == 1 { "head" } else { "table" }});
+            if let Some(v) = parse(&a.min, tr!(app, "manufacture.machines.rotary_min"))? {
+                axis["min"] = json!(v);
+            }
+            if let Some(v) = parse(&a.max, tr!(app, "manufacture.machines.rotary_max"))? {
+                axis["max"] = json!(v);
+            }
+            let offset: Vec<Option<f64>> = a.offset.iter().map(|o| parse(o, tr!(app, "manufacture.machines.rotary_offset"))).collect::<Result<_, _>>()?;
+            if offset.iter().any(Option::is_some) {
+                axis["offset"] = json!(offset.iter().map(|o| o.unwrap_or(0.0)).collect::<Vec<_>>());
+            }
+            axes.push(axis);
+        }
+        Ok(json!({"positioned": self.flags[0], "fourth": self.flags[1], "simultaneous": self.flags[2], "axes": axes}))
+    }
+}
+
 fn text(machine: &Value, key: &str) -> String {
     machine[key].as_f64().map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
 }
@@ -146,6 +234,7 @@ impl Draft {
             technologies: serde_json::from_value(machine["technologies"].clone()).unwrap_or_default(),
             // Absent means none of it.
             lathe: LatheDraft::of(&machine["lathe"]),
+            tilt: TiltDraft::of(&machine["rotary"]),
         }
     }
 
@@ -163,6 +252,13 @@ impl Draft {
         // The lathe's capabilities belong to a machine that turns; without the technology none are saved.
         if self.technologies.turning {
             params["lathe"] = self.lathe.params(app)?;
+        }
+        // The rotary axes belong to a mill. The old list of axis names follows the described axes.
+        if self.technologies.milling && self.tilt.any() {
+            params["rotary"] = self.tilt.params(app)?;
+            if !self.tilt.axes.is_empty() {
+                params["rotary_axes"] = json!(self.tilt.axes.iter().filter_map(|a| AXES.get(a.name).copied()).collect::<Vec<_>>());
+            }
         }
         for (key, value, what) in [
             ("travel_x", &self.travel[0], "manufacture.travel_x"),
@@ -469,13 +565,65 @@ fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
     ui_kit::text_row(ui, tr!(app, "manufacture.travel_x"), &mut d.travel[0], "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.travel_y"), &mut d.travel[1], "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.travel_z"), &mut d.travel[2], "mm");
-    ui_kit::row(ui, tr!(app, "manufacture.rotary_axes"), |ui| {
-        for (axis, on) in AXES.iter().zip(d.rotary.iter_mut()) {
-            ui_kit::checkbox(ui, axis, on);
-        }
-    });
+    if d.technologies.milling {
+        tilt_rows(app, ui, &mut d.tilt);
+    } else {
+        ui_kit::row(ui, tr!(app, "manufacture.rotary_axes"), |ui| {
+            for (axis, on) in AXES.iter().zip(d.rotary.iter_mut()) {
+                ui_kit::checkbox(ui, axis, on);
+            }
+        });
+    }
     if d.technologies.turning {
         lathe_rows(app, ui, &mut d.lathe);
+    }
+}
+
+/// What a mill can do with rotary axes: a checkbox for each ability; the axes (name, direction, table or
+/// head, travel, offset) appear once one is ticked.
+fn tilt_rows(app: &SolveApp, ui: &mut egui::Ui, r: &mut TiltDraft) {
+    ui.separator();
+    ui.strong(tr!(app, "manufacture.machines.rotary"));
+    ui.weak(tr!(app, "manufacture.machines.rotary_help"));
+    ui_kit::row(ui, tr!(app, "manufacture.machines.rotary_abilities"), |ui| {
+        ui.vertical(|ui| {
+            for ((_, label), on) in TILT_FLAGS.iter().zip(r.flags.iter_mut()) {
+                ui_kit::checkbox(ui, app.tr_by_id(label), on);
+            }
+        });
+    });
+    if !r.any() {
+        return;
+    }
+    // A 4th axis is one axis; two axes make 5.
+    let most = if r.flags[0] || r.flags[2] { solidcraft_machining::MAX_ROTARY_AXES } else { 1 };
+    r.axes.truncate(solidcraft_machining::MAX_ROTARY_AXES);
+    if r.axes.is_empty() {
+        r.axes.push(AxisDraft { max: "360".into(), min: "-360".into(), ..AxisDraft::default() });
+    }
+    let names = ["A", "B", "C"];
+    let directions = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
+    let kinds = [tr!(app, "manufacture.machines.rotary_table"), tr!(app, "manufacture.machines.rotary_head")];
+    let mut remove = None;
+    for (i, a) in r.axes.iter_mut().enumerate() {
+        ui.strong(tr!(app, "manufacture.machines.rotary_axis", number = &(i + 1).to_string()));
+        ui_kit::choice_row(ui, tr!(app, "manufacture.machines.rotary_name"), &format!("manufacture_rotary_name_{i}"), &mut a.name, &names);
+        ui_kit::choice_row(ui, tr!(app, "manufacture.machines.rotary_direction"), &format!("manufacture_rotary_direction_{i}"), &mut a.direction, &directions);
+        ui_kit::choice_row(ui, tr!(app, "manufacture.machines.rotary_kind"), &format!("manufacture_rotary_kind_{i}"), &mut a.head, &kinds);
+        ui_kit::text_row(ui, tr!(app, "manufacture.machines.rotary_min"), &mut a.min, "deg");
+        ui_kit::text_row(ui, tr!(app, "manufacture.machines.rotary_max"), &mut a.max, "deg");
+        for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
+            ui_kit::text_row(ui, &format!("{} {axis}", tr!(app, "manufacture.machines.rotary_offset")), &mut a.offset[k], "mm");
+        }
+        if i > 0 && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_remove"), Button::Enabled(true)).clicked() {
+            remove = Some(i);
+        }
+    }
+    if let Some(i) = remove {
+        r.axes.remove(i);
+    }
+    if r.axes.len() < most && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_add"), Button::Enabled(true)).clicked() {
+        r.axes.push(AxisDraft { name: 2, direction: 4, max: "360".into(), min: "-360".into(), ..AxisDraft::default() });
     }
 }
 

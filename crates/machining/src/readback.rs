@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use cad_values::Vec3;
 use solidcraft_geom::prelude::*;
 
-use crate::gcode::parse;
+use crate::gcode::{AngleMark, parse_marked};
 use crate::gcode_turn::{Spin, parse_turn};
 use crate::path::{CompMode, Move, Toolpath};
 use crate::post::Post;
@@ -44,6 +44,47 @@ impl Readback {
     }
 }
 
+/// Whether the rotary angles in the code are the program's: in force when each operation's first move is
+/// made, and not changed inside it. A post that does not write angle words (`angle_words` off) is not checked.
+fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
+    let words = post.rotary.as_ref().is_none_or(|r| r.angle_words);
+    if !words {
+        return true;
+    }
+    let (mut at, mut next): ([f64; 3], usize) = ([0.0; 3], 0);
+    let mut start = 0usize;
+    // The angles written up to and including the marks at move index `index`.
+    let mut advance = |upto: usize, at: &mut [f64; 3]| {
+        while let Some(m) = marks.get(next).filter(|m| m.moves <= upto) {
+            for (slot, v) in at.iter_mut().zip(m.angles) {
+                if let Some(v) = v {
+                    *slot = v;
+                }
+            }
+            next += 1;
+        }
+    };
+    const TOLERANCE: f64 = 0.0051;
+    for op in &program.operations {
+        let count = op.path.moves.len();
+        if count == 0 {
+            continue;
+        }
+        advance(start, &mut at);
+        let wanted: [f64; 3] = ["A", "B", "C"].map(|n| op.orientation.as_ref().map_or(0.0, |o| o.angle(n)));
+        if at.iter().zip(wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
+            return false;
+        }
+        // Nothing changes an angle between the first and the last move of the operation.
+        advance(start + count - 1, &mut at);
+        if at.iter().zip(wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
+            return false;
+        }
+        start += count;
+    }
+    true
+}
+
 /// The largest distance between a written and a planned cutting move that `post`'s precision
 /// accounts for (mm): half the last written digit on each of the three axes, for an arc's end
 /// and its centre (whose rounding can change the radius by both); the chord error of arcs
@@ -59,7 +100,8 @@ pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> 
     if program.turns() {
         return readback_turn(text, program, post);
     }
-    let written = Toolpath { moves: parse(text)? };
+    let mut marks: Vec<AngleMark> = Vec::new();
+    let written = Toolpath { moves: parse_marked(text, Some(&mut marks))? };
     let planned = Toolpath { moves: program.operations.iter().flat_map(|op| op.path.moves.iter().copied()).collect() };
     let allowed = allowed_deviation(post);
     let reach = (allowed * 10.0).max(1.0);
@@ -70,6 +112,9 @@ pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> 
     // geometry check stays meaningful; the switching itself is checked here: the written
     // G41/G42/G40 must be the planned ones, in the same places in the sequence of moves.
     if !same_marks(&compensation_marks(&written), &compensation_marks(&planned), allowed) {
+        max_deviation = reach;
+    }
+    if !tilts_match(program, post, &marks) {
         max_deviation = reach;
     }
     let (ws, ps) = (written.stats(), planned.stats());

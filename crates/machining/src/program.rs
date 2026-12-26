@@ -30,6 +30,104 @@ pub struct Operation {
     /// path is in (radius, 0, Z), its feeds are mm per revolution, and only a lathe post writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lathe: Option<LatheSpindle>,
+    /// A tilted work plane (3+2): the rotary angles the machine sets before this operation, and the plane
+    /// they give. `None`: the operation works in the setup's own plane, with every rotary axis at 0. The
+    /// path of a tilted operation is in the tilted plane's coordinates (see [`Orientation`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+}
+
+/// One rotary axis of a tilted work plane at its angle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TiltAxis {
+    /// The axis word: `A`, `B` or `C`.
+    pub name: String,
+    /// Its angle (degrees, ISO 841 sense, see [`crate::kinematics`]).
+    pub degrees: f64,
+    /// The axis' signed direction (unit vector, setup coordinates).
+    pub direction: [f64; 3],
+    pub kind: crate::machine::RotaryKind,
+}
+
+/// A tilted work plane, the design of 3+2 in the program: the setup's work frame turned by the rotary
+/// angles. The coordinates of the operation's moves are those of the tilted plane, **relative to
+/// the work zero**: they are what a machine whose rotary axes pass through [`Orientation::pivot`]
+/// is programmed with (the table or head turned by `axes`, the work zero unchanged), and what a
+/// control's tilted-plane function (`CYCLE800`, `G68.2`, `G254`...) takes with `origin`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Orientation {
+    /// The axes in the machine's chain order (workpiece to tool).
+    pub axes: Vec<TiltAxis>,
+    /// The tool axis in setup coordinates (the tilted plane's Z').
+    pub tool_axis: [f64; 3],
+    /// X', Y' and Z' of the tilted plane in setup coordinates.
+    pub frame: [[f64; 3]; 3],
+    /// The tilted plane's origin in setup coordinates (mm), relative to the work zero.
+    pub origin: [f64; 3],
+    /// The point the plane is turned about (setup coordinates, mm): where the rotary axes lie.
+    pub pivot: [f64; 3],
+}
+
+impl Orientation {
+    /// The tilted plane the machine's rotary `axes` (in chain order) make at `angles` (degrees, one per axis), turned
+    /// about `pivot` (setup coordinates, mm). The angles are checked against each axis' travel.
+    pub fn build(axes: &[crate::machine::RotaryAxis], angles: &[f64], pivot: [f64; 3]) -> Result<Orientation> {
+        let chain: Vec<crate::kinematics::ChainAxis> = axes.iter().map(|a| crate::kinematics::ChainAxis { direction: a.direction.vector(), min: a.min, max: a.max }).collect();
+        let names: Vec<&str> = axes.iter().map(|a| a.name.as_str()).collect();
+        let m = crate::kinematics::chain_rotation(&chain, angles)?;
+        crate::kinematics::check_travel(&chain, &names, angles)?;
+        if !pivot.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return crate::invalid("the point the plane turns about must be finite numbers");
+        }
+        Ok(Orientation {
+            axes: axes.iter().zip(angles).map(|(a, d)| TiltAxis { name: a.name.clone(), degrees: *d, direction: a.direction.vector(), kind: a.kind }).collect(),
+            tool_axis: crate::kinematics::column(&m, 2),
+            frame: [crate::kinematics::column(&m, 0), crate::kinematics::column(&m, 1), crate::kinematics::column(&m, 2)],
+            origin: crate::kinematics::origin_about(&m, pivot),
+            pivot,
+        })
+    }
+
+    /// The angle of axis `name`, 0 where this tilt does not use it.
+    pub fn angle(&self, name: &str) -> f64 {
+        self.axes.iter().find(|a| a.name == name).map_or(0.0, |a| a.degrees)
+    }
+
+    /// The axes that change when the machine goes from `prev` to `next` (`None` is every axis at 0),
+    /// each with its new angle, in a stable order (A, B, C). Empty: nothing to write.
+    pub fn changes(prev: Option<&Orientation>, next: Option<&Orientation>) -> Vec<TiltAxis> {
+        let mut out: Vec<TiltAxis> = Vec::new();
+        let mut take = |axis: &TiltAxis, new: f64| {
+            if (axis.degrees - new).abs() > 1.0e-6 && !out.iter().any(|a| a.name == axis.name) {
+                out.push(TiltAxis { degrees: new, ..axis.clone() });
+            }
+        };
+        if let Some(n) = next {
+            for axis in &n.axes {
+                take(&TiltAxis { degrees: prev.map_or(0.0, |p| p.angle(&axis.name)), ..axis.clone() }, axis.degrees);
+            }
+        }
+        if let Some(p) = prev {
+            for axis in &p.axes {
+                take(axis, next.map_or(0.0, |n| n.angle(&axis.name)));
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Finite numbers everywhere (a program from outside is checked before it is written).
+    pub fn validate(&self) -> Result<()> {
+        let finite = self.axes.iter().all(|a| a.degrees.is_finite() && a.direction.iter().all(|v| v.is_finite()))
+            && self.tool_axis.iter().chain(self.origin.iter()).chain(self.pivot.iter()).chain(self.frame.iter().flatten()).all(|v| v.is_finite());
+        if !finite || self.axes.is_empty() || self.axes.len() > crate::kinematics::MAX_CHAIN {
+            return Err(crate::CamError::Unsafe("a tilted work plane has 1 or 2 rotary axes and finite numbers".into()));
+        }
+        if self.axes.iter().any(|a| !crate::machine::ROTARY_AXES.contains(&a.name.as_str())) {
+            return Err(crate::CamError::Unsafe("a rotary axis is A, B or C".into()));
+        }
+        Ok(())
+    }
 }
 
 /// The spindle of a turning operation: constant surface speed (G96) or a fixed speed, and the limit
@@ -94,6 +192,11 @@ impl LatheSpindle {
 }
 
 impl Program {
+    /// Whether an operation works in a tilted plane (and so wants a post that sets rotary axes).
+    pub fn tilts(&self) -> bool {
+        self.operations.iter().any(|op| op.orientation.is_some())
+    }
+
     /// Whether the program has turning operations (and so wants a lathe post).
     pub fn turns(&self) -> bool {
         self.operations.iter().any(|op| op.lathe.is_some())

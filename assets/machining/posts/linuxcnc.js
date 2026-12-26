@@ -14,6 +14,9 @@ const post = {
   lineNumbers: null,                   // or { start: 10, step: 10 } for N numbers
   comment: { open: "(", close: ")" },  // LinuxCNC comments are in parentheses
   properties: {
+    // Before the rotary axes turn for a tilted operation (3+2): "g53z" retracts Z to the machine's Z zero
+    // (G53 G0 Z0), "none" writes nothing (a safe place is up to the program).
+    rotaryRetract: "g53z",
     // G43 H<tool>: apply the tool length from the tool table after a tool change.
     toolLengthComp: true,
     // What to do after the last operation: "none", or "g53z" (retract Z to the machine's Z
@@ -164,6 +167,23 @@ function onCompensation(c) {
   closeCycle();
   if (c.mode === "off") block("G40");
   else block(c.mode === "left" ? "G41" : "G42", "D" + c.d);
+}
+
+// A tilted work plane (3+2): the rotary axes turn before the operation. The moves that follow are in the
+// tilted plane relative to the work zero, which is what the machine runs when its rotary axes pass through
+// the point the operation turns about (the "pivot", by default the work zero): put the work zero on the axis.
+// `o.changes` lists the axes that turn (`{ axis, degrees }`), `o.reset` is true when the plane goes back to the
+// setup's. `retract` writes the safe way up first; the tool must be clear of the part and the table's turning
+// circle when it turns: SolidCraft does not check that. Written as axis words, so the read-back checks them.
+function onOrientation(o) {
+  closeCycle();
+  if (property("rotaryRetract") === "g53z") block("G53", "G0", "Z0");
+  block("G0", ...o.changes.map(function (a) { return a.axis + fmt(a.degrees, { decimals: 3 }); }));
+  // The controller's position is unchanged in X, Y and Z, but the next move states every axis.
+  motion.reset();
+  axis.x.reset();
+  axis.y.reset();
+  axis.z.reset();
 }
 
 function onOperationEnd() {

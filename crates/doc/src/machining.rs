@@ -189,6 +189,10 @@ pub struct CamSetup {
     /// holder's diameter. The same for every technology. Absent: not described.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workholding: Option<Workholding>,
+    /// The tilted work plane (3+2) the milling operations of this setup start from when they name none of their
+    /// own. Absent: the setup's own plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_orientation: Option<CamOrientation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<CamOperation>,
 }
@@ -258,6 +262,7 @@ impl CamSetup {
             machine_source: DataSource::Library,
             material_source: DataSource::Library,
             workholding: None,
+            default_orientation: None,
             operations: Vec::new(),
         }
     }
@@ -310,6 +315,9 @@ impl CamSetup {
             hold.validate().map_err(|e| DocError::Invalid(e.to_string()))?;
         }
         self.wcs.validate()?;
+        if let Some(o) = &self.default_orientation {
+            o.validate()?;
+        }
         for op in &self.operations {
             op.validate()?;
         }
@@ -1500,6 +1508,11 @@ pub struct CamCut {
     /// The roughness (Rz) asked of the wall of a contour; counts with `auto_feed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_rz: Option<Expr>,
+    /// The tilted work plane the operation works in (3+2). Absent: the setup's default
+    /// ([`CamSetup::default_orientation`]), else the setup's own plane. Kept here, with the other things every
+    /// milling operation has, so no operation kind needs a field of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<CamOrientation>,
 }
 
 /// Where the tool stands to the edge of a limit.
@@ -1722,6 +1735,7 @@ pub enum CamOperation {
     },
 }
 
+pub use crate::machining_tilt::*;
 pub use crate::machining_turn::*;
 
 static NO_MILLING: std::sync::LazyLock<(CamGeometry, CamCut)> =
@@ -1873,6 +1887,9 @@ impl CamOperation {
         let (Some(geometry), Some(cut)) = (self.geometry(), self.cut()) else { return Ok(()) };
         geometry.validate()?;
         cut.from.validate()?;
+        if let Some(o) = &cut.orientation {
+            o.validate()?;
+        }
         check_expr(&cut.clearance, "clearance")?;
         check_expr(&cut.retract, "retract")?;
         check_expr(&cut.top, "top")?;
@@ -2096,6 +2113,7 @@ pub fn default_cut(bottom: Expr, stepdown: Expr) -> CamCut {
         limit: None,
         auto_feed: false,
         wall_rz: None,
+        orientation: None,
     }
 }
 

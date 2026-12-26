@@ -230,6 +230,7 @@ fn program_of(plan: &DrivenPlan, tool: &Tool) -> Program {
             path: plan.path.clone(),
             cycles: Vec::new(),
             lathe: Some(LatheSpindle::driven(plan.work)),
+            orientation: None,
         }],
         work_offset: None,
     }

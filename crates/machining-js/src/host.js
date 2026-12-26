@@ -26,7 +26,7 @@
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onOrientation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -243,6 +243,7 @@
       properties: post.properties === undefined ? {} : post.properties,
       lathe: post.lathe === undefined ? null : post.lathe,
       feedDecimals: post.feedDecimals === undefined ? null : post.feedDecimals,
+      angleWords: post.angleWords === undefined ? null : post.angleWords,
       events: events,
     });
   }
@@ -336,6 +337,11 @@
       if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
       if (op.coolantMode !== "off") { call("onCoolant", true, op, op.coolantMode); }
       H.coolant = op.coolantMode;
+    }
+    if (op.tilt && op.tilt.changes.length) {
+      // A tilted work plane (3+2): the rotary axes turn before the operation's moves, and back to 0 after one.
+      need("onOrientation", "a tilted work plane (3+2): the post has to set the rotary axes");
+      H.ev.onOrientation(op.tilt, op);
     }
     var from = null;
     var nextCycle = 0;

@@ -1166,8 +1166,8 @@ fn stepped_program() -> Program {
         name: "Welle".into(),
         comment: String::new(),
         operations: vec![
-            Operation { name: "Schruppen".into(), tool: turn_tool, spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))) },
-            Operation { name: "Gewinde".into(), tool: thread_tool, spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()) },
+            Operation { name: "Schruppen".into(), tool: turn_tool, spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))), orientation: None },
+            Operation { name: "Gewinde".into(), tool: thread_tool, spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()), orientation: None },
         ],
         work_offset: Some(1),
     }

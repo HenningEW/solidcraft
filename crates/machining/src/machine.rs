@@ -95,6 +95,176 @@ impl LatheCaps {
     }
 }
 
+
+/// How a rotary axis of a mill is built: a table turns the workpiece, a head turns the tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotaryKind {
+    #[default]
+    Table,
+    Head,
+}
+
+/// The signed direction a rotary axis turns about (right-handed, ISO 841 sense; see
+/// [`crate::kinematics`]). `-X` is the axis of a machine whose A turns the other way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AxisDirection {
+    #[default]
+    #[serde(rename = "x")]
+    X,
+    #[serde(rename = "-x")]
+    NegX,
+    #[serde(rename = "y")]
+    Y,
+    #[serde(rename = "-y")]
+    NegY,
+    #[serde(rename = "z")]
+    Z,
+    #[serde(rename = "-z")]
+    NegZ,
+}
+
+impl AxisDirection {
+    pub const ALL: [AxisDirection; 6] = [AxisDirection::X, AxisDirection::NegX, AxisDirection::Y, AxisDirection::NegY, AxisDirection::Z, AxisDirection::NegZ];
+
+    pub fn vector(self) -> [f64; 3] {
+        match self {
+            AxisDirection::X => [1.0, 0.0, 0.0],
+            AxisDirection::NegX => [-1.0, 0.0, 0.0],
+            AxisDirection::Y => [0.0, 1.0, 0.0],
+            AxisDirection::NegY => [0.0, -1.0, 0.0],
+            AxisDirection::Z => [0.0, 0.0, 1.0],
+            AxisDirection::NegZ => [0.0, 0.0, -1.0],
+        }
+    }
+
+    /// `X`, `-X`, ...
+    pub fn label(self) -> &'static str {
+        match self {
+            AxisDirection::X => "X",
+            AxisDirection::NegX => "-X",
+            AxisDirection::Y => "Y",
+            AxisDirection::NegY => "-Y",
+            AxisDirection::Z => "Z",
+            AxisDirection::NegZ => "-Z",
+        }
+    }
+
+    fn line(self) -> u8 {
+        match self {
+            AxisDirection::X | AxisDirection::NegX => 0,
+            AxisDirection::Y | AxisDirection::NegY => 1,
+            AxisDirection::Z | AxisDirection::NegZ => 2,
+        }
+    }
+}
+
+fn full_turn_min() -> f64 {
+    -360.0
+}
+
+fn full_turn_max() -> f64 {
+    360.0
+}
+
+/// One rotary axis of a mill.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RotaryAxis {
+    /// The word the control calls it: `A`, `B` or `C`.
+    pub name: String,
+    pub direction: AxisDirection,
+    pub kind: RotaryKind,
+    /// Least and greatest angle (degrees).
+    #[serde(default = "full_turn_min")]
+    pub min: f64,
+    #[serde(default = "full_turn_max")]
+    pub max: f64,
+    /// Where the axis lies relative to the work zero of the machine's reference (mm, X, Y, Z): a
+    /// note for posts (the plane's rotation point); SolidCraft's own 3+2 turns about the point the
+    /// operation names (default the work zero).
+    pub offset: [f64; 3],
+}
+
+impl Default for RotaryAxis {
+    fn default() -> Self {
+        RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: full_turn_min(), max: full_turn_max(), offset: [0.0; 3] }
+    }
+}
+
+/// Most rotary axes of one machine (5-axis machines have two).
+pub const MAX_ROTARY_AXES: usize = 2;
+
+/// What a mill can do with rotary axes. Everything is off by default, and a machine file without
+/// it reads as a 3-axis machine. The axes are listed **from the workpiece to the tool** (see
+/// [`crate::kinematics`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RotaryCaps {
+    /// 3+2: the axes are positioned (and clamped) between cuts.
+    pub positioned: bool,
+    /// A 4th axis (one rotary axis).
+    pub fourth: bool,
+    /// Two rotary axes move together with the linear ones.
+    pub simultaneous: bool,
+    pub axes: Vec<RotaryAxis>,
+}
+
+impl RotaryCaps {
+    pub fn is_default(&self) -> bool {
+        *self == RotaryCaps::default()
+    }
+
+    /// Whether a tilted work plane can be set up (an axis and a capability that positions it).
+    pub fn can_tilt(&self) -> bool {
+        !self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous)
+    }
+
+    /// The axes as a kinematic chain.
+    pub fn chain(&self) -> Vec<crate::kinematics::ChainAxis> {
+        self.axes.iter().map(|a| crate::kinematics::ChainAxis { direction: a.direction.vector(), min: a.min, max: a.max }).collect()
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.axes.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.axes.len() > MAX_ROTARY_AXES {
+            return invalid(format!("a machine has at most {MAX_ROTARY_AXES} rotary axes"));
+        }
+        if !self.axes.is_empty() && !(self.positioned || self.fourth || self.simultaneous) {
+            return invalid("rotary axes need at least one of 3+2, 4th axis or 5 axes simultaneous");
+        }
+        if self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous) {
+            return invalid("3+2, 4th axis and 5 axes need rotary axes: describe them");
+        }
+        if self.simultaneous && self.axes.len() < 2 {
+            return invalid("5 axes simultaneous needs two rotary axes");
+        }
+        for (i, axis) in self.axes.iter().enumerate() {
+            if !ROTARY_AXES.contains(&axis.name.as_str()) {
+                return invalid(format!("unknown rotary axis `{}` (A, B, C)", axis.name));
+            }
+            if self.axes[..i].iter().any(|o| o.name == axis.name) {
+                return invalid(format!("rotary axis {} appears twice", axis.name));
+            }
+            if !(axis.min.is_finite() && axis.max.is_finite() && axis.min <= axis.max && axis.min >= -3600.0 && axis.max <= 3600.0) {
+                return invalid(format!("axis {}: the travel is a least and a greatest angle in degrees (-3600 to 3600)", axis.name));
+            }
+            if !axis.offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+                return invalid(format!("axis {}: the offset must be finite numbers", axis.name));
+            }
+        }
+        if let [a, b] = self.axes.as_slice()
+            && a.direction.line() == b.direction.line()
+        {
+            return invalid("the two rotary axes must turn about different directions");
+        }
+        Ok(())
+    }
+}
+
 /// One machine: what it is, which post writes its code, and what it can do.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -138,6 +308,10 @@ pub struct Machine {
     /// constant surface speed, turrets and their stations). A file without it has none of it.
     #[serde(skip_serializing_if = "LatheCaps::is_default")]
     pub lathe: LatheCaps,
+    /// Rotary axes of a mill (3+2, 4th axis, 5 axes): which, how built, their travel. A file
+    /// without it has none.
+    #[serde(skip_serializing_if = "RotaryCaps::is_default")]
+    pub rotary: RotaryCaps,
 }
 
 /// A name that can be a file name stem or a key: no separators, no dots, not empty.
@@ -153,11 +327,17 @@ impl Machine {
 
     /// `3`, `3+1 (A)`, `3+2 (A, C)`: the axes in words.
     pub fn axes_label(&self) -> String {
-        if self.rotary_axes.is_empty() {
+        let names = self.axis_names();
+        if names.is_empty() {
             "3".into()
         } else {
-            format!("3+{} ({})", self.rotary_axes.len(), self.rotary_axes.join(", "))
+            format!("3+{} ({})", names.len(), names.join(", "))
         }
+    }
+
+    /// The rotary axes' names: the described axes' (`rotary`), else the plain list `rotary_axes`.
+    pub fn axis_names(&self) -> Vec<String> {
+        if self.rotary.axes.is_empty() { self.rotary_axes.clone() } else { self.rotary.axes.iter().map(|a| a.name.clone()).collect() }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -211,6 +391,10 @@ impl Machine {
             return invalid("a machine supports at least one technology");
         }
         self.lathe.validate()?;
+        self.rotary.validate()?;
+        if self.rotary.can_tilt() && !self.technologies.milling {
+            return invalid("rotary axes for tilting are for a milling machine");
+        }
         if self.tool_positions > 999 {
             return invalid("a tool changer has at most 999 positions");
         }

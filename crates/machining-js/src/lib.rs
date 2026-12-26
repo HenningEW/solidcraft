@@ -44,6 +44,7 @@
 //! | `onCoolant(on, op, mode)` | when the operation's coolant differs from the current state (a change of kind switches the old one off first); `mode` is the kind being switched: `"water"`, `"water_through"`, `"air"`, `"air_through"`, `"high_pressure"` or `"high_pressure_through"`; and with `on == false` before a tool change and at program end |
 //! | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 //! | `onDwell(seconds)` | for each dwell |
+//! | `onOrientation(o, op)` | before the moves of an operation whose rotary angles differ from the one before (a tilted work plane, 3+2), and back to 0 after one; see the README; without it a program with a tilted operation is refused |
 //! | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41), "right" (G42) or "off" (G40), d: tool number, from }`; without it the program is refused |
 //! | `onSpindleReverse(reverse, op)` | in a tap written as single blocks (an operation that asks for no canned cycles), before the move out of the hole with `reverse == true` and after it with `false`; without it such a program is refused |
 //! | `onCycle(cycle)` | for each drilling cycle (hole), instead of its plain moves, when the post defines it and does not return `false`; see below |
@@ -109,7 +110,7 @@ mod info;
 mod run;
 
 use serde_json::{Map, Value};
-use solidcraft_machining::{CamError, LathePost, MachineCode, MachineOutput, Post, Program};
+use solidcraft_machining::{CamError, LathePost, MachineCode, MachineOutput, Post, Program, RotaryPost};
 
 pub use info::{CommentDelimiters, PostInfo};
 
@@ -217,6 +218,9 @@ impl JsPost {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             post.lathe = Some(LathePost { diameter, feed_decimals: self.info.feed_decimals, ..LathePost::fanuc() });
+        }
+        if self.info.orientation_event {
+            post.rotary = Some(RotaryPost { angle_words: self.info.angle_words, ..RotaryPost::rs274() });
         }
         post
     }

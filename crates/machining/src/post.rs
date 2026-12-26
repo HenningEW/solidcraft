@@ -106,6 +106,62 @@ pub struct Post {
     /// carry [`crate::LatheSpindle`]), `None` for a milling post, which refuses them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lathe: Option<LathePost>,
+    /// How a tilted work plane (3+2) is written: `Some` for a post that sets rotary axes, `None` for
+    /// one that does not, which refuses a program with a tilted operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotary: Option<RotaryPost>,
+}
+
+/// How a post sets the rotary axes before a tilted operation. The templates may use `{angles}` (the
+/// words of the axes that change: `A-90` or `A90 C180`), `{a}`, `{b}` and `{c}` (the word of that axis alone, or
+/// empty when it does not change) besides the usual placeholders. `retract` is written first, with the
+/// tool where the previous operation left it, then `position`; the next operation's path starts with
+/// its own rapid moves in the tilted plane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RotaryPost {
+    /// Written before the axes turn: take the tool to a place where turning is safe (`G53 G0 Z0`).
+    pub retract: Vec<String>,
+    /// Written to turn the axes: `G0 {angles}`.
+    pub position: Vec<String>,
+    /// Whether the angles appear in the code as axis words `A90`, so the read-back can check them. A post that
+    /// sets the plane some other way (a cycle with its own parameters) says `false` and is not checked for its angles.
+    #[serde(default = "yes")]
+    pub angle_words: bool,
+    /// Decimals of an angle (0 to 6).
+    #[serde(default = "default_angle_decimals")]
+    pub decimals: u8,
+}
+
+fn default_angle_decimals() -> u8 {
+    3
+}
+
+impl RotaryPost {
+    /// Axis words on a `G0` block after a retract to machine Z 0 (`G53 G0 Z0`, the NIST way).
+    pub fn rs274() -> RotaryPost {
+        RotaryPost { retract: lines(&["G53 G0 Z0"]), position: lines(&["G0 {angles}"]), angle_words: true, decimals: 3 }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.decimals > 6 {
+            return invalid("a post writes at most 6 decimals for an angle");
+        }
+        for block in [&self.retract, &self.position] {
+            if block.len() > MAX_TEMPLATE_LINES {
+                return Err(CamError::TooLarge(format!("a post template has more than {MAX_TEMPLATE_LINES} lines")));
+            }
+            for line in block {
+                if line.len() > MAX_TEMPLATE_LEN || line.chars().any(char::is_control) {
+                    return invalid("a post template line is too long or has control characters");
+                }
+                fill(line, &Values::default())?;
+            }
+        }
+        if self.position.is_empty() {
+            return invalid("a post that sets rotary axes needs a position template");
+        }
+        Ok(())
+    }
 }
 
 /// How a lathe post writes its programs: plane G18 (X across, Z along the spindle), feed per
@@ -287,6 +343,7 @@ impl Post {
             dwell: default_dwell(),
             cutter_compensation: true,
             lathe: None,
+            rotary: None,
         }
     }
 
@@ -338,6 +395,9 @@ impl Post {
         if let Some(lathe) = &self.lathe {
             lathe.validate()?;
         }
+        if let Some(rotary) = &self.rotary {
+            rotary.validate()?;
+        }
         for block in [&self.header, &self.tool_change, &self.spindle_on, &self.spindle_off, &self.coolant_on, &self.coolant_off, &self.footer] {
             if block.len() > MAX_TEMPLATE_LINES {
                 return Err(CamError::TooLarge(format!("a post template has more than {MAX_TEMPLATE_LINES} lines")));
@@ -365,6 +425,10 @@ pub(crate) struct Values {
     pub rpm: String,
     pub seconds: String,
     pub milliseconds: String,
+    pub angles: String,
+    pub a: String,
+    pub b: String,
+    pub c: String,
 }
 
 /// `line` with its placeholders replaced.
@@ -385,6 +449,10 @@ pub(crate) fn fill(line: &str, v: &Values) -> Result<String> {
             "rpm" => &v.rpm,
             "seconds" => &v.seconds,
             "milliseconds" => &v.milliseconds,
+            "angles" => &v.angles,
+            "a" => &v.a,
+            "b" => &v.b,
+            "c" => &v.c,
             other => return invalid(format!("post template `{line}`: unknown placeholder `{{{other}}}`")),
         });
         rest = tail.strip_prefix('}').unwrap_or(tail);

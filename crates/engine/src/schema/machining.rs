@@ -188,6 +188,49 @@ pub struct MachinesSaveParams {
     /// What a lathe can do besides turning; only meaningful with `technologies.turning`. Default: none of it.
     #[serde(default)]
     pub lathe: Option<LatheParams>,
+    /// What a mill can do with rotary axes (3+2, 4th axis, 5 axes); default none: a 3-axis machine.
+    #[serde(default)]
+    pub rotary: Option<RotaryParams>,
+}
+
+/// The rotary axes of a mill.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RotaryParams {
+    /// 3+2: the axes are positioned (and clamped) between cuts.
+    #[serde(default)]
+    pub positioned: bool,
+    /// A 4th axis (one rotary axis).
+    #[serde(default)]
+    pub fourth: bool,
+    /// Two rotary axes move together with the linear ones (5 axes).
+    #[serde(default)]
+    pub simultaneous: bool,
+    /// One or two axes, listed from the workpiece to the tool.
+    #[serde(default)]
+    pub axes: Vec<RotaryAxisParams>,
+}
+
+/// One rotary axis.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct RotaryAxisParams {
+    /// `A`, `B` or `C`.
+    pub name: String,
+    /// The direction it turns about, right-handed: `x`, `-x`, `y`, `-y`, `z` or `-z`.
+    pub direction: String,
+    /// `table` (turns the workpiece) or `head` (turns the tool). Default `table`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Least angle (degrees, default -360).
+    #[serde(default)]
+    pub min: Option<f64>,
+    /// Greatest angle (degrees, default 360).
+    #[serde(default)]
+    pub max: Option<f64>,
+    /// Where the axis lies relative to the work zero [x, y, z] (mm); a note for posts.
+    #[serde(default)]
+    pub offset: Option<[f64; 3]>,
 }
 
 /// What a turning machine can do beyond turning itself. Everything is off or unknown unless given.
@@ -654,6 +697,9 @@ pub struct ThreadOpParams {
     /// How far outside a boss the lead-in starts.
     #[serde(default)]
     pub lead_clearance: Option<LengthExpr>,
+    /// The tilted plane (3+2): `{angles?: {A: degrees}, face?: {body, at, name?}, solution?: 0|1, pivot?: [x, y, z], source?}`; null: none; omitted: the setup's default.
+    #[serde(default)]
+    pub orientation: Option<serde_json::Value>,
     /// The heights and feeds as one object, instead of the fields below.
     #[serde(default)]
     pub cut: Option<serde_json::Map<String, serde_json::Value>>,
@@ -1675,4 +1721,37 @@ pub struct TurnProfileResult {
     /// Faces that are not turned about the axis, with how far from it they reach.
     pub off_axis_faces: Vec<TurnOffFace>,
     pub warnings: Vec<String>,
+}
+
+/// The rotary angles that turn the tool along the outward normal of a face of the part.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OrientationFromFaceParams {
+    /// The setup whose machine and work frame the angles are for.
+    pub setup: String,
+    /// The body the face belongs to.
+    pub body: String,
+    /// A point on the face (model coordinates, mm).
+    pub at: [f64; 3],
+    /// The face's persistent name (found from `at` when omitted).
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What the rotary axes must do to face the tool along a face's normal.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OrientationFromFaceResult {
+    /// The face as an operation stores it (`{body, name, at}`).
+    pub face: serde_json::Value,
+    /// The face's outward normal in model coordinates.
+    pub normal: [f64; 3],
+    /// The same in the setup's work coordinates.
+    pub normal_in_setup: [f64; 3],
+    /// The ways to reach it: `{angles: [{axis, degrees}], within_limits, singular}`; empty when there is none or the setup's
+    /// machine has no rotary axes (then `note` says why).
+    pub solutions: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 3]>,
 }

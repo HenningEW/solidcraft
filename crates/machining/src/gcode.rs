@@ -8,7 +8,7 @@ use crate::coolant::Coolant;
 use crate::cycle::{Cycle, CycleKind, expand as expand_cycle};
 use crate::path::{CompMode, Move, arc_sweep};
 use crate::post::{CommentStyle, Post, Values, fill};
-use crate::program::Program;
+use crate::program::{Orientation, Program};
 use crate::{CamError, Result, invalid};
 
 /// Most operations in one program.
@@ -229,6 +229,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     let mut tool: Option<u32> = None;
     let mut rpm: Option<String> = None;
     let mut coolant = Coolant::Off;
+    let mut previous: Option<Orientation> = None;
     for op in &program.operations {
         op.tool.validate()?;
         if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
@@ -264,6 +265,28 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
             }
             coolant = op.coolant;
         }
+        if let Some(o) = &op.orientation {
+            o.validate()?;
+        }
+        let changes = Orientation::changes(previous.as_ref(), op.orientation.as_ref());
+        if !changes.is_empty() {
+            let Some(rotary) = &post.rotary else {
+                return Err(CamError::Unsupported(format!(
+                    "post `{}` does not set rotary axes: operation `{}` works in a tilted plane (3+2)",
+                    plain(&post.name),
+                    plain(&op.name)
+                )));
+            };
+            let word = |name: &str| changes.iter().find(|a| a.name == name).map(|a| format!("{name}{}", number(a.degrees, rotary.decimals))).unwrap_or_default();
+            values.a = word("A");
+            values.b = word("B");
+            values.c = word("C");
+            values.angles = [&values.a, &values.b, &values.c].iter().filter(|w| !w.is_empty()).map(|w| w.as_str()).collect::<Vec<_>>().join(" ");
+            w.comment(&format!("{}: rotary axes {}", op.name, values.angles));
+            w.template(&rotary.retract, &values)?;
+            w.template(&rotary.position, &values)?;
+        }
+        previous = op.orientation.clone();
         w.reset();
         for m in &op.path.moves {
             if m.target().is_some_and(|to| !to.is_finite()) {
@@ -365,6 +388,19 @@ pub(crate) fn words(line: &str, n: usize) -> Result<Vec<(char, f64)>> {
 /// `G4 P`, `G20`/`G21`, and the compensation codes `G40`/`G41`/`G42`. Everything else (spindle, tools, coolant, offsets) is skipped. The
 /// result is in millimetres and mm/min.
 pub fn parse(text: &str) -> Result<Vec<Move>> {
+    parse_marked(text, None)
+}
+
+/// Where a block with rotary axis words stands in the program: the number of moves read before it and the
+/// angles it sets (A, B, C; `None` for an axis it does not name).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AngleMark {
+    pub moves: usize,
+    pub angles: [Option<f64>; 3],
+}
+
+/// [`parse`], and the blocks that set rotary angles (`A`, `B`, `C` words) are noted in `marks`.
+pub(crate) fn parse_marked(text: &str, mut marks: Option<&mut Vec<AngleMark>>) -> Result<Vec<Move>> {
     let mut units = 1.0;
     let mut mode: Option<u8> = None;
     let mut feed: Option<f64> = None;
@@ -381,6 +417,13 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
             return Err(CamError::TooLarge(format!("more than {MAX_LINES} lines")));
         }
         let ws = words(line, n)?;
+        if let Some(marks) = marks.as_deref_mut() {
+            let get = |letter: char| ws.iter().find(|(c, _)| *c == letter).map(|(_, v)| *v);
+            let angles = [get('A'), get('B'), get('C')];
+            if angles.iter().any(Option::is_some) {
+                marks.push(AngleMark { moves: moves.len(), angles });
+            }
+        }
         let mut dwell = false;
         let mut comp: Option<CompMode> = None;
         for &(c, v) in &ws {
