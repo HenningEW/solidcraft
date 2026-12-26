@@ -17,7 +17,7 @@ use super::machining::live_setup;
 use super::machining_turn::turn_geometry;
 use super::machining_turn_ops::{build, len};
 use crate::params::{bad, bool_, num, str_};
-use crate::schema::machining::{TurnSimCollision, TurnSimDeviation, TurnSimOp, TurnSimRegion, TurnSimRun, TurnSimulateParams, TurnSimulateResult};
+use crate::schema::machining::{TurnCutterOutline, TurnSimCollision, TurnSimDeviation, TurnSimOp, TurnSimRegion, TurnSimRun, TurnSimulateParams, TurnSimulateResult};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -35,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("machining.turn.simulat
          The stock is a solid of revolution (cylinder, tube, a box as its hull cylinder); every turning operation of the setup (face, rough, finish, groove, part, drill, thread) cuts it with the shape of its insert, \
          blade, drill or thread tool; milling operations are skipped. A collision is reported and the run goes on: rapid_in_material, holder_in_material, tool_/holder_in_grip|jaws|chuck_body. \
          A holder is only checked where the tool has a shank width (else a note says so). \
-         → {setup, cell, stock_volume, remaining_volume, removed_volume, operations: [{name, kind, tool, removed_volume, volume_after, collisions, outline: [[z, r]], bore, runs: [{z_from, z_to, rings: [[r_in, r_out]]}], notes}], \
+         → {setup, cell, stock_volume, remaining_volume, removed_volume, operations: [{name, kind, tool, removed_volume, volume_after, collisions, outline: [[z, r]], bore, runs: [{z_from, z_to, rings: [[r_in, r_out]]}], notes, cutter?: {body, holder: [[dr, dz]]} (the cutter as the simulation checks it, offsets from the programmed point)}], \
          collisions: [{operation, move_index, kind, rapid, at: [r, z], depth, message}], deviation: {max_rest, max_overcut, rest_volume, overcut_volume, regions: [{kind: rest|overcut, z_from, z_to, max, at}], ...}, warnings}",
     )];
 
@@ -226,6 +226,7 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             bore: Vec::new(),
             runs: Vec::new(),
             notes: Vec::new(),
+            cutter: None,
         };
         if let CamOperation::TurnDriven { .. } = op {
             // The column model holds rings about the axis: only a hole on the axis is a column. Everything else is not simulated and says so.
@@ -244,6 +245,8 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                                     entry.simulated = true;
                                     entry.removed_volume = out.removed;
                                     entry.collisions = out.collisions as u32;
+                                    let (body, holder) = cutter.outlines();
+                                    entry.cutter = Some(TurnCutterOutline { body, holder });
                                     entry.notes.push("a hole on the axis: simulated as a drilled column".into());
                                     if steps {
                                         fill(&mut entry, &lathe, max_runs);
@@ -292,6 +295,8 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 entry.removed_volume = out.removed;
                 entry.collisions = out.collisions as u32;
                 entry.notes = cutter.notes.clone();
+                let (body, holder) = cutter.outlines();
+                entry.cutter = Some(TurnCutterOutline { body, holder });
                 if steps {
                     fill(&mut entry, &lathe, max_runs);
                 }
@@ -427,6 +432,14 @@ mod tests {
         let ops = ops_of(&r);
         assert_eq!(ops.iter().map(|o| o["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Face", "Rough", "Finish", "Groove"]);
         assert!(close(&ops[0]["removed_volume"], pi * 484.0, 8.0), "{}", ops[0]["removed_volume"]);
+        // The cutter outlines: an insert with a 20 mm shank has a body and a holder 20 mm wide in r; the blade only a body.
+        let extent_r = |o: &Value, key: &str| {
+            let rs: Vec<f64> = o["cutter"][key].as_array().unwrap().iter().map(|p| p[0].as_f64().unwrap()).collect();
+            rs.iter().copied().fold(f64::NEG_INFINITY, f64::max) - rs.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        assert!(close(&serde_json::json!(extent_r(&ops[0], "holder")), 20.0, 1e-6), "{}", ops[0]["cutter"]);
+        assert!(!ops[0]["cutter"]["body"].as_array().unwrap().is_empty());
+        assert!(ops[3]["cutter"]["holder"].as_array().unwrap().is_empty() && !ops[3]["cutter"]["body"].as_array().unwrap().is_empty(), "{}", ops[3]["cutter"]);
         let shaft = ops[1]["removed_volume"].as_f64().unwrap() + ops[2]["removed_volume"].as_f64().unwrap();
         let ideal = pi * 484.0 * 50.0 - pi * (12.5 * 12.5 * 20.0 + 400.0 * 30.0);
         // The insert keeps clear of the held end: the nose centre stops 0.8 (its radius) + 0.1 mm before the grip at z -50, the nose circle's

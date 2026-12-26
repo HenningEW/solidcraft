@@ -1355,6 +1355,17 @@ pub struct TurnSimOp {
     pub bore: Vec<[f64; 2]>,
     pub runs: Vec<TurnSimRun>,
     pub notes: Vec<String>,
+    /// The outline of the cutter as the simulation checks it; none when it was not simulated.
+    pub cutter: Option<TurnCutterOutline>,
+}
+
+/// The cutter's outline, as offsets `[dr, dz]` (mm) from the programmed point in the machine's `(r, z)`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TurnCutterOutline {
+    /// The cutting body: the insert as far as it is checked, the blade, the drill.
+    pub body: Vec<[f64; 2]>,
+    /// The holder behind it; empty where it is not described.
+    pub holder: Vec<[f64; 2]>,
 }
 
 /// A collision of the cutter or the holder.

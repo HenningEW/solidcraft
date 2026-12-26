@@ -540,7 +540,8 @@ fn the_outlines_of_a_drill_are_offsets_from_its_tip_towards_greater_z() {
     assert!(other.outlines().0.iter().any(|p| (p[1] + 205.0).abs() < 1e-9), "{:?}", other.outlines().0);
 }
 
-/// An insert with a holder gives both outlines; the insert's lowest point is the nose circle's, 0.4 mm about its centre.
+/// An insert with a holder gives both outlines. Its far corner is the checked 8 mm along both edges from the nose
+/// centre: in the plane (8 cos 145°, 8 (1 + sin 145°)) = (-6.553, 12.589), so with the chuck at the least Z (z = -x) the offset is (12.589, 6.553).
 #[test]
 fn an_insert_in_its_holder_gives_two_outlines() {
     let w = Wedge {
@@ -561,6 +562,5 @@ fn an_insert_in_its_holder_gives_two_outlines() {
     // The holder's shank is 20 mm wide in the plane: its extent along r is 20.
     let (lo, hi) = holder.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
     assert!((hi - lo - 20.0).abs() < 1e-9, "{lo} {hi}");
-    // The insert reaches no further than its checked length (8 mm) plus the nose from the nose centre.
-    assert!(body.iter().all(|p| p[0].abs() <= 8.4 + 1e-9 && p[1].abs() <= 8.4 + 1e-9), "{body:?}");
+    assert!(body.iter().any(|p| (p[0] - 12.5886).abs() < 1e-3 && (p[1] - 6.5532).abs() < 1e-3), "{body:?}");
 }
