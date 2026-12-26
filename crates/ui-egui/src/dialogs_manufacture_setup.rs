@@ -1,9 +1,10 @@
 //! The setup window of the Manufacture workspace. It reads left to right over its tabs and top to
 //! bottom on each: 1. Machine (from the machine list; its post writes the G-code), 2. Work zero
 //! (a point on the stock or model box, or a picked point; the work offset G54 to G59), 3. Stock
-//! (a box around the model with offsets, or a box of fixed size; what it is made of and how hard
-//! it is), 4. Program (number or name, and
-//! comment). OK runs `machining.setup`; with a setup already made the window opens on it and OK
+//! (a box around the model with offsets, a box, a cylinder or a tube of fixed size, or a cylinder
+//! around the model; what it is made of and how hard it is), 4. Workholding (what holds the stock
+//! and where; the same description for a lathe's chuck and a mill's vise), 5. Program (number or
+//! name, and comment). OK runs `machining.setup`; with a setup already made the window opens on it and OK
 //! replaces it, keeping its operations.
 
 use crate::dialogs::tool_body::ToolBody;
@@ -14,17 +15,37 @@ use crate::SolveApp;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::{DesignMaterial, OrientationAxes, design_material, orientation_axes};
+use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::machining::{BoxAxisRef, CamAxisPick, CamStock, WcsOrientationMode, WcsOriginMode};
 use solidcraft_machining::Material;
 use std::ops::Range;
 
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
-const TAB_ICONS: [&str; 4] = ["cam_machine", "cam_tab_zero", "cam_tab_stock", "cam_post"];
-const TAB_TARGETS: [&str; 4] = ["manufacture:setup_tab:machine", "manufacture:setup_tab:zero", "manufacture:setup_tab:stock", "manufacture:setup_tab:program"];
+const TAB_ICONS: [&str; 5] = ["cam_machine", "cam_tab_zero", "cam_tab_stock", "cam_tab_axes", "cam_post"];
+const TAB_TARGETS: [&str; 5] = [
+    "manufacture:setup_tab:machine",
+    "manufacture:setup_tab:zero",
+    "manufacture:setup_tab:stock",
+    "manufacture:setup_tab:workholding",
+    "manufacture:setup_tab:program",
+];
 const MACHINE: usize = 0;
 const ZERO: usize = 1;
 const STOCK: usize = 2;
+const WORKHOLDING: usize = 3;
+
+/// The stock modes by index: a box around the model, a box of fixed size, a cylinder of fixed size, a
+/// tube of fixed size, a cylinder around the model.
+const STOCK_AROUND: usize = 0;
+const STOCK_FIXED: usize = 1;
+const STOCK_CYLINDER: usize = 2;
+const STOCK_TUBE: usize = 3;
+const STOCK_ROUND: usize = 4;
+
+/// The holders by index, as `machining.setup` names them, and the stock ends.
+const HOLD_KINDS: [&str; 5] = ["chuck", "collet", "center", "vise", "other"];
+const HOLD_ENDS: [&str; 2] = ["min", "max"];
 
 /// Where the work zero is taken from: a point on the stock box, one on the model box, or a pick.
 const FROM_STOCK: usize = 0;
@@ -58,7 +79,7 @@ pub struct Setup {
     pub point: [usize; 3],
     /// 0 to 5 for G54 to G59.
     pub offset: usize,
-    /// 0 box around the model, 1 box of fixed size.
+    /// 0 box around the model, 1 box of fixed size, 2 cylinder, 3 tube, 4 cylinder around the model.
     pub stock_mode: usize,
     pub side: String,
     pub top: String,
@@ -66,6 +87,22 @@ pub struct Setup {
     pub width: String,
     pub depth: String,
     pub height: String,
+    /// Cylinder and tube: the outer diameter, the bore (tube) and the length along the work Z axis.
+    pub diameter: String,
+    pub bore: String,
+    pub length: String,
+    /// Cylinder around the model: how far it stands out radially, in front of the part and behind it.
+    pub radial: String,
+    pub front: String,
+    pub back: String,
+    /// Whether the stock is held by a holder, which one (an index of `HOLD_KINDS`), at which end
+    /// (an index of `HOLD_ENDS`), and the sizes of the holder.
+    pub hold: bool,
+    pub hold_kind: usize,
+    pub hold_end: usize,
+    pub hold_length: String,
+    pub hold_diameter: String,
+    pub hold_body: String,
     pub program: String,
     pub comment: String,
     pub bounds: Option<Bounds>,
@@ -207,23 +244,78 @@ impl Setup {
         Some((least, most))
     }
 
+    /// A length the window holds as an expression (a parameter, a unit, a sum), in mm; `positive`
+    /// asks for more than 0, else 0 is allowed.
+    fn value(&self, app: &SolveApp, text: &str, key: &str, positive: bool) -> Result<f64, String> {
+        crate::length_input::eval(&app.session.doc, &crate::dialogs_manufacture::decimal(text), ValueKind::Length)
+            .ok()
+            .filter(|v| v.is_finite() && if positive { *v > 0.0 } else { *v >= 0.0 })
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(key)).to_owned())
+    }
+
     /// The stock box the window describes in the work frame (origin at the model's origin), or what is wrong with its values.
+    /// A cylinder or tube stands on the middle of the model's box with its axis along work Z, so its box is the square about
+    /// the axis; the turning commands read the round stock from the setup's `stock_spec`.
     fn stock_box(&self, app: &SolveApp, axes: Option<&OrientationAxes>) -> Result<Bounds, String> {
         let (lo, hi) = self.bounds_in(axes).ok_or_else(|| tr!(app, "manufacture.no_model").to_owned())?;
-        let value = |text: &str, key: &str, positive: bool| -> Result<f64, String> {
-            crate::dialogs_manufacture::number(text)
-                .filter(|v| if positive { *v > 0.0 } else { *v >= 0.0 })
-                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(key)).to_owned())
-        };
-        if self.stock_mode == 0 {
-            let (side, top, bottom) =
-                (value(&self.side, "manufacture.stock_side", false)?, value(&self.top, "manufacture.stock_top", false)?, value(&self.bottom, "manufacture.stock_bottom", false)?);
-            Ok(([lo[0] - side, lo[1] - side, lo[2] - bottom], [hi[0] + side, hi[1] + side, hi[2] + top]))
-        } else {
-            let (w, d, h) = (value(&self.width, "manufacture.stock_width", true)?, value(&self.depth, "manufacture.stock_depth", true)?, value(&self.height, "manufacture.stock_height", true)?);
-            let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
-            Ok(([cx - w / 2.0, cy - d / 2.0, lo[2]], [cx + w / 2.0, cy + d / 2.0, lo[2] + h]))
+        let value = |text: &str, key: &str, positive: bool| self.value(app, text, key, positive);
+        let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+        match self.stock_mode {
+            STOCK_AROUND => {
+                let (side, top, bottom) =
+                    (value(&self.side, "manufacture.stock_side", false)?, value(&self.top, "manufacture.stock_top", false)?, value(&self.bottom, "manufacture.stock_bottom", false)?);
+                Ok(([lo[0] - side, lo[1] - side, lo[2] - bottom], [hi[0] + side, hi[1] + side, hi[2] + top]))
+            }
+            STOCK_FIXED => {
+                let (w, d, h) = (value(&self.width, "manufacture.stock_width", true)?, value(&self.depth, "manufacture.stock_depth", true)?, value(&self.height, "manufacture.stock_height", true)?);
+                Ok(([cx - w / 2.0, cy - d / 2.0, lo[2]], [cx + w / 2.0, cy + d / 2.0, lo[2] + h]))
+            }
+            STOCK_CYLINDER | STOCK_TUBE => {
+                let (d, h) = (value(&self.diameter, "manufacture.stock_diameter", true)?, value(&self.length, "manufacture.stock_length", true)?);
+                if self.stock_mode == STOCK_TUBE && value(&self.bore, "manufacture.stock_bore", false)? >= d {
+                    return Err(tr!(app, "manufacture.stock_bore_wide").to_owned());
+                }
+                Ok(([cx - d / 2.0, cy - d / 2.0, lo[2]], [cx + d / 2.0, cy + d / 2.0, lo[2] + h]))
+            }
+            _ => {
+                let (radial, front, back) =
+                    (value(&self.radial, "manufacture.stock_cyl_radial", false)?, value(&self.front, "manufacture.stock_front", false)?, value(&self.back, "manufacture.stock_back", false)?);
+                // The part's reach from the axis is at most the half diagonal of its box.
+                let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
+                let reach = (dx * dx + dy * dy).sqrt() / 2.0 + radial;
+                Ok(([cx - reach, cy - reach, lo[2] - back], [cx + reach, cy + reach, hi[2] + front]))
+            }
         }
+    }
+
+    /// The stock as `machining.setup`'s `stock_spec` takes it.
+    fn stock_spec(&self, app: &SolveApp) -> Result<Value, String> {
+        let value = |text: &str, key: &str, positive: bool| self.value(app, text, key, positive);
+        Ok(match self.stock_mode {
+            STOCK_AROUND => json!({"kind": "relative_box", "mode": "sides_and_top_bottom", "side_offset": value(&self.side, "manufacture.stock_side", false)?,
+                                   "top_offset": value(&self.top, "manufacture.stock_top", false)?, "bottom_offset": value(&self.bottom, "manufacture.stock_bottom", false)?, "round_up": 0.0}),
+            STOCK_FIXED => json!({"kind": "box", "width": value(&self.width, "manufacture.stock_width", true)?, "depth": value(&self.depth, "manufacture.stock_depth", true)?,
+                                  "height": value(&self.height, "manufacture.stock_height", true)?}),
+            STOCK_CYLINDER => json!({"kind": "cylinder", "diameter": value(&self.diameter, "manufacture.stock_diameter", true)?, "height": value(&self.length, "manufacture.stock_length", true)?}),
+            STOCK_TUBE => json!({"kind": "tube", "outer_diameter": value(&self.diameter, "manufacture.stock_diameter", true)?,
+                                 "inner_diameter": value(&self.bore, "manufacture.stock_bore", false)?, "height": value(&self.length, "manufacture.stock_length", true)?}),
+            _ => json!({"kind": "relative_cylinder", "radial_offset": value(&self.radial, "manufacture.stock_cyl_radial", false)?, "front_offset": value(&self.front, "manufacture.stock_front", false)?,
+                        "back_offset": value(&self.back, "manufacture.stock_back", false)?, "round_up": 0.0}),
+        })
+    }
+
+    /// The holder as `machining.setup`'s `workholding` takes it: `null` for none.
+    fn workholding(&self, app: &SolveApp) -> Result<Value, String> {
+        if !self.hold {
+            return Ok(Value::Null);
+        }
+        Ok(json!({
+            "kind": HOLD_KINDS.get(self.hold_kind).copied().unwrap_or("chuck"),
+            "end": HOLD_ENDS.get(self.hold_end).copied().unwrap_or("min"),
+            "length": self.value(app, &self.hold_length, "manufacture.hold_length", true)?,
+            "diameter": self.value(app, &self.hold_diameter, "manufacture.hold_diameter", true)?,
+            "body_length": self.value(app, &self.hold_body, "manufacture.hold_body", false)?,
+        }))
     }
 
     /// Part zero in the model: a point on a box (of the work frame), or the picked point.
@@ -305,13 +397,25 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         zero_from: FROM_MODEL,
         point: [0, 0, 2],
         offset: 0,
-        stock_mode: 0,
+        stock_mode: STOCK_AROUND,
         side: "1 mm".into(),
         top: "1 mm".into(),
         bottom: "0 mm".into(),
         width: mm(size(0) + 2.0),
         depth: mm(size(1) + 2.0),
         height: mm(size(2) + 1.0),
+        diameter: mm(((size(0) * size(0) + size(1) * size(1)).sqrt() + 2.0).ceil()),
+        bore: "0 mm".into(),
+        length: mm(size(2) + 1.0),
+        radial: "1 mm".into(),
+        front: "1 mm".into(),
+        back: "0 mm".into(),
+        hold: false,
+        hold_kind: 0,
+        hold_end: 0,
+        hold_length: "20 mm".into(),
+        hold_diameter: "100 mm".into(),
+        hold_body: "0 mm".into(),
         program: "1001".into(),
         comment: String::new(),
         bounds,
@@ -365,10 +469,35 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
                 (c.side, c.top, c.bottom) = (mm(*side_offset), mm(*top_offset), mm(*bottom_offset));
             }
             CamStock::Box { width, depth, height } => {
-                c.stock_mode = 1;
+                c.stock_mode = STOCK_FIXED;
                 (c.width, c.depth, c.height) = (mm(*width), mm(*depth), mm(*height));
             }
+            CamStock::Cylinder { diameter, height } => {
+                c.stock_mode = STOCK_CYLINDER;
+                (c.diameter, c.length) = (mm(*diameter), mm(*height));
+            }
+            CamStock::Tube { outer_diameter, inner_diameter, height } => {
+                c.stock_mode = STOCK_TUBE;
+                (c.diameter, c.bore, c.length) = (mm(*outer_diameter), mm(*inner_diameter), mm(*height));
+            }
+            CamStock::RelativeCylinder { radial_offset, front_offset, back_offset, .. } => {
+                c.stock_mode = STOCK_ROUND;
+                (c.radial, c.front, c.back) = (mm(*radial_offset), mm(*front_offset), mm(*back_offset));
+            }
             _ => {}
+        }
+        if let Some(hold) = &setup.workholding {
+            use solidcraft_machining::workholding::{HoldEnd, HoldKind};
+            c.hold = true;
+            c.hold_kind = match hold.kind {
+                HoldKind::Chuck => 0,
+                HoldKind::Collet => 1,
+                HoldKind::Center => 2,
+                HoldKind::Vise => 3,
+                HoldKind::Other => 4,
+            };
+            c.hold_end = usize::from(hold.end == HoldEnd::Max);
+            (c.hold_length, c.hold_diameter, c.hold_body) = (mm(hold.length), mm(hold.diameter), mm(hold.body_length));
         }
         c.program = setup.post_opts.program_name.clone();
         c.comment = setup.post_opts.program_comment.clone();
@@ -414,7 +543,7 @@ pub fn title(_: &Setup) -> &'static str {
 /// zero is a picked point.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<Range<usize>> {
     let Kind::ManufactureSetup(c) = &mut d.kind else { return Vec::new() };
-    let labels = [tr!(app, "manufacture.setup_tab.machine"), tr!(app, "manufacture.setup_tab.zero"), tr!(app, "manufacture.setup_tab.stock"), tr!(app, "manufacture.setup_tab.program")];
+    let labels = [tr!(app, "manufacture.setup_tab.machine"), tr!(app, "manufacture.setup_tab.zero"), tr!(app, "manufacture.setup_tab.stock"), tr!(app, "manufacture.setup_tab.workholding"), tr!(app, "manufacture.setup_tab.program")];
     host.show([Field::control("manufacture_setup_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab })]);
     let mut shown = Vec::new();
     if c.tab == ZERO {
@@ -443,6 +572,7 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[S
         MACHINE => machine_page(app, host, c),
         ZERO => zero_page(app, host, c, inputs),
         STOCK => stock_page(app, host, c, inputs),
+        WORKHOLDING => workholding_page(app, host, c),
         _ => host.show([
             Field::text("manufacture_program", tr!(app, "manufacture.program_name"), &mut c.program, "1001").with_help(tr!(app, "manufacture.program_name_help")),
             Field::text("manufacture_program_comment", tr!(app, "manufacture.program_comment"), &mut c.comment, ""),
@@ -534,25 +664,72 @@ fn zero_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[
 }
 
 fn stock_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[SelInput]) -> bool {
-    let modes = [tr!(app, "manufacture.stock_around"), tr!(app, "manufacture.stock_fixed")];
+    let modes = [
+        tr!(app, "manufacture.stock_around"),
+        tr!(app, "manufacture.stock_fixed"),
+        tr!(app, "manufacture.stock_cylinder"),
+        tr!(app, "manufacture.stock_tube"),
+        tr!(app, "manufacture.stock_round"),
+    ];
     let size = c.axes(app, inputs).and_then(|a| c.stock_box(app, a.as_ref())).ok().map(|(lo, hi)| format!("{} × {} × {} mm", mm(hi[0] - lo[0]).trim_end_matches(" mm"), mm(hi[1] - lo[1]).trim_end_matches(" mm"), mm(hi[2] - lo[2]).trim_end_matches(" mm")));
-    let around = c.stock_mode == 0;
+    let mode = c.stock_mode;
     let mut fields = vec![Field::choice("manufacture_stock_mode", tr!(app, "manufacture.stock_mode"), &mut c.stock_mode, &modes)];
-    if around {
-        fields.push(Field::expr("manufacture_stock_side", tr!(app, "manufacture.stock_side"), &mut c.side, ""));
-        fields.push(Field::expr("manufacture_stock_top", tr!(app, "manufacture.stock_top"), &mut c.top, ""));
-        fields.push(Field::expr("manufacture_stock_bottom", tr!(app, "manufacture.stock_bottom"), &mut c.bottom, ""));
-    } else {
-        fields.push(Field::expr("manufacture_stock_width", tr!(app, "manufacture.stock_width"), &mut c.width, ""));
-        fields.push(Field::expr("manufacture_stock_depth", tr!(app, "manufacture.stock_depth"), &mut c.depth, ""));
-        fields.push(Field::expr("manufacture_stock_height", tr!(app, "manufacture.stock_height"), &mut c.height, ""));
-        fields.push(Field::hint("manufacture_stock_fixed_hint", tr!(app, "manufacture.stock_fixed_hint")));
+    match mode {
+        STOCK_AROUND => {
+            fields.push(Field::expr("manufacture_stock_side", tr!(app, "manufacture.stock_side"), &mut c.side, ""));
+            fields.push(Field::expr("manufacture_stock_top", tr!(app, "manufacture.stock_top"), &mut c.top, ""));
+            fields.push(Field::expr("manufacture_stock_bottom", tr!(app, "manufacture.stock_bottom"), &mut c.bottom, ""));
+        }
+        STOCK_FIXED => {
+            fields.push(Field::expr("manufacture_stock_width", tr!(app, "manufacture.stock_width"), &mut c.width, ""));
+            fields.push(Field::expr("manufacture_stock_depth", tr!(app, "manufacture.stock_depth"), &mut c.depth, ""));
+            fields.push(Field::expr("manufacture_stock_height", tr!(app, "manufacture.stock_height"), &mut c.height, ""));
+            fields.push(Field::hint("manufacture_stock_fixed_hint", tr!(app, "manufacture.stock_fixed_hint")));
+        }
+        STOCK_CYLINDER | STOCK_TUBE => {
+            fields.push(Field::expr("manufacture_stock_diameter", tr!(app, "manufacture.stock_diameter"), &mut c.diameter, ""));
+            if mode == STOCK_TUBE {
+                fields.push(Field::expr("manufacture_stock_bore", tr!(app, "manufacture.stock_bore"), &mut c.bore, ""));
+            }
+            fields.push(Field::expr("manufacture_stock_length", tr!(app, "manufacture.stock_length"), &mut c.length, ""));
+            fields.push(Field::hint("manufacture_stock_axis_hint", tr!(app, "manufacture.stock_axis_hint")));
+        }
+        _ => {
+            fields.push(Field::expr("manufacture_stock_cyl_radial", tr!(app, "manufacture.stock_cyl_radial"), &mut c.radial, ""));
+            fields.push(Field::expr("manufacture_stock_front", tr!(app, "manufacture.stock_front"), &mut c.front, ""));
+            fields.push(Field::expr("manufacture_stock_back", tr!(app, "manufacture.stock_back"), &mut c.back, ""));
+            fields.push(Field::hint("manufacture_stock_axis_hint", tr!(app, "manufacture.stock_axis_hint")));
+        }
     }
     if let Some(size) = &size {
         fields.push(Field::value("manufacture_stock_size", tr!(app, "manufacture.stock_size"), size));
     }
     let changed = host.show(fields);
     material_rows(app, host, c) || changed
+}
+
+/// The holder of the stock: what takes hold, at which end, how far and how big. The same description
+/// serves a chuck on a lathe and a vise on a mill; the 3D view draws what it locks.
+fn workholding_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> bool {
+    let kinds = [
+        tr!(app, "manufacture.hold_chuck"),
+        tr!(app, "manufacture.hold_collet"),
+        tr!(app, "manufacture.hold_center"),
+        tr!(app, "manufacture.hold_vise"),
+        tr!(app, "manufacture.hold_other"),
+    ];
+    let ends = [tr!(app, "manufacture.hold_end_min"), tr!(app, "manufacture.hold_end_max")];
+    let on = c.hold;
+    let mut fields = vec![Field::toggle("manufacture_hold_on", tr!(app, "manufacture.hold_on"), &mut c.hold)];
+    if on {
+        fields.push(Field::choice("manufacture_hold_kind", tr!(app, "manufacture.hold_kind"), &mut c.hold_kind, &kinds));
+        fields.push(Field::choice("manufacture_hold_end", tr!(app, "manufacture.hold_end"), &mut c.hold_end, &ends));
+        fields.push(Field::expr("manufacture_hold_length", tr!(app, "manufacture.hold_length"), &mut c.hold_length, "").with_help(tr!(app, "manufacture.hold_length_help")));
+        fields.push(Field::expr("manufacture_hold_diameter", tr!(app, "manufacture.hold_diameter"), &mut c.hold_diameter, "").with_help(tr!(app, "manufacture.hold_diameter_help")));
+        fields.push(Field::expr("manufacture_hold_body", tr!(app, "manufacture.hold_body"), &mut c.hold_body, "").with_help(tr!(app, "manufacture.hold_body_help")));
+    }
+    fields.push(Field::hint("manufacture_hold_hint", tr!(app, "manufacture.hold_hint")));
+    host.show(fields)
 }
 
 /// What the workpiece is made of and how hard it is. The design's material is the first choice;
@@ -611,13 +788,8 @@ pub fn commands(app: &SolveApp, c: &Setup, inputs: &[SelInput]) -> Result<Vec<(S
     let origin = c.origin(app, inputs)?;
     let axes = c.axes(app, inputs)?;
     let (lo, hi) = c.stock(app, inputs)?;
-    let number = |text: &str| crate::dialogs_manufacture::number(text).unwrap_or_default();
-    let stock_spec = if c.stock_mode == 0 {
-        json!({"kind": "relative_box", "mode": "sides_and_top_bottom", "side_offset": number(&c.side), "top_offset": number(&c.top),
-               "bottom_offset": number(&c.bottom), "round_up": 0.0})
-    } else {
-        json!({"kind": "box", "width": number(&c.width), "depth": number(&c.depth), "height": number(&c.height)})
-    };
+    let stock_spec = c.stock_spec(app)?;
+    let workholding = c.workholding(app)?;
     let mode = ["stock_box_point", "model_box_point", "selected_point"].get(c.zero_from).copied().unwrap_or("selected_point");
     let machine = c.machine.checked_sub(1).and_then(|i| c.machines.get(i)).and_then(|m| m["id"].as_str());
     let program = c.program.trim();
@@ -633,7 +805,7 @@ pub fn commands(app: &SolveApp, c: &Setup, inputs: &[SelInput]) -> Result<Vec<(S
     };
     let mut params = json!({
         "work_offset": c.offset + 1, "work_origin": origin, "orientation": orientation_json(c, inputs),
-        "stock": {"min": lo, "max": hi}, "stock_spec": stock_spec,
+        "stock": {"min": lo, "max": hi}, "stock_spec": stock_spec, "workholding": workholding,
         "wcs_origin_mode": mode,
         "box_point": {"x": axis_ref(c.point[0]), "y": axis_ref(c.point[1]), "z": axis_ref(c.point[2])},
         "machine": machine,
