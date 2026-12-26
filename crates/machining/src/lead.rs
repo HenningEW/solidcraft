@@ -74,16 +74,16 @@ impl LeadSetup<'_> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Step {
+pub(crate) enum Step {
     Line(Vec2),
     Arc { to: Vec2, center: Vec2, ccw: bool },
 }
 
 /// A lead: where it starts and the steps from there.
 #[derive(Clone, Debug)]
-struct Shape {
-    start: Vec2,
-    steps: Vec<Step>,
+pub(crate) struct Shape {
+    pub(crate) start: Vec2,
+    pub(crate) steps: Vec<Step>,
 }
 
 impl Shape {
@@ -112,7 +112,7 @@ impl Shape {
         out
     }
 
-    fn end(&self) -> Vec2 {
+    pub(crate) fn end(&self) -> Vec2 {
         self.steps.last().map_or(self.start, |s| match *s {
             Step::Line(to) | Step::Arc { to, .. } => to,
         })
@@ -120,7 +120,7 @@ impl Shape {
 }
 
 /// The lead-in that ends at `point` going along `t`, `n` the unit vector to the tool's side.
-fn lead_in_shape(lead: Lead, scale: f64, point: Vec2, t: Vec2, n: Vec2, left: bool, control: bool, radius: f64) -> Shape {
+pub(crate) fn lead_in_shape(lead: Lead, scale: f64, point: Vec2, t: Vec2, n: Vec2, left: bool, control: bool, radius: f64) -> Shape {
     let size = lead.size * scale;
     match lead.kind {
         LeadKind::Arc => {
@@ -143,7 +143,7 @@ fn lead_in_shape(lead: Lead, scale: f64, point: Vec2, t: Vec2, n: Vec2, left: bo
 }
 
 /// The lead-out that leaves `point` along `t`.
-fn lead_out_shape(lead: Lead, scale: f64, point: Vec2, t: Vec2, n: Vec2, left: bool, control: bool, radius: f64) -> Shape {
+pub(crate) fn lead_out_shape(lead: Lead, scale: f64, point: Vec2, t: Vec2, n: Vec2, left: bool, control: bool, radius: f64) -> Shape {
     let size = lead.size * scale;
     match lead.kind {
         LeadKind::Arc => {
@@ -165,7 +165,7 @@ fn fits(shape: &Shape, allowed: &dyn Fn(Vec2) -> bool) -> bool {
 
 /// The lead as large as fits: `Ok(Some((shape, scale)))`; `Ok(None)` when none fits and the
 /// plain move is the way out; an error when the controller compensates (it cannot do without).
-fn fit_lead(
+pub(crate) fn fit_lead(
     name: &str,
     lead: Lead,
     control: bool,
