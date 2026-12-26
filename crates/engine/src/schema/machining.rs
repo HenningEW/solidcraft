@@ -755,6 +755,7 @@ pub enum TurnLeadKindArg {
 /// A lead-in or lead-out; without a size the planner chooses.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TurnLeadArg {
     #[serde(default)]
     pub kind: Option<TurnLeadKindArg>,
@@ -775,6 +776,7 @@ pub enum TurnSectionFeedArg {
 /// by pieces (`piece_from`, `piece_to`) or by the slope of the contour (`angle_from`, `angle_to`).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TurnSectionArg {
     /// Length along the finished contour (mm) where it starts: from the front face towards the chuck.
     #[serde(default)]
@@ -800,6 +802,7 @@ pub struct TurnSectionArg {
 /// A turning operation: facing, roughing or finishing of the setup's turning profile.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TurnOpParams {
     /// The setup the operation belongs to.
     pub setup: String,

@@ -45,6 +45,9 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
         CamOperation::Drill { .. } => "cam_drill",
         CamOperation::Chamfer { .. } => "cam_chamfer",
         CamOperation::Thread { .. } => "cam_tap",
+        CamOperation::TurnFace { .. } => "cam_face",
+        CamOperation::TurnRough { .. } => "cam_rough",
+        CamOperation::TurnFinish { .. } => "cam_contour",
     }
 }
 

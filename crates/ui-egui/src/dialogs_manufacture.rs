@@ -741,8 +741,12 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     }
     .ok_or_else(|| tr!(app, "manufacture.setup_first").to_owned())?;
     let op = setup.operations.iter().find(|op| op.name() == name).ok_or_else(|| tr!(app, "manufacture.no_such_operation").to_owned())?;
+    // The lathe operations have their own commands and no window yet: they are never loaded into a milling window.
+    if op.is_turning() {
+        return Err(tr!(app, "manufacture.edit_faces_only").to_owned());
+    }
     use solidcraft_engine::doc::machining::CamFaceRef;
-    let (faces, seeds): (&[CamFaceRef], &[solidcraft_engine::doc::machining::CamHoleSeed]) = match (op.geometry(), op) {
+    let (faces, seeds): (&[CamFaceRef], &[solidcraft_engine::doc::machining::CamHoleSeed]) = match (op.mill_geometry(), op) {
         (CamGeometry::Faces { faces }, _) => (faces, &[]),
         (CamGeometry::Holes { seeds, .. }, CamOperation::Drill { .. } | CamOperation::Chamfer { .. } | CamOperation::Thread { .. }) => (&[], seeds),
         (CamGeometry::StockTop, CamOperation::Face { .. }) | (CamGeometry::Model, CamOperation::Rough { .. }) => (&[], &[]),
@@ -751,7 +755,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     };
     let length = |e: &str| shown_expr(e, ValueKind::Length);
     let angle = |e: &str| shown_expr(e, ValueKind::Angle);
-    let cut = op.cut();
+    let cut = op.mill_cut();
     let (kind, spindle, coolant) = match op {
         CamOperation::Contour { spindle_rpm, coolant, .. } => (OpKind::Contour, spindle_rpm, coolant),
         CamOperation::Pocket { spindle_rpm, coolant, .. } => (OpKind::Pocket, spindle_rpm, coolant),
@@ -791,7 +795,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         leads: LeadUi::new(),
         ramp_angle: String::new(),
         tolerance: String::new(),
-        from_stock: matches!(op.geometry(), CamGeometry::StockTop),
+        from_stock: matches!(op.mill_geometry(), CamGeometry::StockTop),
         strategy: 0,
         stepover_pct: String::new(),
         angle: String::new(),
@@ -828,7 +832,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             d.expanded = params.output == solidcraft_engine::doc::machining::CamDrillOutput::Expanded;
             (d.peck, d.chip_retract, d.dwell, d.order, d.return_to_r) =
                 (length(&params.peck), length(&params.chip_retract), plain(Some(params.dwell)), params.order, params.return_to_r);
-            if let CamGeometry::Holes { tolerance, excluded, .. } = op.geometry() {
+            if let CamGeometry::Holes { tolerance, excluded, .. } = op.mill_geometry() {
                 d.tolerance = mm(*tolerance);
                 d.excluded = excluded.clone();
             }
@@ -844,7 +848,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             c.side = usize::from(params.side == CamSide::Inside);
             (c.conventional, c.tolerance) = (!params.climb, length(&params.tolerance));
             c.drill.same_diameter = seeds.iter().any(|s| s.same_diameter) || seeds.is_empty();
-            if let CamGeometry::Holes { excluded, .. } = op.geometry() {
+            if let CamGeometry::Holes { excluded, .. } = op.mill_geometry() {
                 c.drill.excluded = excluded.clone();
             }
         }
@@ -949,7 +953,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         kind if kind.takes_edges() => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true), SelInput::new("manufacture.edges", EDGES, true).chains()],
         _ => vec![SelInput::new(FACES_LABEL, PLANAR_FACES, true)],
     };
-    if let CamGeometry::Edges { edges } = op.geometry() {
+    if let CamGeometry::Edges { edges } = op.mill_geometry() {
         for edge in edges {
             let at = cad_values::Vec3::new(edge.at[0], edge.at[1], edge.at[2]);
             inputs[1].items.extend(crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at, true).or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at)));
@@ -2161,9 +2165,9 @@ mod tests {
         }
         let setup = h.app.session.doc.machining.setup("Top").unwrap();
         assert_eq!(setup.operations.len(), 1);
-        assert_eq!(setup.operations[0].cut().bottom.as_str(), "-5 mm");
+        assert_eq!(setup.operations[0].mill_cut().bottom.as_str(), "-5 mm");
         use solidcraft_engine::doc::machining::CamHeightFrom;
-        assert_eq!((&setup.operations[0].cut().from.top, &setup.operations[0].cut().from.bottom), (&CamHeightFrom::StockTop, &CamHeightFrom::Geometry));
+        assert_eq!((&setup.operations[0].mill_cut().from.top, &setup.operations[0].mill_cut().from.bottom), (&CamHeightFrom::StockTop, &CamHeightFrom::Geometry));
         // A height measured from a picked corner is stored on the model and picked again.
         let (kind, mut inputs) = for_operation(&h.app, &c.name).unwrap();
         let Kind::Manufacture(mut pointed) = kind else { panic!("not an operation window") };
@@ -2174,7 +2178,7 @@ mod tests {
         for (id, params) in commands(&h.app, &pointed, &inputs).unwrap() {
             h.app.run(&id, params).unwrap();
         }
-        let stored = h.app.session.doc.machining.setups[0].operations[0].cut().from.bottom.clone();
+        let stored = h.app.session.doc.machining.setups[0].operations[0].mill_cut().from.bottom.clone();
         assert!(matches!(stored, CamHeightFrom::Point(solidcraft_engine::doc::machining::CamHeightPick::Edge { .. })), "{stored:?}");
         let (_, inputs) = for_operation(&h.app, &c.name).unwrap();
         assert_eq!(inputs[last].items.len(), 1);

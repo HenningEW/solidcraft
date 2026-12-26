@@ -65,6 +65,8 @@ fn finish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: TurnKind) -> Result<Value> {
+    // The typed contract: unknown keys and wrong types are refused with a message that names them.
+    serde_json::from_value::<TurnOpParams>(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
     let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let tool_n = num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
