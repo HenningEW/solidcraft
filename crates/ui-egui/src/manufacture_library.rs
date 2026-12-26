@@ -87,6 +87,7 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "tip_diameter",
     "pitch",
     "turning",
+    "driven",
     "turret",
     "station",
     "offset_x",
@@ -1442,7 +1443,7 @@ mod tests {
             "plunge_feed": 100.0, "stepdown": 1.0, "stepover": 0.5, "cutting_speed": 75.4, "feed_per_tooth": 0.006, "hmax": 0.012_345,
             "entry_speed": 60.0, "entry_feed_per_tooth": 0.004, "entry_angle": 3.0, "coolant": false, "overall_length": 57.0,
             "shank_diameter": 6.0, "corner_radius": 0.1, "tip_angle": 60.0, "tip_diameter": 1.0, "overhang": 25.0, "tool_material": "hss",
-            "turret": 2, "station": 7, "offset_x": -0.25, "offset_z": 1.5,
+            "turret": 2, "station": 7, "offset_x": -0.25, "offset_z": 1.5, "driven": true,
             "presets": [{"name": "Alu", "material": "aluminium", "trochoidal": false, "feed_per_tooth": 0.01234, "spindle_rpm": 8000.0}],
         });
         // `turning` is only for the turning kinds: their own test saves and reads it back.

@@ -118,6 +118,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::Dogbone(_) => Some("solid.dogbone"),
         Kind::Manufacture(c) => Some(crate::dialogs_manufacture::command(c)),
         Kind::ManufactureSetup(c) => Some(crate::dialogs_manufacture_setup::command(c)),
+        Kind::ManufactureTurn(c) => Some(crate::dialogs_manufacture_turn::command(c)),
         Kind::ManufacturePost(_) => Some("ui.manufacture.post"),
         Kind::TabSlot(_) => Some("solid.tab_slot"),
         Kind::CellGrid(_) => Some("solid.cell_grid"),
@@ -1013,6 +1014,11 @@ pub(super) fn describe(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolB
     } else if matches!(d.kind, Kind::Manufacture(_)) {
         // The tabs first, then the picks of the page (geometry, or points heights are measured from).
         for range in crate::dialogs_manufacture::tabs(app, host, d) {
+            picks_range(host, d, &app.session, range, PickLayout::Inline);
+        }
+    } else if matches!(d.kind, Kind::ManufactureTurn(_)) {
+        // The tabs; the window has no picks.
+        for range in crate::dialogs_manufacture_turn::tabs(app, host, d) {
             picks_range(host, d, &app.session, range, PickLayout::Inline);
         }
     } else if matches!(d.kind, Kind::ManufactureSetup(_)) {
@@ -2752,6 +2758,7 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolBody)
         Kind::Dogbone(k) => enter |= crate::dialogs_dogbone::rows(app, host, k, &mut d.extra),
         Kind::Manufacture(k) => enter |= crate::dialogs_manufacture::rows(app, host, k, &d.inputs),
         Kind::ManufactureSetup(k) => enter |= crate::dialogs_manufacture_setup::rows(app, host, k, &d.inputs),
+        Kind::ManufactureTurn(k) => enter |= crate::dialogs_manufacture_turn::rows(app, host, k),
         Kind::ManufacturePost(k) => enter |= crate::manufacture_output::rows(app, host, k),
         Kind::Pulley(k) => enter |= crate::dialogs_pulley::rows(app, host, k),
         Kind::Tspline(k) => enter |= crate::dialogs_tspline::rows(app, host, k, &mut d.inputs),

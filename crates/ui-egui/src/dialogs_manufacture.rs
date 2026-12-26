@@ -23,8 +23,8 @@ use solidcraft_machining::{Coolant, Coolants, Cutting};
 
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
-const TAB_ICONS: [&str; 5] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options"];
-const TAB_TARGETS: [&str; 5] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options"];
+pub(crate) const TAB_ICONS: [&str; 5] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options"];
+pub(crate) const TAB_TARGETS: [&str; 5] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options"];
 const TOOL: usize = 0;
 const GEOMETRY: usize = 1;
 const HEIGHTS: usize = 2;
@@ -149,7 +149,7 @@ pub struct ToolChoice {
 }
 
 impl ToolChoice {
-    fn number(&self) -> u64 {
+    pub(crate) fn number(&self) -> u64 {
         self.tool["number"].as_u64().unwrap_or_default()
     }
 
@@ -609,7 +609,7 @@ impl Operation {
 /// The tools the window offers: the design's own, then the library's that the design lacks. A
 /// library tool the design holds unchanged is the design's; one the design holds changed is
 /// offered too, marked as replacing it.
-fn tool_choices(app: &SolveApp) -> Vec<ToolChoice> {
+pub(crate) fn tool_choices(app: &SolveApp) -> Vec<ToolChoice> {
     let design: Vec<Value> = app.session.doc.machining.tools.iter().filter_map(|t| serde_json::to_value(t).ok()).collect();
     let mut choices: Vec<ToolChoice> = design.iter().map(|tool| ToolChoice { tool: tool.clone(), library: false, replaces: false }).collect();
     for tool in &app.manufacture.library {
@@ -1972,19 +1972,23 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     Ok(with_tool(tool, c.kind, params))
 }
 
+/// The command that copies a library tool into the design before an operation uses it; none for a tool the design has.
+pub(crate) fn define_command(tool: &ToolChoice) -> Option<(String, Value)> {
+    if !tool.library {
+        return None;
+    }
+    let mut define = serde_json::Map::new();
+    for key in crate::manufacture_library::TOOL_KEYS.iter().copied() {
+        if let Some(value) = tool.tool.get(key).filter(|v| !v.is_null()) {
+            define.insert(key.into(), value.clone());
+        }
+    }
+    Some(("machining.tool.define".to_owned(), Value::Object(define)))
+}
+
 /// The operation's command, after the one that copies a library tool into the design.
 fn with_tool(tool: &ToolChoice, kind: OpKind, params: Value) -> Vec<(String, Value)> {
-    let mut commands = Vec::new();
-    // A library tool comes into the design as its own copy before the operation uses it.
-    if tool.library {
-        let mut define = serde_json::Map::new();
-        for key in crate::manufacture_library::TOOL_KEYS.iter().copied() {
-            if let Some(value) = tool.tool.get(key).filter(|v| !v.is_null()) {
-                define.insert(key.into(), value.clone());
-            }
-        }
-        commands.push(("machining.tool.define".to_owned(), Value::Object(define)));
-    }
+    let mut commands: Vec<(String, Value)> = define_command(tool).into_iter().collect();
     commands.push((kind.command().to_owned(), params));
     commands
 }

@@ -44,7 +44,7 @@ pub const DRAWING_TABS: &[&str] = &["DRAWING LAYOUT", "DRAWING ANNOTATE", "DRAWI
 
 /// The Manufacture workspace's tabs, in the order of the work (fork). They show only while the
 /// workspace does; Design's tabs are hidden meanwhile.
-pub const MANUFACTURE_TABS: &[&str] = &["CAM MILLING"];
+pub const MANUFACTURE_TABS: &[&str] = &["CAM MILLING", solidcraft_engine::ribbon::TURNING_TAB];
 
 pub fn manufacture_tab(tab: &str) -> bool {
     MANUFACTURE_TABS.contains(&tab)
@@ -62,6 +62,7 @@ pub fn tab_label(tab: &str) -> &str {
         "DRAWING PARTS" => "Parts & Tables",
         "DRAWING REVIEW" => "Review",
         "CAM MILLING" => "Milling",
+        "CAM TURNING" => "Turning",
         _ => tab.strip_prefix("RENDER ").unwrap_or(tab),
     }
 }
@@ -452,6 +453,7 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("MANAGE", AccentRamp::Main, None),
     tab_style("VIEW", AccentRamp::Main, None),
     tab_style("CAM MILLING", AccentRamp::Main, None),
+    tab_style("CAM TURNING", AccentRamp::Main, None),
     tab_style("RENDER", AccentRamp::Render, None),
     tab_style("RENDER APPEARANCE", AccentRamp::Render, None),
     tab_style("RENDER SCENE", AccentRamp::Render, None),
@@ -900,7 +902,8 @@ pub fn visible_tabs(app: &crate::SolveApp) -> Vec<&'static str> {
         return Vec::new();
     }
     if crate::manufacture::active(app) {
-        return MANUFACTURE_TABS.to_vec();
+        // Each technology has its tab, and the tab shows only while a setup runs on a machine that supports it.
+        return MANUFACTURE_TABS.iter().copied().filter(|tab| *tab != solidcraft_engine::ribbon::TURNING_TAB || solidcraft_engine::ribbon::turning_tab_shown(&app.session.doc.machining)).collect();
     }
     if !app.toolbar_custom.tab_order.is_empty() {
         return ordered_tabs(app, &app.toolbar_custom.tab_order);
@@ -1696,6 +1699,7 @@ mod tests {
             ("MANAGE", main, None),
             ("VIEW", main, None),
             ("CAM MILLING", main, None),
+            ("CAM TURNING", main, None),
             ("RENDER", render, None),
             ("RENDER APPEARANCE", render, None),
             ("RENDER SCENE", render, None),
@@ -2043,7 +2047,7 @@ mod tests {
         }
         for (s, (cmds, n)) in lists {
             assert!(
-                n <= 4 || s.tab == "CAM MILLING" || (s.tab == "SKETCH" && ((s.panel == "CONSTRAIN" && n == 7) || (s.panel == "CREATE" && n == 5))),
+                n <= 4 || s.tab == "CAM MILLING" || s.tab == "CAM TURNING" || (s.tab == "SKETCH" && ((s.panel == "CONSTRAIN" && n == 7) || (s.panel == "CREATE" && n == 5))),
                 "{}/{} promotes {n} commands",
                 s.tab,
                 s.panel
@@ -2764,7 +2768,7 @@ mod tests {
     /// Fork: one Manufacture tab, its groups in the order of the work, the libraries last.
     #[test]
     fn manufacture_ribbon_follows_the_order_of_the_work() {
-        assert_eq!(MANUFACTURE_TABS, ["CAM MILLING"]);
+        assert_eq!(MANUFACTURE_TABS, ["CAM MILLING", "CAM TURNING"]);
         assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
     }
 

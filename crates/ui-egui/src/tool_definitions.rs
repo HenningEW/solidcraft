@@ -196,6 +196,7 @@ pub(super) fn fields(d: &mut Dialog) -> Option<Vec<Field<'_>>> {
         | Kind::Dogbone { .. }
         | Kind::Manufacture(_)
         | Kind::ManufactureSetup(_)
+        | Kind::ManufactureTurn(_)
         | Kind::ManufacturePost(_)
         | Kind::TabSlot { .. }
         | Kind::CellGrid { .. }
