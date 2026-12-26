@@ -193,12 +193,14 @@ impl Sim {
         let mut ops = Vec::new();
         let mut clock = 0.0;
         let hidden = crate::manufacture::hidden_ops(app, setup);
-        let inputs = material_inputs(&reply);
+        // A lathe's stock comes from the setup's stock spec (a cylinder), not from a box: the frame alone is what it needs.
+        let lathe_setup = app.session.doc.machining.setup(setup).is_some_and(|s| s.operations.iter().any(|o| o.is_turning()));
+        let inputs = material_inputs(&reply).or_else(|| if lathe_setup { material_frame(&reply).map(|f| (f, ([0.0; 3], [0.0; 3]))) } else { None });
         let mut plan_ops: Vec<mat::PlanOp> = Vec::new();
         let mut plan_times: Vec<Vec<f64>> = Vec::new();
         let mut incomplete = false;
         // A lathe setup: the material is the rotation body of `machining.turn.simulate`, not the dexel grid of a mill.
-        let lathe = app.session.doc.machining.setup(setup).is_some_and(|s| s.operations.iter().any(|o| o.is_turning()));
+        let lathe = lathe_setup;
         let mut turn_ops: Vec<(String, Vec<[f64; 4]>)> = Vec::new();
         let mut turn_times: Vec<Vec<f64>> = Vec::new();
         for op in reply["operations"].as_array().into_iter().flatten() {
@@ -366,6 +368,12 @@ impl Sim {
 }
 
 /// The work frame and the stock box (work coordinates) of a `machining.toolpaths` reply with `sim`.
+fn material_frame(reply: &serde_json::Value) -> Option<mat::Frame> {
+    let v3 = |v: &serde_json::Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok().filter(|a| a.iter().all(|x| x.is_finite()));
+    let frame = &reply["frame"];
+    Some(mat::Frame { o: v3(&frame["o"])?, x: v3(&frame["x"])?, y: v3(&frame["y"])?, z: v3(&frame["z"])? })
+}
+
 fn material_inputs(reply: &serde_json::Value) -> Option<(mat::Frame, ([f64; 3], [f64; 3]))> {
     let v3 = |v: &serde_json::Value| serde_json::from_value::<[f64; 3]>(v.clone()).ok().filter(|a| a.iter().all(|x| x.is_finite()));
     let frame = &reply["frame"];
@@ -1026,7 +1034,7 @@ mod tests {
             h.app.run(id, p).unwrap();
         }
         let shown = h.app.run("machining.toolpaths", json!({"setup": "Turn", "sim": true})).unwrap();
-        assert!(material_inputs(&shown).is_some(), "frame/stock missing: {}", shown.to_string().chars().take(300).collect::<String>());
+        assert!(material_frame(&shown).is_some());
         let turned = h.app.run("machining.turn.simulate", json!({"setup": "Turn", "steps": true, "max_runs": 300})).unwrap();
         assert!(turned["stock"]["rings"].is_array(), "{}", turned.to_string().chars().take(300).collect::<String>());
         let mut sim = Sim::build(&mut h.app, "Turn").unwrap();
