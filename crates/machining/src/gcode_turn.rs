@@ -584,7 +584,7 @@ pub fn parse_turn(text: &str, diameter: bool) -> Result<TurnRead> {
                         return Err(CamError::Parse(n, "the live tool is started again before it was stopped (M135)".into()));
                     }
                     let mode = if plane == 17 { crate::DrivenMode::Face } else { crate::DrivenMode::Lateral };
-                    live = Some(DrivenRead { mode, rpm: word('P'), y_offset: 0.0, moves: Vec::new() });
+                    live = Some(DrivenRead { mode, rpm: word('P').or(word('S')), y_offset: 0.0, moves: Vec::new() });
                     cy = None;
                     pos = None;
                     x = None;

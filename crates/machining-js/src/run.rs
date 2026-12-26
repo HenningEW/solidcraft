@@ -50,7 +50,7 @@ fn tool_json(tool: &Tool, per: f64) -> Value {
     let mut json = json!({
         "number": tool.number, "kind": kind(tool.kind), "kindLabel": tool.kind.label(),
         "diameter": tool.diameter / per, "fluteLength": tool.flute_length / per,
-        "flutes": tool.flutes, "description": tool.description,
+        "flutes": tool.flutes, "description": tool.description, "driven": tool.driven,
     });
     if let Some(map) = json.as_object_mut() {
         if let Some(turning) = &tool.turning {
@@ -144,6 +144,8 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         return Err(CamError::Invalid(format!("operation `{}`: the spindle speed must be above 0", op.name)));
     }
     let finite = |to: Vec3| to.x.is_finite() && to.y.is_finite() && to.z.is_finite();
+    let driven = op.lathe.and_then(|l| l.driven);
+    let lateral = driven.is_some_and(|d| d.mode == solidcraft_machining::DrivenMode::Lateral);
     let mut pos: Option<Vec3> = None;
     let mut moves: Vec<Value> = Vec::with_capacity(op.path.moves.len());
     for m in &op.path.moves {
@@ -151,13 +153,15 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
             return Err(unsafe_input(format!("operation `{}` has a coordinate that is not a finite number", op.name)));
         }
         let c = |v: f64| v / per;
+        // On the cylinder of a driven operation `y` is the C angle in degrees: it is never scaled to inches.
+        let cy = |v: f64| if lateral { v } else { v / per };
         match *m {
-            Move::Rapid { to } => moves.push(json!([0, c(to.x), c(to.y), c(to.z)])),
+            Move::Rapid { to } => moves.push(json!([0, c(to.x), cy(to.y), c(to.z)])),
             Move::Feed { to, feed } | Move::Arc { to, feed, .. } | Move::ArcXz { to, feed, .. } if !(feed > 0.0) || !feed.is_finite() => {
                 let _ = to;
                 return Err(unsafe_input(format!("operation `{}` has a feed that is not above 0", op.name)));
             }
-            Move::Feed { to, feed } => moves.push(json!([1, c(to.x), c(to.y), c(to.z), c(feed)])),
+            Move::Feed { to, feed } => moves.push(json!([1, c(to.x), cy(to.y), c(to.z), c(feed)])),
             Move::Arc { to, center, ccw, feed } => {
                 let Some(from) = pos else { return Err(unsafe_input("an arc before the first positioning move".into())) };
                 if !center.x.is_finite() || !center.y.is_finite() {
@@ -221,6 +225,15 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, per: f64)
         if let (Some(v), Some(m)) = (l.css, lathe.as_object_mut()) {
             m.insert("css".into(), json!(v));
             m.insert("speed".into(), json!(if per == 1.0 { v } else { v / 0.3048 }));
+        }
+        if let (Some(d), Some(m)) = (l.driven, lathe.as_object_mut()) {
+            // A driven tool at work: where, the Y offset and the stock diameter the control's C feed is taken at (post units), where the first move is.
+            let first_z = op.path.moves.iter().find_map(|m| m.target()).map_or(0.0, |t| t.z);
+            let mode = match d.mode {
+                solidcraft_machining::DrivenMode::Face => "face",
+                solidcraft_machining::DrivenMode::Lateral => "lateral",
+            };
+            m.insert("driven".into(), json!({"mode": mode, "yOffset": d.y_offset / per, "diameter": d.diameter / per, "firstZ": first_z / per}));
         }
         map.insert("lathe".into(), without_nulls(lathe));
     }

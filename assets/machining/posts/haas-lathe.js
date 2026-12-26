@@ -9,6 +9,16 @@
 // G99 active, G02/G03 with I and K in the XZ plane (G18), M8/M9 coolant, M88/M89 high pressure,
 // M30 and the closing %.
 //
+// Driven (live) tools: after the Haas lathe manual (NGC, 2020) the live tool is started with
+// `P<rpm> M133` (M134 reverse) and stopped with M135, the C axis engages by itself when a C move is
+// written, the end face is worked in the plane G17 with the Cartesian to polar conversion G112 (off
+// with G113; X is a radius there and a path never crosses the spindle centre), a radial hole or a
+// groove on the cylinder in G18 (G19 with a Y offset) with X (diameter), C (degrees) and Z, the feed
+// per minute with G98 (the feed of a C move is taken at the diameter of setting 102 when G112 is
+// not on: the post writes that diameter in a comment). The main spindle is stopped first (M5).
+// M154/M155 (C axis engage/disengage) are NOT in that manual: they are written only when the
+// properties `cAxisEngage` and `cAxisRelease` name them (assumption: they exist on the control).
+//
 // The path is the imaginary tool tip. The corner radius is already compensated in it, so no G41/G42
 // is written. A multi-start thread is cut with the start shifted along Z by the planner, so no
 // start angle (Q) is written either.
@@ -33,11 +43,16 @@ const post = {
     safeBlock: true,
     // Line numbers: 0 for none, otherwise the step (N10, N20, ...).
     lineNumberStep: 0,
+    // Driven tools. The code that engages the C axis before a driven operation, e.g. "M154", or "" for none:
+    // the 2020 manual says the axis engages by itself, M154/M155 are an ASSUMPTION of other control versions.
+    cAxisEngage: "",
+    // The code that disengages it after, e.g. "M155", or "".
+    cAxisRelease: "",
   },
 };
 
 const motion = modal("G");
-const axis = { x: modal("X"), z: modal("Z") };
+const axis = { x: modal("X"), z: modal("Z"), y: modal("Y"), c: modal("C", { decimals: 3 }) };
 const feed = modal("F", { decimals: 4 });
 
 let number = 0;
@@ -129,12 +144,60 @@ function onCoolant(on, op, mode) {
   else if (on) comment("coolant " + mode + " has no code on a Haas lathe: switch it by hand");
 }
 
+// The axes of a move of a driven operation. On the face (G112 on) X and Y are Cartesian, X a radius; on the cylinder X is the
+// diameter, C the angle in degrees (never scaled), Y the offset of the tool's line.
+let driven = null;
+
+function drivenAxes(m) {
+  if (driven.mode === "face") return [axis.x.format(m.x), axis.y.format(m.y), axis.z.format(m.z)];
+  const y = driven.yOffset !== 0 ? [axis.y.format(driven.yOffset)] : [];
+  return [axis.x.format(x(m.x))].concat(y, [axis.c.format(m.y), axis.z.format(m.z)]);
+}
+
 function onRapid(m) {
+  if (driven) return blk.apply(null, [motion.format(0)].concat(drivenAxes(m)));
   blk(motion.format(0), axis.x.format(x(m.x)), axis.z.format(m.z));
 }
 
 function onLinear(m) {
+  if (driven) return blk.apply(null, [motion.format(1)].concat(drivenAxes(m), [feed.format(m.feed)]));
   blk(motion.format(1), axis.x.format(x(m.x)), axis.z.format(m.z), feed.format(m.feed));
+}
+
+// An arc on the end face under G112 (the plane G17): I and J from the start.
+function onArc(m) {
+  if (!driven || driven.mode !== "face") error("an arc is only written on the end face of a driven operation");
+  blk.apply(null, [motion.format(m.ccw ? 3 : 2)].concat([axis.x.force(m.x), axis.y.force(m.y), axis.z.format(m.z)], ["I" + fmt(m.i), "J" + fmt(m.j), feed.format(m.feed)]));
+}
+
+// A driven (live) tool starts: the main spindle stops, feed per minute, the plane, the live tool, and on the face the conversion.
+function onDrivenStart(d, op) {
+  driven = d;
+  blk("M5");
+  comment("driven tool: the C feed is taken at the diameter " + fmt(d.diameter, { decimals: 3 }) + " (setting 102 must match)");
+  blk("G98");
+  blk(d.mode === "face" ? "G17" : d.yOffset !== 0 ? "G19" : "G18");
+  if (property("cAxisEngage")) blk(property("cAxisEngage"));
+  blk("P" + fmt(op.spindleRpm, { decimals: 0 }), "M133");
+  if (d.mode === "face") {
+    blk("G00", "X" + fmt(x(d.diameter / 2 + 10)), "C0", "Z" + fmt(d.firstZ));
+    blk("G112");
+  }
+  ["x", "y", "z", "c"].forEach(function (k) { axis[k].reset(); });
+  motion.reset();
+  feed.reset();
+}
+
+function onDrivenEnd(d, op) {
+  if (d.mode === "face") blk("G113");
+  blk("M135");
+  if (property("cAxisRelease")) blk(property("cAxisRelease"));
+  blk("G18");
+  blk("G99");
+  driven = null;
+  ["x", "y", "z", "c"].forEach(function (k) { axis[k].reset(); });
+  motion.reset();
+  feed.reset();
 }
 
 // G2 is clockwise with Z to the right and X up, which is from +X towards +Z: the move's `ccw`

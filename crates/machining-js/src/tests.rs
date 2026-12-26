@@ -967,6 +967,10 @@ fn turning_program() -> Program {
     }
 }
 
+fn has_line(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l == line)
+}
+
 fn has(text: &str, line: &str) {
     assert!(text.lines().any(|l| l == line), "no `{line}` in\n{text}");
 }
@@ -1092,4 +1096,116 @@ fn a_machine_that_cannot_turn_or_hold_a_surface_speed_is_refused() {
         op.lathe = Some(LatheSpindle::css(200.0, None));
     }
     assert!(post.encode(&open).is_err());
+}
+
+/// A driven drill on a lathe with a C axis and a Y axis, and the stock Ø40 free from z -45 to 0.
+fn driven_setup() -> (Tool, solidcraft_machining::Machine) {
+    let mut t = Tool::new(7, ToolKind::Drill, 6.0, 40.0);
+    t.driven = true;
+    t.spindle_rpm = Some(3000.0);
+    t.feed = Some(300.0);
+    t.station = Some(7);
+    let mut m = solidcraft_machining::Machine::new("l", "Lathe");
+    m.technologies.turning = true;
+    m.lathe.driven_tools = true;
+    m.lathe.c_axis = true;
+    m.lathe.y_axis = true;
+    (t, m)
+}
+
+fn driven_program(plan: &solidcraft_machining::turn_driven::DrivenPlan, tool: &Tool) -> Program {
+    Program {
+        name: "Driven".into(),
+        comment: String::new(),
+        work_offset: Some(1),
+        operations: vec![Operation {
+            name: "Bohren".into(),
+            tool: tool.clone(),
+            spindle_rpm: plan.rpm,
+            coolant: Coolant::Off,
+            path: plan.path.clone(),
+            cycles: Vec::new(),
+            lathe: Some(LatheSpindle::driven(plan.work)),
+        }],
+    }
+}
+
+fn driven_base<'a>(t: &'a Tool, m: &'a solidcraft_machining::Machine) -> solidcraft_machining::turn_driven::DrivenBase<'a> {
+    solidcraft_machining::turn_driven::DrivenBase {
+        stock: solidcraft_machining::turn_profile::Rect { r0: 0.0, r1: 20.0, z0: -50.0, z1: 0.0 },
+        free_z: Some((-45.0, 0.0)),
+        chuck_at_max_z: false,
+        tool: t,
+        machine: Some(m),
+    }
+}
+
+#[test]
+fn the_lathe_posts_write_driven_face_and_cylinder_work_with_c_and_y_and_it_reads_back() {
+    use solidcraft_machining::turn_driven::*;
+    let (t, m) = driven_setup();
+    let holes = bolt_circle(3, 24.0, 90.0, [0.0, 0.0]).unwrap();
+    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes, depth: 8.0, peck: None, dwell: 0.0 }).unwrap();
+    let side = plan_lateral_drill(
+        &driven_base(&t, &m),
+        &LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 0.0], [-20.0, 120.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 4.0 },
+    )
+    .unwrap();
+    for name in SHIPPED_LATHE {
+        let post = bundled(name);
+        let program = driven_program(&face, &t);
+        let text = post.encode(&program).unwrap().text;
+        // The order of the live tool, the conversion and its end; the main spindle is stopped first; X is a radius on the face.
+        let at = |s: &str| text.lines().position(|l| l == s).unwrap_or_else(|| panic!("no `{s}` in\n{text}"));
+        assert!(at("M5") < at("G17") && at("G17") < at(if name == "haas-lathe" { "P3000 M133" } else { "S3000 M133" }), "{name}\n{text}");
+        assert!(at("G112") < at("G113") && at("G113") < at("M135"), "{text}");
+        assert!(text.lines().any(|l| l.starts_with("G0 X0 Y12") || l.starts_with("G1 X0 Y12") || l.contains("X0 Y12 ")), "{text}");
+        let rb = readback(&text, &program, &post.readback_post()).unwrap();
+        assert!(rb.within(), "{name}: {rb:?}");
+        let bad = text.replace("Y12", "Y11");
+        assert_ne!(bad, text);
+        assert!(readback(&bad, &program, &post.readback_post()).map_or(true, |r| !r.within()));
+
+        // The cylinder with a Y offset: the plane G19, X the diameter, C in degrees and the Y offset.
+        let program = driven_program(&side, &t);
+        let text = post.encode(&program).unwrap().text;
+        has(&text, "G19");
+        // Modal words are not repeated: Y4 stands once at the start, C120 as its own block, Z-20 stays.
+        assert!(text.lines().any(|l| l.contains("Y4") && l.contains("C0") && l.contains("Z-20")) && has_line(&text, "C120"), "{name}\n{text}");
+        assert!(!text.contains("G112"));
+        let rb = readback(&text, &program, &post.readback_post()).unwrap();
+        assert!(rb.within(), "{name}: {rb:?}");
+        let bad = text.replace("C120", "C121");
+        assert!(readback(&bad, &program, &post.readback_post()).map_or(true, |r| !r.within()));
+    }
+    // The Haas post writes M154/M155 only when told to (they are not in its manual).
+    let post = bundled("haas-lathe");
+    let program = driven_program(&face, &t);
+    let plain = post.encode(&program).unwrap().text;
+    assert!(!plain.contains("M154") && !plain.contains("M155"));
+    let mut props = Map::new();
+    props.insert("cAxisEngage".into(), json!("M154"));
+    props.insert("cAxisRelease".into(), json!("M155"));
+    let with = post.encode_with(&program, &props).unwrap().text;
+    let at = |s: &str| with.lines().position(|l| l == s).unwrap();
+    assert!(at("M154") < at("P3000 M133") && at("M135") < at("M155"), "{with}");
+    // Inch: lengths scale, the C angle does not.
+    let inch = JsPost::load(&bundled_source("haas-lathe").replace("units: \"mm\"", "units: \"inch\"")).unwrap();
+    let text = inch.encode(&driven_program(&side, &t)).unwrap().text;
+    assert!(has_line(&text, "C120"), "{text}");
+    assert!(readback(&text, &driven_program(&side, &t), &inch.readback_post()).unwrap().within());
+}
+
+#[test]
+fn a_post_without_the_driven_events_refuses_a_driven_operation_and_a_milling_post_the_lathe_work() {
+    use solidcraft_machining::turn_driven::*;
+    let (t, m) = driven_setup();
+    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 }).unwrap();
+    let program = driven_program(&face, &t);
+    let source = bundled_source("haas-lathe").replace("function onDrivenStart(", "function notDrivenStart(");
+    let e = JsPost::load(&source).unwrap().encode(&program).unwrap_err().to_string();
+    assert!(e.contains("onDrivenStart"), "{e}");
+    for name in SHIPPED {
+        assert!(bundled(name).encode(&program).is_err(), "{name}");
+    }
 }

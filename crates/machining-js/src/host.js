@@ -26,7 +26,7 @@
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -304,7 +304,21 @@
       H.rpm = null;
       H.css = null;
     }
-    if (op.lathe && op.lathe.css !== undefined) {
+    var driven = op.lathe && op.lathe.driven ? op.lathe.driven : null;
+    H.driven = driven;
+    if (driven) {
+      // A driven (live) tool: the main spindle stops and the tool's own spindle runs; the post writes both in these two events.
+      need("onDrivenStart", "a driven (live) tool");
+      need("onDrivenEnd", "a driven (live) tool");
+      H.rpm = null;
+      H.css = null;
+      if (H.coolant !== op.coolantMode) {
+        if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
+        if (op.coolantMode !== "off") { call("onCoolant", true, op, op.coolantMode); }
+        H.coolant = op.coolantMode;
+      }
+      H.ev.onDrivenStart(driven, op);
+    } else if (op.lathe && op.lathe.css !== undefined) {
       // Constant surface speed: the speed and its limit are the state, not the rpm.
       var key = op.lathe.speed + "/" + op.lathe.rpmLimit;
       if (H.css !== key) {
@@ -318,7 +332,7 @@
       H.rpm = op.spindleRpm;
       H.css = null;
     }
-    if (H.coolant !== op.coolantMode) {
+    if (!driven && H.coolant !== op.coolantMode) {
       if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
       if (op.coolantMode !== "off") { call("onCoolant", true, op, op.coolantMode); }
       H.coolant = op.coolantMode;
@@ -377,6 +391,7 @@
         continue;
       }
       var mv = { x: m[1], y: m[2], z: m[3], from: from };
+      if (driven) { mv.mode = driven.mode; }
       if (k === tapOut) {
         need("onSpindleReverse", "tapping as single blocks (the spindle turns round at the bottom)");
         H.ev.onSpindleReverse(true, H.lastOp);
@@ -408,6 +423,7 @@
       from = { x: mv.x, y: mv.y, z: mv.z };
       if (k === tapOut) { H.ev.onSpindleReverse(false, H.lastOp); }
     }
+    if (driven) { H.ev.onDrivenEnd(driven, op); H.driven = null; }
     call("onOperationEnd", op);
   }
 
