@@ -1114,6 +1114,8 @@ mod tests {
         let mut c = setup_window(kind);
         assert!(!c.hold, "no holder until asked for");
         assert!(store(&mut h, &c, &inputs).workholding.is_none());
+        // Reopened on the setup it made, so that OK changes it and makes no second one.
+        c = setup_window(open(&h.app).unwrap().0);
         c.hold = true;
         (c.hold_kind, c.hold_end) = (1, 1);
         (c.hold_length, c.hold_diameter, c.hold_body) = ("10 mm + 5 mm".into(), "60 mm".into(), "0 mm".into());

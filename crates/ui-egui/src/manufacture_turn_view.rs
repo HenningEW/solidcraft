@@ -82,7 +82,7 @@ fn triple(v: &Value) -> Option<[f64; 3]> {
 
 /// An arc about `centre` from `from` through the signed `sweep` (radians, positive counter-clockwise), a point every 10° at most.
 fn arc_points(from: [f64; 2], centre: [f64; 2], sweep: f64) -> Vec<[f64; 2]> {
-    let n = ((sweep.abs() / 0.174_5).ceil() as usize).clamp(1, 72);
+    let n = ((sweep.abs() / std::f64::consts::PI * 18.0 - 1e-9).ceil() as usize).clamp(1, 72);
     let d = [from[0] - centre[0], from[1] - centre[1]];
     (0..=n)
         .map(|k| {
