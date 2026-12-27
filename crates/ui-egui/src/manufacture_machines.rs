@@ -759,6 +759,28 @@ mod tests {
         assert!(params.get("acceleration").is_none() && params.get("lookahead").is_none() && params.get("tool_positions").is_none());
     }
 
+    /// The rotary fields of a mill: the ticked abilities and the axes make the `rotary` parameter, the machine file keeps
+    /// them, and the editor reads them back; with nothing ticked (or no milling) nothing is sent.
+    #[test]
+    fn manufacture_machine_rotary_fields_round_trip() {
+        let h = Harness::new();
+        let mut draft = Draft { name: "Mini".into(), ..Draft::default() };
+        assert!(draft.params(&h.app).unwrap().get("rotary").is_none(), "nothing ticked: no rotary parameter");
+        draft.tilt.flags = [true, true, false];
+        draft.tilt.axes = vec![AxisDraft { name: 0, direction: 1, head: 0, min: "-120".into(), max: "120".into(), offset: ["0".into(), "5".into(), String::new()] }];
+        let params = draft.params(&h.app).unwrap();
+        assert_eq!(params["rotary"]["axes"][0], json!({"name": "A", "direction": "-x", "kind": "table", "min": -120.0, "max": 120.0, "offset": [0.0, 5.0, 0.0]}), "{params}");
+        assert_eq!((params["rotary"]["positioned"].clone(), params["rotary"]["fourth"].clone()), (json!(true), json!(true)));
+        assert_eq!(params["rotary_axes"], json!(["A"]), "the old list follows the described axes");
+        let back = TiltDraft::of(&params["rotary"]);
+        assert_eq!((back.flags, back.axes.len(), back.axes[0].direction, back.axes[0].min.as_str(), back.axes[0].offset[1].as_str()), ([true, true, false], 1, 1, "-120", "5"));
+        draft.tilt.axes[0].min = "wide".into();
+        assert!(draft.params(&h.app).is_err(), "a typed angle that is not a number is said so");
+        draft.technologies = Technologies { milling: false, turning: true, ..Technologies::default() };
+        draft.tilt.axes[0].min = "-120".into();
+        assert!(draft.params(&h.app).unwrap().get("rotary").is_none(), "a lathe has no rotary axes of a mill");
+    }
+
     /// Clicking a machine's row (its cell text) selects it, and a double-click opens the editor.
     #[test]
     fn manufacture_machines_row_click_selects_and_double_click_edits() {

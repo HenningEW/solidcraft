@@ -229,7 +229,11 @@ pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> 
 }
 
 /// `machining.orientation.from_face`: what a face of the part asks of the rotary axes of the setup's machine.
-pub(super) fn from_face(s: &Session, p: &Value) -> Result<Value> {
+fn from_face(s: &mut Session, p: &Value) -> Result<Value> {
+    face_orientation(s, p)
+}
+
+fn face_orientation(s: &Session, p: &Value) -> Result<Value> {
     let cmd = "machining.orientation.from_face";
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?;
     let setup = super::machining::live_setup(s, setup_name).map_err(|e| bad(cmd, e))?;
@@ -265,7 +269,7 @@ pub(super) fn from_face(s: &Session, p: &Value) -> Result<Value> {
 
 /// [`from_face`] for a window: the same reply, the error as text.
 pub fn orientation_from_face(s: &Session, p: &Value) -> std::result::Result<Value, String> {
-    from_face(s, p).map_err(|e| e.to_string())
+    face_orientation(s, p).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -326,12 +330,13 @@ mod tests {
     #[test]
     fn an_operation_on_the_side_face_turns_the_table_and_back() {
         let mut s = mill();
-        let outline = json!([[2, -8], [38, -8], [38, -2], [2, -2]]);
+        // In the tilted plane the +Y face is the stock's top at z 30 (the part is 10 deep there, y 0 to 10): 1 mm into it.
+        let outline = json!([[2, 2], [38, 2], [38, 8], [2, 8]]);
         run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1}));
         let reply = run(
             &mut s,
             "machining.op.contour",
-            json!({"setup": "Top", "name": "Side", "tool": 1, "outer": outline, "side": "on", "bottom": -1, "stepdown": 1, "orientation": {"face": {"body": "Block", "at": [20, 30, 5]}}}),
+            json!({"setup": "Top", "name": "Side", "tool": 1, "outer": outline, "side": "on", "top": 30, "bottom": 29, "clearance": 40, "retract": 35, "stepdown": 1, "orientation": {"face": {"body": "Block", "at": [20, 30, 5]}}}),
         );
         assert!(reply["error"].is_null(), "{reply}");
         run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright again", "tool": 1, "outer": [[4, 4], [36, 4], [36, 26], [4, 26]], "side": "on", "bottom": -2, "stepdown": 1}));
@@ -365,8 +370,8 @@ mod tests {
     #[test]
     fn the_setup_default_is_inherited_overridden_and_the_travel_is_checked() {
         let mut s = mill();
-        run(&mut s, "machining.setup", json!({"name": "Top", "default_orientation": {"angles": {"A": -90}}}));
-        let first = run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Inherits", "tool": 1, "outer": [[2, -8], [38, -8], [38, -2], [2, -2]], "side": "on", "bottom": -1, "stepdown": 1}));
+        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}, "default_orientation": {"angles": {"A": -90}}}));
+        let first = run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Inherits", "tool": 1, "outer": [[2, 2], [38, 2], [38, 8], [2, 8]], "side": "on", "top": 30, "bottom": 29, "clearance": 40, "retract": 35, "stepdown": 1}));
         assert!(first["error"].is_null(), "{first}");
         run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1, "orientation": null}));
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));

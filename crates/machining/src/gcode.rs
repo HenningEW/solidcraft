@@ -391,7 +391,7 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
     parse_marked(text, None)
 }
 
-/// Where a block with rotary axis words stands in the program: the number of moves read before it and the
+/// Where a block with rotary axis words stands in the program: the number of cutting moves read before it and the
 /// angles it sets (A, B, C; `None` for an axis it does not name).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AngleMark {
@@ -417,11 +417,15 @@ pub(crate) fn parse_marked(text: &str, mut marks: Option<&mut Vec<AngleMark>>) -
             return Err(CamError::TooLarge(format!("more than {MAX_LINES} lines")));
         }
         let ws = words(line, n)?;
+        // `G53` moves in machine coordinates (the retract before the rotary axes turn, the way home): not a move of the program's path.
+        if ws.iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i64 == 530) {
+            continue;
+        }
         if let Some(marks) = marks.as_deref_mut() {
             let get = |letter: char| ws.iter().find(|(c, _)| *c == letter).map(|(_, v)| *v);
             let angles = [get('A'), get('B'), get('C')];
             if angles.iter().any(Option::is_some) {
-                marks.push(AngleMark { moves: moves.len(), angles });
+                marks.push(AngleMark { moves: moves.iter().filter(|m| matches!(m, Move::Feed { .. } | Move::Arc { .. })).count(), angles });
             }
         }
         let mut dwell = false;

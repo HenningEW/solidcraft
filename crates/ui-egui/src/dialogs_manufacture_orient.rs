@@ -147,7 +147,8 @@ pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Resu
             for name in caps.names() {
                 let text = o.angles.iter().find(|(n, _)| n == name).map_or("0 deg", |(_, t)| t.as_str());
                 if text.trim().is_empty() {
-                    return Err(tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.orient.angle", axis = name)).to_owned());
+                    let what = tr!(app, "manufacture.orient.angle", axis = name);
+                    return Err(tr!(app, "manufacture.needs_number", what = &what).to_owned());
                 }
                 angles.insert(name.to_owned(), angle_value(text));
             }

@@ -2348,6 +2348,39 @@ mod tests {
         assert!(again.leads.control && again.leads.separate && again.leads.kind_out == 1 && again.leads.path_side == 1 && again.stock_axial == "0.1 mm");
     }
 
+    /// The Orientation tab is there only when the setup's machine has rotary axes; its choice becomes the `orientation`
+    /// parameter: angles by the axis names, `null` for upright, nothing for "as the setup".
+    #[test]
+    fn manufacture_orientation_tab_follows_the_machine_and_writes_the_parameter() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"mini"})).unwrap();
+        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
+        let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
+        for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
+            inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
+        }
+        assert!(!orient::offered(&h.app, &c), "the machine is not in the list: no tab");
+        h.app.manufacture.machines = vec![json!({"id": "flat", "name": "Flat", "rotary": {"positioned": false, "fourth": false, "simultaneous": false, "axes": []}})];
+        assert!(!orient::offered(&h.app, &c));
+        h.app.manufacture.machines = vec![json!({"id": "mini", "name": "Mini", "rotary": {"positioned": true, "fourth": true, "simultaneous": false,
+            "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120.0, "max": 120.0, "offset": [0.0, 0.0, 0.0]}]}})];
+        assert!(orient::offered(&h.app, &c), "a machine with an A axis: the tab is there");
+        let order = |c: &Operation| commands(&h.app, c, &inputs).unwrap().last().unwrap().1.clone();
+        assert!(order(&c).get("orientation").is_none(), "as the setup: nothing is sent");
+        c.orient.mode = 2;
+        c.orient.angles = vec![("A".into(), "-90".into())];
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": -90.0}}));
+        c.orient.angles = vec![("A".into(), "30 deg".into())];
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "an expression goes as typed");
+        c.orient.mode = 1;
+        let upright = order(&c);
+        assert!(upright.get("orientation").is_some_and(Value::is_null), "upright: an explicit null");
+        c.orient.mode = 3;
+        assert!(commands(&h.app, &c, &inputs).is_err(), "a face tilt needs the face picked");
+    }
+
     /// A typed roughness sets the feed per tooth, a typed feed per tooth shows its roughness.
     #[test]
     fn manufacture_roughness_and_feed_per_tooth_follow_each_other() {

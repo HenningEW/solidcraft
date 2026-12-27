@@ -66,7 +66,8 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
     };
     const TOLERANCE: f64 = 0.0051;
     for op in &program.operations {
-        let count = op.path.moves.len();
+        // Counted in cutting moves: a post may leave out or add rapids, never a cut.
+        let count = op.path.moves.iter().filter(|m| matches!(m, Move::Feed { .. } | Move::Arc { .. })).count();
         if count == 0 {
             continue;
         }
