@@ -10,6 +10,11 @@
 //! knows the machine axes. A caller that simulates a setup in another orientation (or, later,
 //! turning about a rotation axis) transforms its points into this frame first.
 //!
+//! A tilted cutter (3+2 operations, [`Dexels::apply_path_axis`]) keeps the columns vertical and
+//! gives the cutter any axis: for each column the z intervals of every conical band of the cutter
+//! are solved analytically (a quadratic in z, see `Tilt::column`) and subtracted, pose by pose
+//! along the path. The upright case keeps its own tabulated code, unchanged.
+//!
 //! The math is CAM-local on purpose (a discretized sweep, no B-rep decision); the exact
 //! geometry stays in solidcore.
 //!
@@ -253,6 +258,7 @@ fn corner_arc(pts: &mut Vec<(f64, f64)>, cx: f64, cr: f64) {
 
 /// The occupancy of a [`ToolShape`] by radial distance `d`, tabulated: the z intervals (relative
 /// to the tip) the tool fills at that distance from its axis.
+#[derive(Clone, Debug)]
 struct Profile {
     inv_dd: f64,
     rmax: f64,
@@ -306,6 +312,156 @@ fn occupancy_at(bands: &[Band], d: f64, out: &mut Vec<(f64, f64)>) {
             _ => out.push(iv),
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The cutter with any axis
+// ---------------------------------------------------------------------------------------------
+
+/// Most poses one straight move of a tilted cutter is sampled at.
+const MAX_POSES: usize = 50_000;
+/// An axis with both horizontal parts below this (and z > 0) is the upright case.
+const UPRIGHT_EPS: f64 = 1.0e-9;
+
+/// A cutter whose axis `axis` (unit, from the tip toward the holder) is not the grid's +Z.
+#[derive(Clone, Debug)]
+struct Tilt {
+    bands: Vec<Band>,
+    axis: [f64; 3],
+    rmax: f64,
+    height: f64,
+}
+
+/// The upright cutter (tabulated radii) or a tilted one (analytic bands).
+#[derive(Clone, Debug)]
+enum Cutter {
+    Upright(Profile),
+    Tilted(Tilt),
+}
+
+/// `axis` as a unit vector; `None` when it is not finite, absurd or (nearly) zero.
+fn unit_axis(axis: [f64; 3]) -> Option<[f64; 3]> {
+    if !usable(axis) {
+        return None;
+    }
+    let l = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    (l > 1e-9).then(|| [axis[0] / l, axis[1] / l, axis[2] / l])
+}
+
+impl Cutter {
+    fn new(shape: &ToolShape, cell: f64, axis: [f64; 3]) -> Option<Cutter> {
+        let d = unit_axis(axis)?;
+        if d[0].abs() < UPRIGHT_EPS && d[1].abs() < UPRIGHT_EPS && d[2] > 0.0 {
+            Some(Cutter::Upright(Profile::new(shape, cell)))
+        } else {
+            Some(Cutter::Tilted(Tilt { bands: shape.bands.clone(), axis: d, rmax: shape.rmax, height: shape.height }))
+        }
+    }
+}
+
+/// Calls `emit(lo, hi)` for the parts of `[tl, th]` where `a t² + b t + c <= 0`.
+fn quadratic_le(a: f64, b: f64, c: f64, tl: f64, th: f64, push: &mut impl FnMut(f64, f64)) {
+    let mut emit = |lo: f64, hi: f64| {
+        let (lo, hi) = (lo.max(tl), hi.min(th));
+        if lo < hi && lo.is_finite() && hi.is_finite() {
+            push(lo, hi);
+        }
+    };
+    let inf = f64::INFINITY;
+    if a.abs() < 1e-12 {
+        if b.abs() < 1e-12 {
+            if c <= 0.0 {
+                emit(-inf, inf);
+            }
+        } else if b > 0.0 {
+            emit(-inf, -c / b);
+        } else {
+            emit(-c / b, inf);
+        }
+        return;
+    }
+    let disc = b * b - 4.0 * a * c;
+    if a > 0.0 {
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            emit((-b - s) / (2.0 * a), (-b + s) / (2.0 * a));
+        }
+    } else if disc <= 0.0 {
+        emit(-inf, inf);
+    } else {
+        let s = disc.sqrt();
+        // a < 0: the smaller root is the one with +s.
+        emit(-inf, (-b + s) / (2.0 * a));
+        emit((-b - s) / (2.0 * a), inf);
+    }
+}
+
+impl Tilt {
+    /// The z intervals (grid-local) the cutter with its tip at `p` fills over the column at `(cx, cy)`,
+    /// `shrink` smaller in radius (collision test). Derivation: a point `P = (cx, cy, p.z + t)` has the
+    /// height `h = (P - p) . d = h0 + dz t` along the axis and the squared distance
+    /// `rho² = |P - p|² - h²` from it. A band of radii `r0..r1` over `z0..z1` holds it when
+    /// `z0 <= h <= z1` and `rho <= c + m t` (the radius there, linear in t); squaring gives the quadratic
+    /// `(1 - dz² - m²) t² - 2 (h0 dz + c m) t + (q0 - h0² - c²) <= 0` with `q0 = wx² + wy²`, solved
+    /// within the `t` range of `h`. A band whose `t` range lies outside `window` (the column's material, relative to
+    /// the tip's z) is skipped.
+    fn column(&self, p: [f64; 3], cx: f64, cy: f64, shrink: f64, window: (f64, f64), out: &mut Vec<(f64, f64)>) {
+        out.clear();
+        let [dx, dy, dz] = self.axis;
+        let (wx, wy) = (cx - p[0], cy - p[1]);
+        let (h0, q0) = (wx * dx + wy * dy, wx * wx + wy * wy);
+        for b in &self.bands {
+            let span = b.z1 - b.z0;
+            if span <= 1e-12 {
+                continue;
+            }
+            let (r0, r1) = ((b.r0 - shrink).max(0.0), (b.r1 - shrink).max(0.0));
+            let k = (r1 - r0) / span;
+            let m = k * dz;
+            let c = r0 + k * (h0 - b.z0);
+            let range = if dz.abs() < 1e-12 {
+                if h0 < b.z0 || h0 > b.z1 {
+                    continue;
+                }
+                (f64::NEG_INFINITY, f64::INFINITY)
+            } else {
+                let (u, v) = ((b.z0 - h0) / dz, (b.z1 - h0) / dz);
+                (u.min(v), u.max(v))
+            };
+            if range.1 < window.0 || range.0 > window.1 {
+                continue;
+            }
+            quadratic_le(1.0 - dz * dz - m * m, -2.0 * (h0 * dz + c * m), q0 - h0 * h0 - c * c, range.0, range.1, &mut |lo, hi| {
+                out.push((p[2] + lo, p[2] + hi));
+            });
+        }
+    }
+
+    /// The tip of the axis' end in the xy plane relative to the tip (the shadow of the axis).
+    fn shadow(&self) -> (f64, f64) {
+        (self.height * self.axis[0], self.height * self.axis[1])
+    }
+
+    /// Whether the column at `(cx, cy)` lies within the cutter's radius of the shadow of its axis.
+    fn near_shadow(&self, p: [f64; 3], cx: f64, cy: f64) -> bool {
+        let (sx, sy) = self.shadow();
+        let (wx, wy) = (cx - p[0], cy - p[1]);
+        let l2 = sx * sx + sy * sy;
+        let u = if l2 < 1e-18 { 0.0 } else { ((wx * sx + wy * sy) / l2).clamp(0.0, 1.0) };
+        let (ex, ey) = (wx - sx * u, wy - sy * u);
+        ex * ex + ey * ey <= self.rmax * self.rmax
+    }
+
+    /// The z range (grid-local) the cutter at `p` can reach.
+    fn z_reach(&self, p: [f64; 3]) -> (f64, f64) {
+        let top = self.height * self.axis[2];
+        (p[2] + top.min(0.0) - self.rmax, p[2] + top.max(0.0) + self.rmax)
+    }
+}
+
+/// The poses `i / n` of a move of length `len` sampled every `step`: their count.
+fn pose_count(len: f64, step: f64) -> usize {
+    ((len / step).ceil() as usize).clamp(1, MAX_POSES)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -617,6 +773,105 @@ impl Dexels {
         Some([p[0], p[1], p[2] + self.min[2]])
     }
 
+    fn cut_by(&mut self, c: &Cutter, a: [f64; 3], b: [f64; 3]) -> f64 {
+        match c {
+            Cutter::Upright(prof) => self.cut_with(prof, a, b),
+            Cutter::Tilted(t) => self.cut_tilted(t, a, b),
+        }
+    }
+
+    fn hit_by(&self, c: &Cutter, a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+        match c {
+            Cutter::Upright(prof) => self.hit_with(prof, a, b),
+            Cutter::Tilted(t) => self.hit_tilted(t, a, b),
+        }
+    }
+
+    /// Like [`Dexels::cut_segment`] for a cutter whose axis (from the tip toward the holder) is `axis`
+    /// in grid coordinates; it need not be a unit vector. `(0, 0, 1)` is the upright cutter. A zero or
+    /// non-finite axis does nothing.
+    pub fn cut_segment_axis(&mut self, tool: &ToolShape, axis: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (true, true, Some(c)) = (usable(a), usable(b), Cutter::new(tool, self.cell, axis)) else { return 0.0 };
+        self.cut_by(&c, a, b)
+    }
+
+    /// Like [`Dexels::first_hit`] for a cutter with the axis `axis`.
+    pub fn first_hit_axis(&self, tool: &ToolShape, axis: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+        let (true, true, Some(c)) = (usable(a), usable(b), Cutter::new(tool, self.cell, axis)) else { return None };
+        self.hit_by(&c, a, b)
+    }
+
+    /// The tilted cutter's sweep: poses every quarter cell along the move, each one's z intervals
+    /// taken out of the columns near it.
+    fn cut_tilted(&mut self, t: &Tilt, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (a, b) = (self.local(a), self.local(b));
+        let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
+        let n = pose_count(len, (self.cell * 0.25).max(1e-9));
+        let (mut cuts, mut scratch) = (Vec::<(f64, f64)>::new(), Vec::<Iv>::new());
+        let (sx, sy) = t.shadow();
+        let mut removed = 0.0;
+        for i in 0..=n {
+            let u = i as f64 / n as f64;
+            let p = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+            let Some((x0, x1, y0, y1)) = self.column_box([p[0], p[1], 0.0], [p[0] + sx, p[1] + sy, 0.0], t.rmax) else { continue };
+            let (zlo, zhi) = t.z_reach(p);
+            for iy in y0..=y1 {
+                for ix in x0..=x1 {
+                    let col = &mut self.cols[iy * self.nx + ix];
+                    let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+                    if f64::from(last.1) <= zlo || f64::from(first.0) >= zhi {
+                        continue;
+                    }
+                    let (cx, cy) = (self.min[0] + (ix as f64 + 0.5) * self.cell, self.min[1] + (iy as f64 + 0.5) * self.cell);
+                    if !t.near_shadow(p, cx, cy) {
+                        continue;
+                    }
+                    t.column(p, cx, cy, 0.0, (f64::from(first.0) - p[2], f64::from(last.1) - p[2]), &mut cuts);
+                    if cuts.is_empty() {
+                        continue;
+                    }
+                    merge_cuts(&mut cuts);
+                    removed += subtract(col, &cuts, &mut scratch);
+                }
+            }
+        }
+        removed * self.cell * self.cell
+    }
+
+    /// The first pose (tip position) along `a` to `b` where the tilted cutter overlaps material by more
+    /// than the collision tolerance.
+    fn hit_tilted(&self, t: &Tilt, a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+        let (a, b) = (self.local(a), self.local(b));
+        let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
+        let n = pose_count(len, (self.cell * 0.5).min(t.rmax * 0.5).max(1e-9));
+        let mut ivs = Vec::<(f64, f64)>::new();
+        let (sx, sy) = t.shadow();
+        for i in 0..=n {
+            let u = i as f64 / n as f64;
+            let p = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+            let Some((x0, x1, y0, y1)) = self.column_box([p[0], p[1], 0.0], [p[0] + sx, p[1] + sy, 0.0], t.rmax) else { continue };
+            let (zlo, zhi) = t.z_reach(p);
+            for iy in y0..=y1 {
+                for ix in x0..=x1 {
+                    let col = &self.cols[iy * self.nx + ix];
+                    let (Some(first), Some(last)) = (col.first(), col.last()) else { continue };
+                    if f64::from(last.1) <= zlo + COLLISION_TOLERANCE || f64::from(first.0) >= zhi - COLLISION_TOLERANCE {
+                        continue;
+                    }
+                    let (cx, cy) = self.center(ix, iy);
+                    if !t.near_shadow(p, cx, cy) {
+                        continue;
+                    }
+                    t.column(p, cx, cy, COLLISION_TOLERANCE, (f64::from(first.0) - p[2], f64::from(last.1) - p[2]), &mut ivs);
+                    if ivs.iter().any(|&(lo, hi)| col.iter().any(|m| hi.min(f64::from(m.1)) - lo.max(f64::from(m.0)) > COLLISION_TOLERANCE)) {
+                        return Some([p[0], p[1], p[2] + self.min[2]]);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Simulates a toolpath with `tool`: feed moves and arcs cut (arcs and helices are split
     /// into chords within a quarter cell), rapid moves only check for collisions with the
     /// material as it stands at that moment. A rapid is checked the way the posts write it: when
@@ -625,15 +880,38 @@ impl Dexels {
     /// reported in `shank_collisions` and removes nothing. The path's coordinates are the grid's.
     /// Moves with a non-finite coordinate are skipped and counted.
     pub fn apply_path(&mut self, path: &Toolpath, tool: &Tool) -> SimReport {
+        self.apply_path_axis(path, tool, [0.0, 0.0, 1.0])
+    }
+
+    /// [`Dexels::apply_path`] for a cutter whose axis (from the tip toward the holder) is `axis` in grid
+    /// coordinates, as a 3+2 operation holds it: `(0, 0, 1)` gives exactly `apply_path`. The path's points are
+    /// grid coordinates of the tip. A rapid is checked as the posts write it for a tilted plane: when it
+    /// moves toward the holder, first along the axis and then across; otherwise first across and then along
+    /// the axis. A tilted cutter takes feed moves only as straight pieces: an arc is skipped and counted (the
+    /// caller splits arcs of a tilted plane into chords first). A zero or non-finite axis skips every move.
+    pub fn apply_path_axis(&mut self, path: &Toolpath, tool: &Tool, axis: [f64; 3]) -> SimReport {
         let mut report = SimReport::default();
         let Ok(shape) = ToolShape::of(tool) else {
             report.skipped_moves = path.moves.len();
             return report;
         };
-        let prof = Profile::new(&shape, self.cell);
-        let (cutter, shank) = match shape.split() {
-            (Some(low), Some(high)) => (Profile::new(&low, self.cell), Some(Profile::new(&high, self.cell))),
-            _ => (Profile::new(&shape, self.cell), None),
+        let cell = self.cell;
+        let build = |s: &ToolShape| Cutter::new(s, cell, axis);
+        let (low, high) = match shape.split() {
+            (Some(low), Some(high)) => (build(&low), build(&high)),
+            _ => (None, None),
+        };
+        let Some(prof) = build(&shape) else {
+            report.skipped_moves = path.moves.len();
+            return report;
+        };
+        let (cutter, shank) = match (low, high) {
+            (Some(low), Some(high)) => (low, Some(high)),
+            _ => (prof.clone(), None),
+        };
+        let tilted_axis = match &prof {
+            Cutter::Tilted(t) => Some(t.axis),
+            Cutter::Upright(_) => None,
         };
         let mut pos: Option<[f64; 3]> = None;
         for (index, mv) in path.moves.iter().enumerate() {
@@ -648,8 +926,17 @@ impl Dexels {
             match *mv {
                 Move::Rapid { .. } => {
                     // Up first when rising, across first otherwise (as the posts write it).
-                    let corner = if to[2] > from[2] { [from[0], from[1], to[2]] } else { [to[0], to[1], from[2]] };
-                    let hit = self.hit_with(&prof, from, corner).or_else(|| self.hit_with(&prof, corner, to));
+                    let corner = match tilted_axis {
+                        None if to[2] > from[2] => [from[0], from[1], to[2]],
+                        None => [to[0], to[1], from[2]],
+                        Some(d) => {
+                            let u = (to[0] - from[0]) * d[0] + (to[1] - from[1]) * d[1] + (to[2] - from[2]) * d[2];
+                            let s = if u > 0.0 { 1.0 } else { -1.0 };
+                            let base = if u > 0.0 { from } else { to };
+                            [base[0] + s * u * d[0], base[1] + s * u * d[1], base[2] + s * u * d[2]]
+                        }
+                    };
+                    let hit = self.hit_by(&prof, from, corner).or_else(|| self.hit_by(&prof, corner, to));
                     if let Some(at) = hit {
                         report.rapid_collision_count += 1;
                         if report.rapid_collisions.len() < MAX_LISTED_COLLISIONS {
@@ -661,6 +948,7 @@ impl Dexels {
                     let hit = self.feed(&cutter, shank.as_ref(), from, to, &mut report);
                     note_shank(&mut report, index, hit);
                 }
+                Move::Arc { .. } if tilted_axis.is_some() => report.skipped_moves += 1,
                 Move::Arc { center, ccw, .. } => {
                     let c = [center.x, center.y];
                     if !(c[0].is_finite() && c[1].is_finite() && c[0].abs() <= MAX_COORD && c[1].abs() <= MAX_COORD) {
@@ -686,11 +974,11 @@ impl Dexels {
 
     /// One straight feed piece: the flutes (`cutter`) cut; where the neck or shank (`shank`)
     /// touches material first, that point is returned and the piece is a collision.
-    fn feed(&mut self, cutter: &Profile, shank: Option<&Profile>, a: [f64; 3], b: [f64; 3], report: &mut SimReport) -> Option<[f64; 3]> {
+    fn feed(&mut self, cutter: &Cutter, shank: Option<&Cutter>, a: [f64; 3], b: [f64; 3], report: &mut SimReport) -> Option<[f64; 3]> {
         let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
         // Checked before the flutes cut, against the material as it stands.
-        let hit = shank.and_then(|s| self.hit_with(s, a, b));
-        let removed = self.cut_with(cutter, a, b);
+        let hit = shank.and_then(|s| self.hit_by(s, a, b));
+        let removed = self.cut_by(cutter, a, b);
         report.cut_length += len;
         report.removed_volume += removed;
         if removed <= 1e-12 {
@@ -1235,6 +1523,231 @@ mod tests {
         let drill = ToolShape::of(&Tool::new(2, ToolKind::Drill, 6.0, 20.0)).unwrap();
         // 118 degree point: cone height r / tan(59 deg) = 1.8026.
         assert!((drill.bands()[0].z1 - 3.0 / det::tan(59f64.to_radians())).abs() < 1e-9);
+    }
+
+    // ----- tilted cutter -------------------------------------------------------------------------
+
+    fn long_flat(r: f64) -> ToolShape {
+        ToolShape::from_profile(&[(r, 0.0), (r, 80.0)]).unwrap()
+    }
+
+    /// A full ball of radius `r` (a closed solid of revolution, tip at the south pole).
+    fn ball(r: f64) -> ToolShape {
+        let pts: Vec<(f64, f64)> = (0..=64)
+            .map(|i| {
+                let phi = PI * f64::from(i) / 64.0;
+                (r * det::sin(phi), r * (1.0 - det::cos(phi)))
+            })
+            .collect();
+        ToolShape::from_profile(&pts).unwrap()
+    }
+
+    /// A cylinder of radius R lying along +Y (axis (0, 1, 0)) and moved along x through a block cuts a groove
+    /// whose section is the cylinder's circle swept along x: (2 R L + pi R^2) times the cylinder's length in the block.
+    #[test]
+    fn tilted_cylinder_lying_flat_cuts_a_groove_with_a_circular_end() {
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.2).unwrap();
+        let before = d.volume();
+        // Tip at y = -10: the 80 mm long cylinder passes the whole block (y 0..40).
+        d.cut_segment_axis(&long_flat(5.0), [0.0, 1.0, 0.0], [10.0, -10.0, 10.0], [30.0, -10.0, 10.0]);
+        let expected = (2.0 * 5.0 * 20.0 + PI * 25.0) * 40.0;
+        let got = before - d.volume();
+        assert!((got - expected).abs() / expected < 0.01, "removed {got}, expected {expected}");
+        // The groove's floor at the middle: z = 10 - sqrt(25 - dy^2) is not it (the groove runs along x): the
+        // surface above the axis line is the chord of the circle in x-z; at the middle of the run the column
+        // loses z 5..15.
+        let (cx, cy) = d.cell_center(20.0, 20.0).unwrap();
+        let iv = d.intervals_at(cx, cy);
+        assert_eq!(iv.len(), 2, "{iv:?}");
+        assert!((iv[0].1 - 5.0).abs() < 0.01 && (iv[1].0 - 15.0).abs() < 0.01, "{iv:?}");
+    }
+
+    /// An oblique cylinder (axis tilted by theta from the vertical, about x) through a slab of thickness T: the
+    /// cross section perpendicular to the axis is the circle pi R^2 and the axis' length in the slab is T / cos(theta),
+    /// so the volume is pi R^2 T / cos(theta) (the horizontal section is the ellipse of area pi R^2 / cos(theta)).
+    /// Moved along x by L the swept area per level is 2 R L / cos(theta) + pi R^2 / cos(theta).
+    #[test]
+    fn tilted_cylinder_through_a_slab_matches_the_oblique_cylinder_volume() {
+        for deg in [30.0_f64, 45.0] {
+            let th = deg.to_radians();
+            let (s, c) = (det::sin(th), det::cos(th));
+            let axis = [0.0, s, c];
+            // The axis meets z = 5 (the slab's middle) at y = 30: the tip (z = -20) lies 25 tan(theta) before.
+            let tip = [30.0, 30.0 - 25.0 * s / c, -20.0];
+            let mut d = Dexels::from_box([0.0, 0.0, 0.0], [60.0, 60.0, 10.0], 0.1).unwrap();
+            let before = d.volume();
+            d.cut_segment_axis(&long_flat(5.0), axis, tip, tip);
+            let expected = PI * 25.0 * 10.0 / c;
+            let got = before - d.volume();
+            assert!((got - expected).abs() / expected < 0.01, "{deg} deg: removed {got}, expected {expected}");
+
+            let mut d = Dexels::from_box([0.0, 0.0, 0.0], [60.0, 60.0, 10.0], 0.1).unwrap();
+            let before = d.volume();
+            d.cut_segment_axis(&long_flat(5.0), axis, [20.0, tip[1], tip[2]], [40.0, tip[1], tip[2]]);
+            let expected = 10.0 * (2.0 * 5.0 * 20.0 + PI * 25.0) / c;
+            let got = before - d.volume();
+            assert!((got - expected).abs() / expected < 0.01, "{deg} deg moved: removed {got}, expected {expected}");
+        }
+    }
+
+    /// A ball buried in the stock removes its own volume whatever its axis is.
+    #[test]
+    fn tilted_ball_removes_the_same_volume_whatever_the_axis() {
+        let r = 4.0;
+        let expected = 4.0 / 3.0 * PI * r * r * r;
+        let at_center = |axis: [f64; 3]| {
+            let l = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+            let u = axis.map(|v| v / l);
+            // The ball's center is at (30.3, 29.7, 10): the tip is r before it along the axis.
+            let tip = [30.3 - r * u[0], 29.7 - r * u[1], 10.0 - r * u[2]];
+            let mut d = Dexels::from_box([0.0, 0.0, 0.0], [60.0, 60.0, 20.0], 0.1).unwrap();
+            let before = d.volume();
+            d.cut_segment_axis(&ball(r), axis, tip, tip);
+            before - d.volume()
+        };
+        let upright = at_center([0.0, 0.0, 1.0]);
+        assert!((upright - expected).abs() / expected < 0.015, "upright {upright} vs {expected}");
+        for axis in [[0.0, 0.5, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0], [-0.3, 0.8, -0.5]] {
+            let got = at_center(axis);
+            assert!((got - upright).abs() / upright < 0.01, "axis {axis:?}: {got} vs upright {upright}");
+        }
+    }
+
+    /// The analytic tilted code with the axis along +Z gives the upright result.
+    #[test]
+    fn tilted_code_with_a_vertical_axis_matches_the_upright_code() {
+        let shape = flat(3.0);
+        let tilt = Tilt { bands: shape.bands.clone(), axis: [0.0, 0.0, 1.0], rmax: shape.rmax, height: shape.height };
+        let (mut up, mut tl) = (block(0.1), block(0.1));
+        let a = up.cut_segment(&shape, [5.0, 5.0, 4.0], [15.0, 12.0, 6.0]);
+        let b = tl.cut_tilted(&tilt, [5.0, 5.0, 4.0], [15.0, 12.0, 6.0]);
+        assert!((a - b).abs() / a < 0.005, "{a} vs {b}");
+        for (x, y) in [(10.0, 8.0), (6.0, 6.0), (14.0, 11.0), (10.0, 12.0)] {
+            let (u, t) = (up.top_at(x, y).unwrap(), tl.top_at(x, y).unwrap());
+            assert!((u - t).abs() < 0.05, "({x}, {y}): {u} vs {t}");
+        }
+        // An upright axis is the upright code itself.
+        let mut again = block(0.1);
+        assert_eq!(again.cut_segment_axis(&shape, [0.0, 0.0, 3.0], [5.0, 5.0, 4.0], [15.0, 12.0, 6.0]), a);
+        // The hits of the T-slot cutter agree.
+        let (d, t) = t_slotted();
+        let tt = Tilt { bands: t.bands.clone(), axis: [0.0, 0.0, 1.0], rmax: t.rmax, height: t.height };
+        assert!(d.hit_tilted(&tt, [0.0, 0.0, 30.0], [0.0, 0.0, 4.0]).is_some());
+        assert!(d.hit_tilted(&tt, [-10.0, 0.0, 10.0], [10.0, 0.0, 10.0]).is_none());
+        assert!(d.hit_tilted(&tt, [-10.0, 1.5, 4.0], [10.0, 1.5, 4.0]).is_some());
+        assert_eq!(d.first_hit_axis(&t, [0.0, 0.0, 1.0], [0.0, 0.0, 30.0], [0.0, 0.0, 4.0]), d.first_hit(&t, [0.0, 0.0, 30.0], [0.0, 0.0, 4.0]));
+    }
+
+    /// Turning the whole scene a quarter turn about the middle of a square block turns the result with it.
+    #[test]
+    fn tilted_cut_turns_with_the_scene() {
+        let turn = |p: [f64; 3]| [40.0 - p[1], p[0], p[2]];
+        let (a, b) = ([10.3, 15.1, -5.0], [28.7, 22.9, 2.0]);
+        let axis = [0.3, 0.4, 0.75_f64.sqrt()];
+        let shape = long_flat(3.0);
+        let mut d1 = Dexels::from_box([0.0, 0.0, 0.0], [40.0, 40.0, 10.0], 0.25).unwrap();
+        let mut d2 = d1.clone();
+        let v1 = d1.cut_segment_axis(&shape, axis, a, b);
+        let v2 = d2.cut_segment_axis(&shape, [-axis[1], axis[0], axis[2]], turn(a), turn(b));
+        assert!(v1 > 100.0 && (v1 - v2).abs() / v1 < 1e-3, "{v1} vs {v2}");
+        let mut worst = 0.0_f64;
+        for ix in 0..160 {
+            for iy in 0..160 {
+                let (x, y) = (f64::from(ix) * 0.25 + 0.125, f64::from(iy) * 0.25 + 0.125);
+                let (p, q) = (d1.intervals_at(x, y), d2.intervals_at(40.0 - y, x));
+                if p.len() != q.len() {
+                    worst = worst.max(10.0);
+                    continue;
+                }
+                for (u, v) in p.iter().zip(&q) {
+                    worst = worst.max((u.0 - v.0).abs()).max((u.1 - v.1).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-3, "columns differ by {worst}");
+    }
+
+    /// A tilted path through `apply_path_axis`: the feed cuts the groove, and rapids are checked along the axis.
+    #[test]
+    fn tilted_path_cuts_and_checks_rapids_along_the_axis() {
+        let mut tool = Tool::new(1, ToolKind::FlatEndmill, 10.0, 60.0);
+        tool.overall_length = Some(70.0);
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.2).unwrap();
+        let before = d.volume();
+        let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: at(10.0, -10.0, 10.0) },
+                Move::Feed { to: at(10.0, -10.0, 10.0), feed: 100.0 },
+                Move::Feed { to: at(30.0, -10.0, 10.0), feed: 500.0 },
+            ],
+        };
+        let rep = d.apply_path_axis(&path, &tool, [0.0, 1.0, 0.0]);
+        let expected = (2.0 * 5.0 * 20.0 + PI * 25.0) * 40.0;
+        let got = before - d.volume();
+        assert!((got - expected).abs() / expected < 0.01, "removed {got}, expected {expected}");
+        assert!((rep.removed_volume - got).abs() < 1e-6 * got);
+        // The path starts with its positioning move: no rapid in it, so no collision.
+        assert_eq!(rep.rapid_collision_count, 0, "{rep:?}");
+        // Into fresh material along the axis: a collision; across above the block: none.
+        let mut fresh = Dexels::from_box([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.2).unwrap();
+        let rapid = |a: [f64; 3], b: [f64; 3]| Toolpath { moves: vec![Move::Rapid { to: at(a[0], a[1], a[2]) }, Move::Rapid { to: at(b[0], b[1], b[2]) }] };
+        // The tool (70 long, along +Y) starts clear of the block, its tip at y = -80, and runs along its axis toward it:
+        // it first touches the block's face (y = 0) when the tip is at y = -70.
+        let into = fresh.apply_path_axis(&rapid([20.0, -80.0, 10.0], [20.0, -5.0, 10.0]), &tool, [0.0, 1.0, 0.0]);
+        assert_eq!(into.rapid_collision_count, 1, "{into:?}");
+        assert!((into.rapid_collisions[0].at[1] + 70.0).abs() < 0.5, "{into:?}");
+        assert_eq!(fresh.apply_path_axis(&rapid([-30.0, -30.0, 40.0], [60.0, -30.0, 40.0]), &tool, [0.0, 1.0, 0.0]).rapid_collision_count, 0);
+        // An upright axis is `apply_path`.
+        let (mut a, mut b) = (block(0.25), block(0.25));
+        let up = Toolpath { moves: vec![Move::Rapid { to: at(5.0, 10.0, 15.0) }, Move::Feed { to: at(5.0, 10.0, 6.0), feed: 100.0 }, Move::Feed { to: at(15.0, 10.0, 6.0), feed: 100.0 }] };
+        let t3 = Tool::new(1, ToolKind::FlatEndmill, 6.0, 10.0);
+        assert_eq!(a.apply_path(&up, &t3), b.apply_path_axis(&up, &t3, [0.0, 0.0, 2.0]));
+        // A zero or non-finite axis skips everything.
+        assert_eq!(b.apply_path_axis(&up, &t3, [0.0; 3]).skipped_moves, 3);
+        assert_eq!(b.apply_path_axis(&up, &t3, [f64::NAN, 0.0, 1.0]).skipped_moves, 3);
+    }
+
+    /// The shank test turned by 90 degrees: a tool lying along +Y, its 5 mm of flutes (radius 2) cut at x through the
+    /// block, the shank (radius 4) above them. With the flutes at y 5..10 the shank lies in the block (y 10..20) and
+    /// collides; with them at y 15..20 the shank is outside the block (y > 20) and does not. Only the flutes cut.
+    #[test]
+    fn tilted_shank_touching_material_at_feed_is_a_collision_and_does_not_cut() {
+        let mut tool = Tool::new(1, ToolKind::FlatEndmill, 4.0, 5.0);
+        tool.overall_length = Some(30.0);
+        tool.shank_diameter = Some(8.0);
+        let run = |y: f64| Toolpath {
+            moves: vec![Move::Rapid { to: Vec3::new(-6.0, y, 5.0) }, Move::Feed { to: Vec3::new(26.0, y, 5.0), feed: 500.0 }],
+        };
+        // Flutes: z 3..7 (4 wide), y length 5, x through the block (20): 400 mm3.
+        let expected = 4.0 * 5.0 * 20.0;
+        let mut d = block(0.25);
+        let rep = d.apply_path_axis(&run(5.0), &tool, [0.0, 1.0, 0.0]);
+        assert!(rep.shank_collision_count >= 1, "{rep:?}");
+        assert!((rep.removed_volume - expected).abs() / expected < 0.05, "only the flutes cut: {} vs {expected}", rep.removed_volume);
+        let mut d = block(0.25);
+        let rep = d.apply_path_axis(&run(15.0), &tool, [0.0, 1.0, 0.0]);
+        assert_eq!(rep.shank_collision_count, 0, "{rep:?}");
+        assert!((rep.removed_volume - expected).abs() / expected < 0.05, "{} vs {expected}", rep.removed_volume);
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_tilted_roughing_path() {
+        // The same path as the upright benchmark with a ball cutter tilted by 36.9 degrees (axis (0, 0.6, 0.8)).
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [100.0, 60.0, 10.0], 0.4).unwrap();
+        let tool = Tool::new(1, ToolKind::BallEndmill, 12.0, 20.0);
+        let mut moves = vec![Move::Rapid { to: Vec3::new(10.0, 30.0, 12.0) }];
+        for k in 0..2000 {
+            let cx = 10.0 + 80.0 * f64::from(k) / 2000.0;
+            for i in 0..=25 {
+                let a = TAU * f64::from(i) / 25.0;
+                moves.push(Move::Feed { to: Vec3::new(cx + 3.0 * det::cos(a), 30.0 + 3.0 * det::sin(a), 6.0), feed: 1000.0 });
+            }
+        }
+        let start = std::time::Instant::now();
+        let rep = d.apply_path_axis(&Toolpath { moves }, &tool, [0.0, 0.6, 0.8]);
+        println!("tilted dexel benchmark: {:?}, removed {:.0} mm3", start.elapsed(), rep.removed_volume);
     }
 
     #[test]
