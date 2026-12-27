@@ -1250,7 +1250,7 @@ fn the_840d_post_describes_itself_and_ignores_the_machine_like_the_others() {
     let info = post.info();
     assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals, info.units), ("Sinumerik 840D", "mpf", 3, Units::Mm));
     assert!(!info.lathe && info.description.contains("NOT checked"));
-    for key in ["dialect", "rotaryAxis", "rotaryMode", "cycle800Template", "arcWords", "dMode", "changePoint"] {
+    for key in ["dialect", "rotaryMode", "cycle800Template", "arcWords", "dMode", "changePoint"] {
         assert!(info.properties.contains_key(key), "{key}");
     }
     // A machine record without rotary axes changes nothing for a three-axis program.
@@ -1638,5 +1638,208 @@ fn the_shipped_posts_write_the_angle_and_the_readback_checks_it() {
         let mut flat = tilted_program();
         flat.operations.retain(|o| o.orientation.is_none());
         assert!(!post.encode(&flat).unwrap().text.contains("A-90"), "{name}");
+    }
+}
+
+// ---- rotary axes at the program end and TCP in the shipped LinuxCNC and Haas posts ----
+
+/// A flat operation and then a tilted one (A = -90) that is the LAST: the host does not turn the axis back
+/// after it, the post must.
+fn tilted_end_program() -> Program {
+    let mut p = tilted_program();
+    p.operations.truncate(2);
+    p
+}
+
+/// The A table of `a_table_machine` that also lists TCP.
+fn tcp_machine() -> solidcraft_machining::Machine {
+    let mut m = a_table_machine();
+    m.rotary.tcp = true;
+    m
+}
+
+/// What the text does to the axes, line by line: the words of `letter` as `(line, value)`, comments left out.
+/// The check is on the axis' value over the text, never on a comment.
+fn axis_trace(text: &str, letter: char) -> Vec<(usize, f64)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let code = line.split(['(', ';']).next().unwrap_or("");
+        for word in code.split_whitespace() {
+            if let Some(rest) = word.strip_prefix(letter) {
+                if let Ok(v) = rest.parse::<f64>() {
+                    out.push((n, v));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The line numbers of the cutting moves: a code line with a feed word and an axis word.
+fn cut_lines(text: &str) -> Vec<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let code = l.split(['(', ';']).next().unwrap_or("");
+            let words: Vec<&str> = code.split_whitespace().collect();
+            words.iter().any(|w| w.starts_with('F')) && words.iter().any(|w| w.starts_with(['X', 'Y', 'Z']))
+        })
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// The line numbers of the code lines that start with `prefix` (as a word of their own, after the comment is cut).
+fn code_lines(text: &str, prefix: &str) -> Vec<usize> {
+    text.lines().enumerate().filter(|(_, l)| l.split(['(', ';']).next().unwrap_or("").split_whitespace().any(|w| w == prefix)).map(|(n, _)| n).collect()
+}
+
+fn tcp_on() -> Map<String, Value> {
+    props_of(&[("tcp", json!(true))])
+}
+
+/// After the last (tilted) operation LinuxCNC and Haas turn A back to 0, with Z cleared first; the axis' value is
+/// 0 at the end of the text, and the turn comes after the last cut and after the Z retract.
+#[test]
+fn linuxcnc_and_haas_turn_the_tilted_axis_back_at_the_program_end() {
+    let program = tilted_end_program();
+    for name in ["linuxcnc", "haas"] {
+        let post = bundled(name);
+        let text = post.encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap().text;
+        let a = axis_trace(&text, 'A');
+        assert_eq!(a.first().map(|x| x.1), Some(-90.0), "{name}: the operation is tilted by the program's angle\n{text}");
+        assert_eq!(a.last().map(|x| x.1), Some(0.0), "{name}: A is back at 0 when the program ends\n{text}");
+        assert_eq!(a.len(), 2, "{name}: one turn in, one turn back\n{text}");
+        let last_cut = *cut_lines(&text).last().unwrap();
+        let back = a.last().unwrap().0;
+        assert!(back > last_cut, "{name}: the turn back comes after the last cut\n{text}");
+        let retract = code_lines(&text, "G53").into_iter().filter(|n| text.lines().nth(*n).unwrap().contains('Z')).collect::<Vec<_>>();
+        assert!(retract.iter().any(|n| *n > last_cut && *n < back), "{name}: Z is cleared between the last cut and the turn back\n{text}");
+        assert!(code_lines(&text, "M30")[0] > back, "{name}: M30 is last\n{text}");
+        // Without a TCP option nothing of TCP is written.
+        for code in ["G234", "G43.4", "G49"] {
+            assert!(code_lines(&text.replacen("G49", "", 1), code).is_empty(), "{name}: {code} without the option\n{text}");
+        }
+        let rb = readback(&text, &program, &post.readback_post()).unwrap();
+        assert!(rb.within(), "{name}: {rb:?}");
+        // Also with `endMove` none, and with the Z retract switched off the turn back still comes after the cut.
+        for end in ["none", "g53z"] {
+            let t = post.encode_for(&program, Some(&a_table_machine()), &props_of(&[("endMove", json!(end))])).unwrap().text;
+            assert_eq!(axis_trace(&t, 'A').last().map(|x| x.1), Some(0.0), "{name} endMove {end}\n{t}");
+        }
+        // A program that ends upright (the host reset it) writes the turn back once, not twice.
+        let flat_end = tilted_program();
+        let t = post.encode_for(&flat_end, Some(&a_table_machine()), &Map::new()).unwrap().text;
+        assert_eq!(axis_trace(&t, 'A').iter().map(|x| x.1).collect::<Vec<_>>(), vec![-90.0, 0.0], "{name}\n{t}");
+        // A program without any tilt writes no axis word at all.
+        let mut flat = tilted_program();
+        flat.operations.retain(|o| o.orientation.is_none());
+        assert!(axis_trace(&post.encode(&flat).unwrap().text, 'A').is_empty(), "{name}");
+    }
+}
+
+/// Mutations: a wrong angle, a missing turn back and a turn back before the cut are all seen, by the read-back
+/// where it can and otherwise by what the text does to the axis.
+#[test]
+fn a_slip_in_the_angle_or_the_turn_back_is_seen_in_the_axis_values() {
+    let program = tilted_end_program();
+    for name in ["linuxcnc", "haas"] {
+        let good = bundled_source(name);
+        let run = |source: &str| {
+            let post = JsPost::load(source).unwrap();
+            let text = post.encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap().text;
+            let rb = readback(&text, &program, &post.readback_post()).unwrap();
+            (text, rb)
+        };
+        let (text, rb) = run(&good);
+        assert!(rb.within() && axis_trace(&text, 'A').last().map(|x| x.1) == Some(0.0), "{name}");
+        let anchor = "return a.axis + fmt(a.degrees,";
+        assert!(good.contains(anchor), "{name}: anchor");
+        // The angle changed by 10 per cent, and with the sign turned: the read-back refuses both.
+        for (what, to) in [("angle 10 per cent too large", "return a.axis + fmt(a.degrees * 1.1,"), ("angle sign turned", "return a.axis + fmt(-a.degrees,")] {
+            let (text, rb) = run(&good.replace(anchor, to));
+            assert!(!rb.within(), "{name}: {what} passed the read-back\n{text}");
+            assert_ne!(axis_trace(&text, 'A').first().map(|x| x.1), Some(-90.0), "{name}: {what}");
+        }
+        // The turn back left out: the read-back has no operation after it to check, the axis trace sees it.
+        let missing = good.replace("if (open.length > 0) turnAxes(", "if (false) turnAxes(");
+        assert_ne!(missing, good, "{name}: anchor");
+        let (text, _) = run(&missing);
+        assert_eq!(axis_trace(&text, 'A').last().map(|x| x.1), Some(-90.0), "{name}: the mutant leaves A tilted\n{text}");
+        // The Z retract before the turn back left out (the tool would sweep through the part): the axis words
+        // are right, only the order of the axes' values over the text shows it.
+        let cleared = |text: &str| {
+            let last_cut = *cut_lines(text).last().unwrap();
+            let back = axis_trace(text, 'A').last().unwrap().0;
+            code_lines(text, "G53").into_iter().any(|n| text.lines().nth(n).unwrap().contains('Z') && n > last_cut && n < back)
+        };
+        assert!(cleared(&run(&good).0), "{name}");
+        let no_retract = good.replace("block(\"G53\", \"G0\", \"Z0\");\n  if (open.length", "if (false) block(\"G53\", \"G0\", \"Z0\");\n  if (open.length");
+        assert_ne!(no_retract, good, "{name}: anchor");
+        let (text, _) = run(&no_retract);
+        assert!(!cleared(&text), "{name}: the mutant turns back without clearing Z\n{text}");
+    }
+}
+
+/// TCP is written only with the option on and a machine that lists it: G234 H<tool> after the turn (Haas),
+/// the code in `tcpCode` (LinuxCNC), G49 before the turn back, and the tool length is back for the upright plane.
+#[test]
+fn tcp_is_written_only_with_the_option_and_a_machine_that_has_it() {
+    let tilt_then_flat = tilted_program();
+    let tilt_last = tilted_end_program();
+    for (name, on) in [("haas", "G234"), ("linuxcnc", "G43.4")] {
+        let post = bundled(name);
+        let off = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &Map::new()).unwrap().text;
+        assert!(code_lines(&off, on).is_empty() && code_lines(&off, "G49").len() == 1, "{name}: a machine with TCP alone writes none (the one G49 is the header)\n{off}");
+        // On: a flat, a tilted and a flat operation.
+        let text = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &tcp_on()).unwrap().text;
+        let a = axis_trace(&text, 'A');
+        let (turn_in, turn_out) = (a[0].0, a[1].0);
+        assert_eq!((a[0].1, a[1].1), (-90.0, 0.0), "{name}\n{text}");
+        let tcp = code_lines(&text, on);
+        assert_eq!(tcp.len(), 1, "{name}\n{text}");
+        assert!(tcp[0] > turn_in && tcp[0] < cut_lines(&text).into_iter().filter(|n| *n > turn_in).min().unwrap(), "{name}: TCP on after the turn, before the tilted cuts\n{text}");
+        assert!(text.lines().nth(tcp[0]).unwrap().contains("H1"), "{name}: with the tool's number\n{text}");
+        let cancel: Vec<usize> = code_lines(&text, "G49").into_iter().filter(|n| *n > tcp[0]).collect();
+        assert_eq!(cancel.len(), 1, "{name}: TCP is cancelled once\n{text}");
+        let last_tilted_cut = cut_lines(&text).into_iter().filter(|n| *n > tcp[0] && *n < turn_out).max().unwrap();
+        assert!(cancel[0] > last_tilted_cut && cancel[0] < turn_out, "{name}: cancelled after the tilted cuts and before the axis turns back\n{text}");
+        assert!(text.lines().skip(turn_out).any(|l| l.contains("G43") && l.contains("H1")), "{name}: the tool length is back after the turn\n{text}");
+        // The read-back does not mind the extra codes.
+        assert!(readback(&text, &tilt_then_flat, &post.readback_post_with(&tcp_on())).unwrap().within(), "{name}");
+        // A program that ends tilted: TCP is cancelled before the program end's retract and turn back.
+        let end = post.encode_for(&tilt_last, Some(&tcp_machine()), &tcp_on()).unwrap().text;
+        let back = axis_trace(&end, 'A').last().unwrap().0;
+        let g49 = code_lines(&end, "G49").into_iter().filter(|n| *n > code_lines(&end, on)[0]).collect::<Vec<_>>();
+        assert!(g49.len() == 1 && g49[0] < back, "{name}: TCP off before the turn back\n{end}");
+        assert_eq!(axis_trace(&end, 'A').last().map(|x| x.1), Some(0.0), "{name}\n{end}");
+        // A flat program writes nothing of TCP, whatever the option says.
+        let mut flat = tilted_program();
+        flat.operations.retain(|o| o.orientation.is_none());
+        assert!(code_lines(&post.encode_for(&flat, Some(&tcp_machine()), &tcp_on()).unwrap().text, on).is_empty(), "{name}");
+        // Option on and a machine without TCP, or no machine at all: refused, never written on trust.
+        for machine in [Some(a_table_machine()), None] {
+            let e = post.encode_for(&tilt_then_flat, machine.as_ref(), &tcp_on()).unwrap_err().to_string();
+            assert!(e.contains("TCP"), "{name}: {e}");
+        }
+        let e = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &props_of(&[("tcp", json!("yes"))])).unwrap_err().to_string();
+        assert!(e.contains("tcp"), "{name}: {e}");
+        // The post says in its own words that the TCP part is not checked.
+        assert!(bundled_source(name).contains("UNCHECKED"), "{name}");
+    }
+    // LinuxCNC takes its code from the property, and only a plain G or M code.
+    let post = bundled("linuxcnc");
+    let text = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &props_of(&[("tcp", json!(true)), ("tcpCode", json!("G43.9"))])).unwrap().text;
+    assert!(!code_lines(&text, "G43.9").is_empty() && code_lines(&text, "G43.4").is_empty(), "{text}");
+    let e = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &props_of(&[("tcpCode", json!("G1 X500"))])).unwrap_err().to_string();
+    assert!(e.contains("tcpCode"), "{e}");
+}
+
+/// The posts without rotary support refuse a tilted program, so there is no angle they could leave turned.
+#[test]
+fn posts_without_rotary_support_refuse_a_tilted_program() {
+    let program = tilted_program();
+    for name in ["grbl", "mach3", "haas-classic"] {
+        let e = bundled(name).encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap_err().to_string();
+        assert!(e.contains("onOrientation"), "{name}: {e}");
     }
 }

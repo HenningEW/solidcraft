@@ -89,6 +89,13 @@ a post that writes the angle another way sets `angleWords: false`, and the read-
 A post without `onOrientation` refuses a program with a tilted operation, and so does a machine without rotary axes
 (`program.machine.rotary`: `{ positioned, fourth, simultaneous, tcp, axes: [{ name, direction: {x, y, z}, kind, endless, min, max, offset }] }` (`tcp`: the control keeps the tool tip while the axes turn, so a post may write tip coordinates); `program.machine.rotaryAxes` lists the names).
 The program does not reset the angles after its last operation; a post that needs to can read `o.reset` of the last tilted operation or write it in `onProgramEnd`.
+The shipped `linuxcnc.js` and `haas.js` (and `sinumerik-840d.js`) write it in `onProgramEnd`: after the last operation the axes that are still tilted go back to 0, Z is cleared first (`G53 G0 Z0`, even with `endMove` `"none"`, unless `rotaryRetract` is `"none"` too). `grbl.js`, `mach3.js` and `haas-classic.js` have no `onOrientation` and refuse a tilted program, so they have no angle to turn back.
+
+### TCP (tool centre point control) in the posts: **UNCHECKED, off by default**
+
+`haas.js` and `linuxcnc.js` have the property `tcp` (default `false`). On, and with a machine whose record lists TCP (`program.machine.rotary.tcp`; any other machine, or none, is refused), a tilted plane is written under TCP: `G234 H<tool>` (Haas, from the maker's general knowledge of the Haas NGC option TCPC) or `<tcpCode> H<tool>` (LinuxCNC, property `tcpCode`, default `G43.4`; a stock LinuxCNC does its tip following in the kinematics module, so set the code your configuration takes). `G49` ends it before the next turn, before a tool change and before the program end; the tool length `G43 H` is written again for an upright plane. The Haas smoothing code `G187` is not a TCP code and is not used for it.
+
+**No Haas or LinuxCNC documentation for this was at hand and nothing was run on a machine.** Check it in the air with the spindle off before cutting. A second open point: the moves are still the host's tilted-plane coordinates (X, Y, Z from the work zero in that plane); a control under TCP reads X, Y, Z in the part's frame, so the two agree only where the frames do. Do not cut with `tcp` on before that is settled (the host would have to hand the post the moves in the setup's frame).
 
 Posts are runtime files: a new version of `linuxcnc.js` or `haas.js` in the repository does not replace the one in your posts folder. Copy it there yourself.
 
