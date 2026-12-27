@@ -535,7 +535,7 @@ pub fn command(c: &Turn) -> &'static str {
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<Range<usize>> {
     let Kind::ManufactureTurn(c) = &mut d.kind else { return Vec::new() };
     let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
-    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &crate::dialogs_manufacture::TAB_TARGETS, icons: &crate::dialogs_manufacture::TAB_ICONS, selected: &mut c.tab })]);
+    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &crate::dialogs_manufacture::TAB_TARGETS[..labels.len()], icons: &crate::dialogs_manufacture::TAB_ICONS[..labels.len()], selected: &mut c.tab })]);
     Vec::new()
 }
 
