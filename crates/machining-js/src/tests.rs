@@ -1478,7 +1478,7 @@ fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
     // Another machine, other names: B, or two axes at once; the post knows no default.
     let b = bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ changes: [{ axis: \"B\", degrees: -30 }, { axis: \"C\", degrees: 45.5 }], axes: [{ axis: \"B\", degrees: -30 }, { axis: \"C\", degrees: 45.5 }] });");
     let two = JsPost::load(&b).unwrap().encode(&program).unwrap().text;
-    assert!(has_line(&two, "G0 B-30 C45.5") && has_line(&two, "G0 B0 C0") || has_line(&two, "G0 C0 B0"), "{two}");
+    assert!(has_line(&two, "G0 B-30 C45.5") && has_line(&two, "G0 B0 C0"), "{two}");
     assert!(!post.info().properties.contains_key("rotaryAxis"));
     // No retract on request.
     assert!(!at(&[("rotaryRetract", json!("none"))]).contains("D0\nG53 G0 Z0\nG0 A90"));
