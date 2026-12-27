@@ -1460,42 +1460,42 @@ fn the_840d_numbers_its_lines_and_chooses_arc_words_and_tool_names() {
     assert!(post.encode_with(&program, &props_of(&[("dialect", json!("iso")), ("toolFormat", json!("name"))])).is_err());
 }
 
-/// The fourth axis is prepared only: the host has no rotation event, so the writer is reached here
-/// by a call put into the script. The lines are what the post's assumptions say.
+/// The post writes a tilt from the host's `onOrientation(o, op)`; the axis names come from `o`, none is
+/// assumed. The host's call is imitated by one put into the script after the tool change.
+const TILT_A: &str = "onOrientation({ changes: [{ axis: \"A\", degrees: 90 }], axes: [{ axis: \"A\", degrees: 90 }], toolAxis: { x: 0, y: -1, z: 0 } });";
+
 #[test]
-fn the_840d_prepared_rotary_axis_writes_its_three_modes() {
-    let source = bundled_source("sinumerik-840d").replace("function onOperationStart(op) {", "function onOperationStart(op) {\n  onOrientation({ angle: 90 });");
+fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
+    let source = bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", &format!("function onSpindle(rpm) {{\n  {TILT_A}"));
     let post = JsPost::load(&source).unwrap();
     let program = arc_program();
     let at = |pairs: &[(&str, Value)]| post.encode_with(&program, &props_of(pairs)).unwrap().text;
     let a = at(&[]);
-    // The tool clears first (D0, G53 Z0), then the table turns; at the end Z goes first, then A back to 0.
-    assert!(a.contains("D0\nG53 G0 Z0\nG0 A90\n"), "{a}");
+    // The tool clears first (D0, G53 Z0), then the axis turns, then the edge is selected again; at the
+    // end Z goes first, then the axis back to 0.
+    assert!(a.contains("T1 M6\nD1\nD0\nG53 G0 Z0\nG0 A90\nD1\nS12000 M3"), "{a}");
     assert!(a.trim_end().ends_with("D0\nG53 G0 Z0\nG0 A0\nM30"), "{a}");
-    assert!(has_line(&at(&[("rotaryAxis", json!("B"))]), "G0 B90"));
+    // Another machine, other names: B, or two axes at once; the post knows no default.
+    let b = bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ changes: [{ axis: \"B\", degrees: -30 }, { axis: \"C\", degrees: 45.5 }], axes: [{ axis: \"B\", degrees: -30 }, { axis: \"C\", degrees: 45.5 }] });");
+    let two = JsPost::load(&b).unwrap().encode(&program).unwrap().text;
+    assert!(has_line(&two, "G0 B-30 C45.5") && has_line(&two, "G0 B0 C0") || has_line(&two, "G0 C0 B0"), "{two}");
+    assert!(!post.info().properties.contains_key("rotaryAxis"));
+    // No retract on request.
+    assert!(!at(&[("rotaryRetract", json!("none"))]).contains("D0\nG53 G0 Z0\nG0 A90"));
+    // CYCLE800: the angles of the named axes (A in the first slot, B in the second); back to 0 at the end.
     let cycle = at(&[("rotaryMode", json!("cycle800"))]);
     assert!(has_line(&cycle, "CYCLE800(1,\"TABLE\",100000,57,0,0,0,90,0,0,0,0,0,-1,100,1)"), "{cycle}");
     assert!(cycle.contains("CYCLE800(1,\"TABLE\",100000,57,0,0,0,0,0,0,0,0,0,-1,100,1)"), "back to zero at the end\n{cycle}");
-    let b = at(&[("rotaryMode", json!("cycle800")), ("rotaryAxis", json!("B"))]);
-    assert!(b.contains("57,0,0,0,0,90,0,0,0,0,-1,100,1"), "{b}");
-    // traori: on once, the tool direction after a turn of 90 degrees about X is (0, -1, 0), off at the end.
+    // traori: on once, the tool direction from the host (0, -1, 0), then upright again and off at the end.
     let t = at(&[("rotaryMode", json!("traori"))]);
-    assert!(has_line(&t, "TRAORI(1)") && has_line(&t, "A3=0 B3=-1 C3=0") && has_line(&t, "TRAFOOF"), "{t}");
-    // A machine that says it has no rotary axis refuses the rotation; one that has one writes it.
-    let mut machine = solidcraft_machining::Machine::new("m", "Mill");
-    machine.rotary_axes = vec![];
-    assert!(post.encode_for(&program, Some(&machine), &Map::new()).is_err());
-    machine.rotary_axes = vec!["A".into()];
-    assert!(post.encode_for(&program, Some(&machine), &Map::new()).is_ok());
-    // A rotation after a tool change selects the edge again after the retract cancelled it.
-    let late = JsPost::load(&bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ angle: 90 });")).unwrap();
-    let text = late.encode(&program).unwrap().text;
-    assert!(text.contains("T1 M6\nD1\nD0\nG53 G0 Z0\nG0 A90\nD1\nS12000 M3"), "{text}");
-    // A is the default axis (the table axis of the maker's mill).
-    assert_eq!(post.info().properties.get("rotaryAxis"), Some(&json!("A")));
-    // Without a rotation nothing of it is written.
+    assert!(has_line(&t, "TRAORI(1)") && has_line(&t, "A3=0 B3=-1 C3=0") && has_line(&t, "A3=0 B3=0 C3=1") && has_line(&t, "TRAFOOF"), "{t}");
+    assert_eq!(t.lines().filter(|x| *x == "TRAORI(1)").count(), 1, "{t}");
+    // Bad calls are errors, not guesses.
+    let bad = JsPost::load(&bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ changes: [{ axis: \"A\" }] });")).unwrap();
+    assert!(bad.encode(&program).is_err());
+    // Without a tilt nothing of it is written.
     let plain = text_of(&bundled("sinumerik-840d"), &program);
-    assert!(!plain.contains("A90") && !plain.contains("CYCLE800") && !plain.contains("TRAORI"), "{plain}");
+    assert!(!plain.contains("A90") && !plain.contains("CYCLE800") && !plain.contains("TRAORI") && !plain.contains("A0"), "{plain}");
 }
 
 /// Wrong posts must not pass the read-back: each change of the source below is a plausible slip.

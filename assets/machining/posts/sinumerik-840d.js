@@ -40,15 +40,17 @@
 //      G58 and G59: UNCLEARED, check against the machine before using offsets 5 and 6.
 //   9. Line numbers N only with `lineNumberStep` above 0; the program end is M30.
 //
-// THE FOURTH AXIS is prepared, not yet used: `rotaryAxis` ("A", the default: the table axis of
-// the maker's mill, a classic mill without turning; "B" stays selectable), `rotaryMode` ("positioned" writes `G0 A<angle>`, "cycle800" writes the CYCLE800 line of
-// `cycle800Template` (its parameter list is an UNCHECKED ASSUMPTION), "traori" switches the
-// orientation transformation on and writes the tool direction as A3 B3 C3). The host has NO event
-// for a rotary position yet: the event `onOrientation(o)` below is the place a rotation will arrive,
-// built by the agent "solidcraft-rot1"; until it exists nothing here is called, and the shape of
-// `o` (here: `o.angle`, degrees) is a guess to be adjusted to what that event hands over. The host's
-// read-back of the written text also does not read CYCLE800, T="..." or CR=: with those the program
-// is refused by the read-back until the host knows them.
+// ROTARY AXES (3+2 positioning): the host's event `onOrientation(o, op)` hands over the axes that
+// turn, each by its NAME from the machine's description (`o.changes`: `{ axis, degrees }`, and
+// `o.reset` when the plane goes back). The post assumes NOTHING about which axes the machine has:
+// no axis letter is a default. `rotaryMode` says how a tilt is written: "positioned" (`G0 A<deg>`
+// per changed axis, as words the host's read-back can check), "cycle800" (the line of
+// `cycle800Template`, {a} {b} {c} are the angles of the axes named A, B and C; its parameter list is
+// an UNCHECKED ASSUMPTION) or "traori" (the orientation transformation on, the tool direction
+// `o.toolAxis` as A3 B3 C3; UNCHECKED). `rotaryRetract` ("g53z" or "none") clears Z before turning.
+// The host's read-back does not read CYCLE800, T="..." or CR=: with those the program is refused by
+// the read-back until the host knows them. After the last operation the axes are turned back to 0
+// at the program end, after the Z retract.
 
 const post = {
   name: "Sinumerik 840D",
@@ -95,10 +97,11 @@ const post = {
     cancelToolOffset: true,
     // Tapping as single moves without synchronisation (assumption 8): refused unless true.
     tapWithoutSync: false,
-    // The fourth axis (prepared): its letter, and how a rotation is written.
-    rotaryAxis: "A",
+    // Rotary axes (the machine's own names, nothing assumed): how a tilt is written, and whether Z is
+    // cleared first ("g53z" or "none").
     rotaryMode: "positioned",
-    // The CYCLE800 line: {a} is the angle when the axis is A (else 0), {b} when it is B, {angle} always.
+    rotaryRetract: "g53z",
+    // The CYCLE800 line: {a}, {b}, {c} are the angles of the axes named A, B, C (0 when not in use).
     // UNCHECKED: the parameter list is the maker's recollection of CYCLE800, not the manual's.
     cycle800Template: "CYCLE800(1,\"TABLE\",100000,57,0,0,0,{a},{b},0,0,0,0,-1,100,1)",
     // traori: the code that switches the orientation transformation on, and off again.
@@ -112,9 +115,8 @@ const axis = { x: modal("X"), y: modal("Y"), z: modal("Z") };
 const feed = modal("F", { decimals: 1 });
 let number = 0;
 let iso = false;
-let rotaryUsed = false;
+let tilted = {};
 let traoriOn = false;
-let rotaryAllowed = true;
 
 function choice(name, allowed) {
   const v = property(name);
@@ -183,7 +185,7 @@ function onProgramStart(program) {
   choice("dwellWord", ["auto", "F", "X"]);
   choice("changePoint", ["none", "z", "zy"]);
   choice("machineCode", ["G53", "G153", "SUPA"]);
-  choice("rotaryAxis", ["A", "B"]);
+  choice("rotaryRetract", ["g53z", "none"]);
   choice("rotaryMode", ["positioned", "cycle800", "traori"]);
   code("coolantOn", false);
   code("coolantOff", false);
@@ -197,15 +199,13 @@ function onProgramStart(program) {
   if (iso && property("arcWords") === "cr") error("arcWords cr is not available in the ISO dialect");
   if (iso && property("toolFormat") === "name") error("toolFormat name is not available in the ISO dialect");
   const template = property("cycle800Template");
-  if (typeof template !== "string" || !/^CYCLE800\([0-9A-Za-z,.\-"_ {}]{0,120}\)$/.test(template) || template.replace(/\{(a|b|angle)\}/g, "").indexOf("{") >= 0) {
-    error("cycle800Template must be CYCLE800(...) with only {a}, {b} and {angle} as placeholders");
+  if (typeof template !== "string" || !/^CYCLE800\([0-9A-Za-z,.\-"_ {}]{0,120}\)$/.test(template) || template.replace(/\{(a|b|c)\}/g, "").indexOf("{") >= 0) {
+    error("cycle800Template must be CYCLE800(...) with only {a}, {b} and {c} as placeholders");
   }
   number = 0;
   currentTool = null;
-  rotaryUsed = false;
+  tilted = {};
   traoriOn = false;
-  // Only a machine that says it has no rotary axis refuses a rotation; no machine means no refusal.
-  rotaryAllowed = !(program.machine && program.machine.rotaryAxes.length === 0);
   note(program.name);
   if (program.comment) note(program.comment);
   note("Sinumerik 840D post: NOT checked against a manual, first run with the spindle off");
@@ -315,33 +315,37 @@ function onCompensation(c) {
   else blk(c.mode === "left" ? "G41" : "G42", "D" + (property("dMode") === "one" ? 1 : c.d));
 }
 
-// THE FOURTH AXIS, prepared. The host gives no event for a rotation yet: when the agent that builds
-// `onOrientation` is done, this function is its writer. `o.angle` in degrees is a GUESS at its shape.
-function onOrientation(o) {
-  if (!rotaryAllowed) error("the machine has no rotary axis");
-  if (typeof o.angle !== "number" || !isFinite(o.angle)) error("a rotation needs an angle in degrees");
-  rotaryUsed = true;
-  // Clear the tool first; the retract cancels the tool offset, so select it again after the turn.
-  toChangePoint();
-  const letter = property("rotaryAxis");
+// A tilted work plane (3+2). The host calls this after the tool change and before the first move, and
+// with `o.reset` before the next upright operation. The tool clears first; the retract cancels the tool
+// offset, so it is selected again after the turn. A machine without rotary axes is refused by the host.
+function writeTilt(angles, o) {
   const mode = property("rotaryMode");
   if (mode === "positioned") {
-    blk("G0", letter + fmt(o.angle));
+    const words = (o.changes || []).map(function (a) { return a.axis + fmt(a.degrees, { decimals: 3 }); });
+    if (words.length > 0) blk.apply(null, ["G0"].concat(words));
   } else if (mode === "cycle800") {
-    const a = letter === "A" ? o.angle : 0;
-    const b = letter === "B" ? o.angle : 0;
-    blk(property("cycle800Template").replace("{a}", fmt(a)).replace("{b}", fmt(b)).replace("{angle}", fmt(o.angle)));
+    const at = function (n) { return fmt(angles[n] === undefined ? 0 : angles[n]); };
+    blk(property("cycle800Template").replace("{a}", at("A")).replace("{b}", at("B")).replace("{c}", at("C")));
   } else {
     if (!traoriOn) {
       blk(code("traoriOn", false));
       traoriOn = true;
     }
-    // The tool direction after a turn about X (A) or Y (B); the sign of the turn is an assumption.
-    const t = o.angle * Math.PI / 180;
-    const s = Math.sin(t);
-    const c = Math.cos(t);
-    blk("A3=" + fmt(letter === "A" ? 0 : s), "B3=" + fmt(letter === "A" ? -s : 0), "C3=" + fmt(c));
+    const t = o.toolAxis || { x: 0, y: 0, z: 1 };
+    blk("A3=" + fmt(t.x), "B3=" + fmt(t.y), "C3=" + fmt(t.z));
   }
+}
+
+function onOrientation(o) {
+  if (!o || !Array.isArray(o.changes)) error("onOrientation needs the host's changes list");
+  if (property("rotaryRetract") === "g53z") toChangePoint();
+  const angles = {};
+  (o.reset ? [] : (o.axes || [])).forEach(function (a) { angles[a.axis] = a.degrees; });
+  o.changes.forEach(function (a) {
+    if (typeof a.axis !== "string" || typeof a.degrees !== "number" || !isFinite(a.degrees)) error("a rotation needs an axis name and an angle in degrees");
+    if (a.degrees === 0) delete tilted[a.axis]; else tilted[a.axis] = a.degrees;
+  });
+  writeTilt(angles, o);
   if (currentTool) selectEdge(currentTool);
   resetModal();
 }
@@ -350,10 +354,12 @@ function onProgramEnd() {
   blk("M5");
   // First clear in Z, only then turn the rotary axis back (the tool must not hit the part).
   toChangePoint();
-  if (rotaryUsed) {
+  const open = Object.keys(tilted);
+  if (open.length > 0) {
+    // Back to the setup's plane: the same writer as for a reset, one change per axis still turned.
+    const back = open.map(function (n) { return { axis: n, degrees: 0 }; });
+    writeTilt({}, { changes: back, reset: true });
     if (property("rotaryMode") === "traori") blk(code("traoriOff", false));
-    else if (property("rotaryMode") === "cycle800") blk(property("cycle800Template").replace("{a}", "0").replace("{b}", "0").replace("{angle}", "0"));
-    else blk("G0", property("rotaryAxis") + "0");
   }
   if (iso && property("isoMode")) blk("G290");
   blk("M30");
