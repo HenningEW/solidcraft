@@ -102,6 +102,7 @@ const post = {
     rotaryMode: "positioned",
     rotaryRetract: "g53z",
     // The CYCLE800 line: {a}, {b}, {c} are the angles of the axes named A, B, C (0 when not in use).
+    // An axis that turns and has no placeholder here (C in this default, U, V, ...) is refused.
     // UNCHECKED: the parameter list is the maker's recollection of CYCLE800, not the manual's.
     cycle800Template: "CYCLE800(1,\"TABLE\",100000,57,0,0,0,{a},{b},0,0,0,0,-1,100,1)",
     // traori: the code that switches the orientation transformation on, and off again.
@@ -324,6 +325,12 @@ function writeTilt(angles, o) {
     const words = (o.changes || []).map(function (a) { return a.axis + fmt(a.degrees, { decimals: 3 }); });
     if (words.length > 0) blk.apply(null, ["G0"].concat(words));
   } else if (mode === "cycle800") {
+    // An axis without a place in the line must not be dropped: the control would tilt by other angles.
+    Object.keys(angles).forEach(function (n) {
+      if (angles[n] !== 0 && (["A", "B", "C"].indexOf(n) < 0 || property("cycle800Template").indexOf("{" + n.toLowerCase() + "}") < 0)) {
+        error("cycle800Template has no place for axis " + n + ": use rotaryMode positioned, or add its placeholder ({a}, {b} or {c})");
+      }
+    });
     const at = function (n) { return fmt(angles[n] === undefined ? 0 : angles[n]); };
     blk(property("cycle800Template").replace("{a}", at("A")).replace("{b}", at("B")).replace("{c}", at("C")));
   } else {

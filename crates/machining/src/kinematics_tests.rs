@@ -215,12 +215,18 @@ fn a_fixed_axis_leaves_two_to_solve_in_a_longer_chain() {
 
 #[test]
 fn forward_and_back_reproduce_the_tool_axis_and_the_tip_for_every_chain_shape() {
+    // Only chains whose innermost axis is not along the tool (Z) at 0: there the tool axis fixes every angle (up to the
+    // two solutions), so the angles that made it must come back. The other kind, [.., Z], cannot do that by
+    // geometry: see `an_axis_along_the_tool_cannot_be_read_back_from_the_tool_axis`.
     let s = 0.5f64.sqrt();
+    let (p1, p2) = ([10.0, -20.0, 30.0], [0.0, 5.0, -15.0]);
     let shapes: Vec<Vec<ChainAxis>> = vec![
         vec![axis(X)],
         vec![axis(Z), axis(Y)],
         vec![axis(Z), axis(X)],
-        vec![ChainAxis { point: [10.0, -20.0, 30.0], ..axis(X) }, ChainAxis { point: [0.0, 5.0, -15.0], ..axis(Z) }],
+        // Lines that do not meet.
+        vec![ChainAxis { point: p1, ..axis(Z) }, ChainAxis { point: p2, ..axis(X) }],
+        vec![ChainAxis { point: p1, ..axis(X) }, ChainAxis { point: p2, ..axis(Y) }],
         vec![axis(Z), axis([0.0, s, s])],
     ];
     // A target every shape reaches by construction: the tool axis it has at some angles.
@@ -230,15 +236,84 @@ fn forward_and_back_reproduce_the_tool_axis_and_the_tip_for_every_chain_shape() 
         let axis_out = column(&m, 2);
         let tip_in_tilted = [3.0, -4.0, 5.0];
         let tip = from_tilted(&m, t, tip_in_tilted);
-        for sol in solve(&chain, axis_out).unwrap() {
+        let solutions = solve(&chain, axis_out).unwrap();
+        for sol in &solutions {
+            assert!(!sol.singular, "{chain:?} {sol:?}");
             let (m2, t2) = chain_pose(&chain, &sol.angles, None).unwrap();
             assert!(near(column(&m2, 2), axis_out), "{chain:?} {sol:?}");
-            // The tip of a tool at the same tilted coordinates differs only by the rotation about the tool axis:
-            // for the same angles it is the same point.
+            // The other solution has the same tool axis but another tilted plane (its X', Y' and, with offsets, its
+            // origin), so the same tilted coordinates are another point there: only the same angles give the same tip.
             if sol.angles.iter().zip(&angles).all(|(a, b)| (a - b).abs() < 1e-6) {
                 assert!(near(from_tilted(&m2, t2, tip_in_tilted), tip), "{chain:?}");
             }
         }
-        assert!(solve(&chain, axis_out).unwrap().iter().any(|s| s.angles.iter().zip(&angles).all(|(a, b)| (a - b).abs() < 1e-6)), "the angles that made it come back: {chain:?}");
+        assert!(
+            solutions.iter().any(|s| s.angles.iter().zip(&angles).all(|(a, b)| (a - b).abs() < 1e-6)),
+            "the angles that made it come back: {chain:?}"
+        );
     }
+}
+
+#[test]
+fn an_axis_along_the_tool_cannot_be_read_back_from_the_tool_axis() {
+    // Chain [A about X, C about Z], workpiece to tool, so C is next to the tool. The tool axis is
+    //   M z = R_X(a) R_Z(c) z = R_X(a) z = (0, -sin a, cos a),  because R_Z(c) z = z for every c.
+    // c is not in it: no inverse of the tool axis alone can give c back, whatever the offsets (they move the origin t,
+    // never a direction). `a` is unique, as (0, -sin a, cos a) passes each direction once per turn. So the one right
+    // answer to a = 25, c = 42 is a = 25 with c free, set to 0 and flagged `singular`.
+    let (p1, p2) = ([10.0, -20.0, 30.0], [0.0, 5.0, -15.0]);
+    let chain = [ChainAxis { point: p1, ..axis(X) }, ChainAxis { point: p2, ..axis(Z) }];
+    let (m, t) = chain_pose(&chain, &[25.0, 42.0], None).unwrap();
+    let (sin_a, cos_a) = 25.0f64.to_radians().sin_cos();
+    assert!(near(column(&m, 2), [0.0, -sin_a, cos_a]));
+    let s = solve(&chain, column(&m, 2)).unwrap();
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].singular && s[0].within_limits, "{s:?}");
+    assert!((s[0].angles[0] - 25.0).abs() < 1e-9 && s[0].angles[1] == 0.0, "{s:?}");
+    let (m0, t0) = chain_pose(&chain, &s[0].angles, None).unwrap();
+    assert!(near(column(&m0, 2), column(&m, 2)));
+    // The two poses are not the same one: T_A T_C q = T_A (R_Z(42) (q - p2) + p2), so pose (25, 42) at q is pose (25, 0) at q
+    // turned by 42 about the C line. A caller must run the code and the plane with the SAME angles, those of the solution.
+    let q = [3.0, -4.0, 5.0];
+    let (sin_c, cos_c) = 42.0f64.to_radians().sin_cos();
+    let d = [q[0] - p2[0], q[1] - p2[1]];
+    let turned = [cos_c * d[0] - sin_c * d[1] + p2[0], sin_c * d[0] + cos_c * d[1] + p2[1], q[2]];
+    let tip = from_tilted(&m, t, q);
+    assert!(near(from_tilted(&m0, t0, turned), tip));
+    assert!(!near(from_tilted(&m0, t0, q), tip));
+    // With C held at its angle nothing is free any more: both angles and the tip come back.
+    let s = solve_fixed(&chain, column(&m, 2), &[None, Some(42.0)]).unwrap();
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(!s[0].singular && (s[0].angles[0] - 25.0).abs() < 1e-9 && s[0].angles[1] == 42.0, "{s:?}");
+    let (m1, t1) = chain_pose(&chain, &s[0].angles, None).unwrap();
+    assert!(near(from_tilted(&m1, t1, q), tip));
+}
+
+#[test]
+fn the_pose_of_offset_axes_matches_numbers_worked_out_by_hand() {
+    // Right-hand rule, thumb along the axis, a quarter turn: about +X, Y goes to Z and Z to -Y: (x, y, z) -> (x, -z, y);
+    // about +Z, X goes to Y and Y to -X: (x, y, z) -> (-y, x, z). A line through p: subtract p, turn, add p.
+    let a = ChainAxis { point: [10.0, -20.0, 30.0], ..axis(X) };
+    let c = ChainAxis { point: [0.0, 5.0, -15.0], ..axis(Z) };
+    let q = [3.0, -4.0, 5.0];
+    let check = |chain: &[ChainAxis], angles: &[f64], point: [f64; 3], tool: [f64; 3]| {
+        let (m, t) = chain_pose(chain, angles, None).unwrap();
+        assert!(near(from_tilted(&m, t, q), point), "{chain:?} {angles:?}: {:?}", from_tilted(&m, t, q));
+        assert!(near(column(&m, 2), tool), "{chain:?} {angles:?}: {:?}", column(&m, 2));
+        (m, t)
+    };
+    // A alone: q - p = (-7, 16, -25) -> (-7, 25, 16) -> + p = (3, 5, 46).
+    check(&[a], &[90.0], [3.0, 5.0, 46.0], [0.0, -1.0, 0.0]);
+    // A at -90, (x, y, z) -> (x, z, -y): (-7, 16, -25) -> (-7, -25, -16) -> (3, -45, 14).
+    check(&[a], &[-90.0], [3.0, -45.0, 14.0], [0.0, 1.0, 0.0]);
+    // C alone: q - p = (3, -9, 20) -> (9, 3, 20) -> + p = (9, 8, 5).
+    check(&[c], &[90.0], [9.0, 8.0, 5.0], [0.0, 0.0, 1.0]);
+    // [A, C]: the axis next to the tool turns first. C gives (9, 8, 5); then A: (-1, 28, -25) -> (-1, 25, 28) -> (9, 5, 58).
+    // The origin goes the same way: (0, 0, 0) -> C (5, 5, 0) -> A: (-5, 25, -30) -> (-5, 30, 25) -> (5, 10, 55).
+    let (m, t) = check(&[a, c], &[90.0, 90.0], [9.0, 5.0, 58.0], [0.0, -1.0, 0.0]);
+    assert!(near(t, [5.0, 10.0, 55.0]), "{t:?}");
+    // X' = A(C(x)) = A(y) = z and Y' = A(C(y)) = A(-x) = -x.
+    assert!(near(column(&m, 0), Z) && near(column(&m, 1), [-1.0, 0.0, 0.0]), "{m:?}");
+    // [C, A], the other order: A gives (3, 5, 46); then C: (3, 0, 61) -> (0, 3, 61) -> (0, 8, 46). Tool: -y -> x.
+    check(&[c, a], &[90.0, 90.0], [0.0, 8.0, 46.0], [1.0, 0.0, 0.0]);
 }
