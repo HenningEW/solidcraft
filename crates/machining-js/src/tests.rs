@@ -1209,3 +1209,274 @@ fn a_post_without_the_driven_events_refuses_a_driven_operation_and_a_milling_pos
         assert!(bundled(name).encode(&program).is_err(), "{name}");
     }
 }
+
+/// The Sinumerik 840D mill post ships beside the others; its comments are `;` or `( )` by dialect,
+/// so it has its own list.
+const SHIPPED_840D: [&str; 1] = ["sinumerik-840d"];
+
+fn props_of(pairs: &[(&str, Value)]) -> Map<String, Value> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+}
+
+fn lines_of(text: &str) -> Vec<&str> {
+    text.lines().collect()
+}
+
+/// A path with cutter radius compensation: left of the line y = 0 from x = 0 to 20, then the end.
+fn compensated_program() -> Program {
+    use solidcraft_machining::CompMode;
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let path = Toolpath {
+        moves: vec![
+            Move::Rapid { to: at(-5.0, -5.0, 10.0) },
+            Move::Rapid { to: at(-5.0, -5.0, 2.0) },
+            Move::Feed { to: at(-5.0, -5.0, -1.0), feed: 200.0 },
+            Move::Compensate { mode: CompMode::Left, d: 5 },
+            Move::Feed { to: at(0.0, 0.0, -1.0), feed: 600.0 },
+            Move::Feed { to: at(20.0, 0.0, -1.0), feed: 600.0 },
+            Move::Feed { to: at(20.0, 10.0, -1.0), feed: 600.0 },
+            Move::Compensate { mode: CompMode::Off, d: 0 },
+            Move::Feed { to: at(25.0, 15.0, -1.0), feed: 600.0 },
+            Move::Rapid { to: at(25.0, 15.0, 10.0) },
+        ],
+    };
+    Program { comment: String::new(), name: "comp".into(), work_offset: None, operations: vec![op("Comp", tool(5, 6.0), false, path)] }
+}
+
+#[test]
+fn the_840d_post_describes_itself_and_ignores_the_machine_like_the_others() {
+    let post = bundled("sinumerik-840d");
+    let info = post.info();
+    assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals, info.units), ("Sinumerik 840D", "mpf", 3, Units::Mm));
+    assert!(!info.lathe && info.description.contains("NOT checked"));
+    for key in ["dialect", "rotaryAxis", "rotaryMode", "cycle800Template", "arcWords", "dMode", "changePoint"] {
+        assert!(info.properties.contains_key(key), "{key}");
+    }
+    // A machine record without rotary axes changes nothing for a three-axis program.
+    let program = machining_program();
+    let machine = solidcraft_machining::Machine::new("m", "Mill");
+    assert_eq!(post.encode(&program).unwrap().text, post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text);
+    // It writes no turning, and a lathe post no milling of it.
+    for name in SHIPPED_840D {
+        assert!(bundled(name).encode(&turning_program()).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn the_840d_siemens_dialect_writes_header_tool_change_arcs_and_end() {
+    let post = bundled("sinumerik-840d");
+    let text = text_of(&post, &machining_program());
+    assert!(text.is_ascii(), "{text}");
+    let l = lines_of(&text);
+    assert_eq!(l[0], "; Plate rev 2", "{text}");
+    let g17 = l.iter().position(|x| *x == "G17 G90 G71 G94 G40").unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(&l[g17 + 1..g17 + 3], ["G55", "; Contour: T1 D6 flat end mill"], "{text}");
+    // Stop, coolant off, machine zero in Z, then T M6 D, speed, coolant on.
+    assert_eq!(&l[g17 + 3..g17 + 9], ["M5", "M9", "G53 G0 Z0", "T1 M6", "D1", "S12000 M3"], "{text}");
+    assert_eq!(l[g17 + 9], "M8");
+    let pocket = l.iter().position(|x| x.starts_with("; Pocket")).unwrap();
+    assert_eq!(&l[pocket + 1..pocket + 8], ["M9", "M5", "M9", "G53 G0 Z0", "T2 M6", "D2", "S12000 M3"], "{text}");
+    assert_eq!(&l[l.len() - 4..], ["M5", "M9", "G53 G0 Z0", "M30"], "{text}");
+    assert!(!text.contains("G291") && !text.contains("G43") && !text.contains('('), "{text}");
+    // Arcs: incremental I and J from the start. Quarter circle (10,0) to (0,10) about (0,0): I-10 J0,
+    // counter-clockwise; then (0,10) to (10,20) about (0,20): I0 J10, clockwise.
+    let arcs = text_of(&post, &arc_program());
+    assert!(arcs.contains("G3 X0 Y10 I-10 J0 F600") && arcs.contains("G2 X10 Y20 I0 J10"), "{arcs}");
+    // Never a diagonal rapid: the rapid to (10, 0, 2) from height 10 goes across, then down; the last goes up alone.
+    assert!(arcs.contains("G0 X0 Y0\nZ10\nX10\nZ2\n"), "{arcs}");
+    assert!(arcs.contains("\nG0 Z10\nM5"), "{arcs}");
+}
+
+#[test]
+fn the_840d_iso_dialect_writes_its_own_header_tool_call_and_comments() {
+    let post = bundled("sinumerik-840d");
+    let props = props_of(&[("dialect", json!("iso"))]);
+    let text = post.encode_with(&machining_program(), &props).unwrap().text;
+    let l = lines_of(&text);
+    assert_eq!(l[0], "(Plate rev 2)", "{text}");
+    let g291 = l.iter().position(|x| *x == "G291").unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(&l[g291 + 1..g291 + 3], ["G17 G21 G40 G49 G80 G90 G94", "G55"], "{text}");
+    assert!(l.contains(&"T1 M6") && l.contains(&"G43 H1") && !l.contains(&"D1"), "{text}");
+    assert_eq!(&l[l.len() - 3..], ["G53 G0 Z0", "G290", "M30"], "{text}");
+    assert!(!text.contains(';') && !text.contains("G71"), "{text}");
+    let off = props_of(&[("dialect", json!("iso")), ("isoMode", json!(false)), ("toolLengthComp", json!(false))]);
+    let plain = post.encode_with(&machining_program(), &off).unwrap().text;
+    assert!(!plain.contains("G291") && !plain.contains("G290") && !plain.contains("G43"), "{plain}");
+}
+
+#[test]
+fn the_840d_reads_back_within_tolerance_in_both_dialects_and_with_every_readable_variant() {
+    use solidcraft_machining::CycleKind;
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    let mut programs = vec![machining_program(), arc_program(), compensated_program()];
+    for kind in [CycleKind::Drill, CycleKind::Dwell, CycleKind::Peck, CycleKind::ChipBreak, CycleKind::Bore, CycleKind::Tap] {
+        let tool = if kind == CycleKind::Tap { tap.clone() } else { drill_tool.clone() };
+        programs.push(drilling_program_as(kind, tool, true));
+    }
+    let variants = [
+        props_of(&[]),
+        props_of(&[("dialect", json!("iso"))]),
+        props_of(&[("lineNumberStep", json!(10))]),
+        props_of(&[("dialect", json!("iso")), ("lineNumberStep", json!(5)), ("changePoint", json!("zy"))]),
+        props_of(&[("safeRapids", json!(false)), ("changePoint", json!("none"))]),
+        props_of(&[("dwellWord", json!("X")), ("machineCode", json!("G153"))]),
+    ];
+    let post = bundled("sinumerik-840d");
+    for program in &programs {
+        for props in &variants {
+            let text = post.encode_with(program, props).unwrap().text;
+            let rb = readback(&text, program, &post.readback_post_with(props)).unwrap_or_else(|e| panic!("{props:?}: {e}\n{text}"));
+            assert!(rb.within(), "{props:?}: {rb:?}\n{text}");
+            assert!((rb.cut_length - rb.planned_cut_length).abs() < 0.1, "{props:?}: {rb:?}");
+            assert!(rb.max_deviation < 0.01, "{props:?}: {rb:?}");
+        }
+    }
+}
+
+#[test]
+fn the_840d_writes_compensation_dwell_and_tapping_as_asked() {
+    use solidcraft_machining::CycleKind;
+    let post = bundled("sinumerik-840d");
+    let comp = text_of(&post, &compensated_program());
+    assert!(has_line(&comp, "G41 D5") && has_line(&comp, "G40"), "{comp}");
+    let right = compensated_program().operations[0].path.moves.iter().map(|m| match m {
+        Move::Compensate { mode: solidcraft_machining::CompMode::Left, d } => Move::Compensate { mode: solidcraft_machining::CompMode::Right, d: *d },
+        other => *other,
+    }).collect();
+    let mut flipped = compensated_program();
+    flipped.operations[0].path = Toolpath { moves: right };
+    assert!(has_line(&text_of(&post, &flipped), "G42 D5"));
+    // The cutting edge can be fixed to D1.
+    let one = post.encode_with(&compensated_program(), &props_of(&[("dMode", json!("one"))])).unwrap().text;
+    assert!(has_line(&one, "G41 D1") && has_line(&one, "D1"), "{one}");
+    // A dwell: F seconds in the Siemens dialect, X in the ISO dialect.
+    let mut drill_tool = Tool::new(3, ToolKind::Drill, 5.0, 40.0);
+    drill_tool.tip_angle = Some(118.0);
+    let dwell = drilling_program_as(CycleKind::Dwell, drill_tool, true);
+    assert!(has_line(&text_of(&post, &dwell), "G4 F0.5"));
+    assert!(has_line(&post.encode_with(&dwell, &props_of(&[("dialect", json!("iso"))])).unwrap().text, "G4 X0.5"));
+    // No canned cycle in any form: every hole is single moves; a tap reverses the spindle by M4/M3.
+    let mut tap = Tool::new(4, ToolKind::Tap, 6.0, 20.0);
+    tap.pitch = Some(1.0);
+    let tapped = text_of(&post, &drilling_program_as(CycleKind::Tap, tap, true));
+    assert!(!tapped.split_whitespace().any(|w| ["G81", "G82", "G83", "G84", "G85", "G73", "G98", "G99"].contains(&w) || w.starts_with("CYCLE8")), "{tapped}");
+    let words = |w: &str| tapped.split_whitespace().filter(|x| *x == w).count();
+    assert_eq!((words("M4"), words("M3")), (3, 4), "{tapped}");
+}
+
+#[test]
+fn the_840d_coolant_has_a_code_or_a_comment_never_a_wrong_code() {
+    let post = bundled("sinumerik-840d");
+    let text = |c: Coolant, props: &Map<String, Value>| post.encode_with(&cooled(c), props).unwrap().text;
+    let water = text(Coolant::Water, &Map::new());
+    assert!(has_line(&water, "M8") && has_line(&water, "M9"), "{water}");
+    for c in [Coolant::WaterThrough, Coolant::Air, Coolant::AirThrough, Coolant::HighPressure, Coolant::HighPressureThrough] {
+        let t = text(c, &Map::new());
+        assert!(!has_line(&t, "M8") && t.contains("; coolant "), "{c:?}\n{t}");
+    }
+    let set = props_of(&[("coolantThroughOn", json!("M26")), ("coolantAirOn", json!("M7"))]);
+    assert!(has_line(&text(Coolant::WaterThrough, &set), "M26") && has_line(&text(Coolant::Air, &set), "M7"));
+    assert!(post.encode_with(&cooled(Coolant::Water), &props_of(&[("coolantOn", json!("M8; rm"))])).is_err());
+}
+
+#[test]
+fn the_840d_numbers_its_lines_and_chooses_arc_words_and_tool_names() {
+    let post = bundled("sinumerik-840d");
+    let numbered = post.encode_with(&arc_program(), &props_of(&[("lineNumberStep", json!(10))])).unwrap().text;
+    let blocks: Vec<&str> = numbered.lines().filter(|x| !x.starts_with(';')).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        assert!(b.starts_with(&format!("N{} ", (i + 1) * 10)), "{i}: {b}\n{numbered}");
+    }
+    // CR: the radius of the quarter circle is 10, of the three-quarter one -10.
+    let cr = post.encode_with(&arc_program(), &props_of(&[("arcWords", json!("cr"))])).unwrap().text;
+    assert!(has_line(&cr, "G3 X0 Y10 CR=10 F600") && has_line(&cr, "G2 X10 Y20 CR=-10"), "{cr}");
+    // A tool name: upper case, letters and digits, from the tool's description.
+    let mut program = arc_program();
+    program.operations[0].tool.description = "Schaft-Fraeser 6mm".into();
+    let named = post.encode_with(&program, &props_of(&[("toolFormat", json!("name"))])).unwrap().text;
+    assert!(has_line(&named, "T=\"SCHAFT_FRAESER_6MM\" M6"), "{named}");
+    // What the dialect does not have, or a value that is not one, is refused.
+    for (k, v) in [
+        ("dialect", json!("fanuc")), ("arcWords", json!("polar")), ("lineNumberStep", json!(-1)), ("changePoint", json!("home")),
+        ("rotaryAxis", json!("C")), ("rotaryMode", json!("magic")), ("dMode", json!("two")), ("cycle800Template", json!("CYCLE800({x})")),
+        ("cycle800Template", json!("G1 X1")),
+    ] {
+        assert!(post.encode_with(&arc_program(), &props_of(&[(k, v.clone())])).is_err(), "{k}={v}");
+    }
+    assert!(post.encode_with(&arc_program(), &props_of(&[("dialect", json!("iso")), ("arcWords", json!("cr"))])).is_err());
+    assert!(post.encode_with(&program, &props_of(&[("dialect", json!("iso")), ("toolFormat", json!("name"))])).is_err());
+}
+
+/// The fourth axis is prepared only: the host has no rotation event, so the writer is reached here
+/// by a call put into the script. The lines are what the post's assumptions say.
+#[test]
+fn the_840d_prepared_rotary_axis_writes_its_three_modes() {
+    let source = bundled_source("sinumerik-840d").replace("function onOperationStart(op) {", "function onOperationStart(op) {\n  onOrientation({ angle: 90 });");
+    let post = JsPost::load(&source).unwrap();
+    let program = arc_program();
+    let at = |pairs: &[(&str, Value)]| post.encode_with(&program, &props_of(pairs)).unwrap().text;
+    let a = at(&[]);
+    assert!(has_line(&a, "G0 A90") && a.trim_end().ends_with("G0 A0\nG53 G0 Z0\nM30"), "{a}");
+    assert!(has_line(&at(&[("rotaryAxis", json!("B"))]), "G0 B90"));
+    let cycle = at(&[("rotaryMode", json!("cycle800"))]);
+    assert!(has_line(&cycle, "CYCLE800(1,\"TABLE\",100000,57,0,0,0,90,0,0,0,0,0,-1,100,1)"), "{cycle}");
+    assert!(cycle.contains("CYCLE800(1,\"TABLE\",100000,57,0,0,0,0,0,0,0,0,0,-1,100,1)"), "back to zero at the end\n{cycle}");
+    let b = at(&[("rotaryMode", json!("cycle800")), ("rotaryAxis", json!("B"))]);
+    assert!(b.contains("57,0,0,0,0,90,0,0,0,0,-1,100,1"), "{b}");
+    // traori: on once, the tool direction after a turn of 90 degrees about X is (0, -1, 0), off at the end.
+    let t = at(&[("rotaryMode", json!("traori"))]);
+    assert!(has_line(&t, "TRAORI(1)") && has_line(&t, "A3=0 B3=-1 C3=0") && has_line(&t, "TRAFOOF"), "{t}");
+    // A machine that says it has no rotary axis refuses the rotation; one that has one writes it.
+    let mut machine = solidcraft_machining::Machine::new("m", "Mill");
+    machine.rotary_axes = vec![];
+    assert!(post.encode_for(&program, Some(&machine), &Map::new()).is_err());
+    machine.rotary_axes = vec!["A".into()];
+    assert!(post.encode_for(&program, Some(&machine), &Map::new()).is_ok());
+    // Without a rotation nothing of it is written.
+    let plain = text_of(&bundled("sinumerik-840d"), &program);
+    assert!(!plain.contains("A90") && !plain.contains("CYCLE800") && !plain.contains("TRAORI"), "{plain}");
+}
+
+/// Wrong posts must not pass the read-back: each change of the source below is a plausible slip.
+#[test]
+fn a_840d_post_with_a_slip_fails_the_readback() {
+    let program = machining_program();
+    let good = bundled_source("sinumerik-840d");
+    let slips = [
+        ("arcs the wrong way", "motion.format(m.ccw ? 3 : 2)", "motion.format(m.ccw ? 2 : 3)"),
+        ("arc centre sign", "\"I\" + fmt(m.i)", "\"I\" + fmt(-m.i)"),
+        ("arc centre from the end", "\"J\" + fmt(m.j)", "\"J\" + fmt(m.j + 2)"),
+        ("Z lost in a linear move", "moveAxes(1, m, true, true, m.feed);", "moveAxes(1, m, true, false, m.feed);"),
+        ("work offset", "blk(\"G\" + (53 + program.workOffset));", "blk(\"G\" + (53 + program.workOffset));\n  blk(\"G91\");"),
+    ];
+    let post = JsPost::load(&good).unwrap();
+    let rb = readback(&post.encode(&program).unwrap().text, &program, &post.readback_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+    for (what, from, to) in slips {
+        assert!(good.contains(from), "{what}: the anchor is gone");
+        let bad = JsPost::load(&good.replace(from, to)).unwrap();
+        let ok = bad.encode(&program).ok().and_then(|c| readback(&c.text, &program, &bad.readback_post()).ok()).is_some_and(|r| r.within());
+        assert!(!ok, "{what} was not caught");
+    }
+    // A wrong feed is no geometry error: `within` does not see it, the written time does. In the arc
+    // program the arcs are 15.708 + 47.124 = 62.832 mm at 600 and the 3 mm plunge at 200 mm/min:
+    // 0.10472 + 0.015 = 0.11972 min planned. With the arcs at 900 it is 0.06981 + 0.015 = 0.08481 min.
+    let arcs = arc_program();
+    let minutes = |source: &str| {
+        let p = JsPost::load(source).unwrap();
+        let rb = readback(&p.encode(&arcs).unwrap().text, &arcs, &p.readback_post()).unwrap();
+        (rb.cut_minutes, rb.planned_cut_minutes)
+    };
+    let (written, planned) = minutes(&good);
+    assert!((planned - 0.11972).abs() < 1e-4 && (written - planned).abs() < 1e-3, "{written} {planned}");
+    let (written, planned) = minutes(&good.replace("feed.format(m.feed)]));", "feed.format(m.feed * 1.5)]));"));
+    assert!((written - 0.08481).abs() < 1e-3 && (written - planned).abs() > 0.03, "{written} {planned}");
+    // The compensation: a G41 written as G42 is a different path in the controller, and is caught.
+    let comp = compensated_program();
+    let swapped = JsPost::load(&good.replace("c.mode === \"left\" ? \"G41\" : \"G42\"", "c.mode === \"left\" ? \"G42\" : \"G41\"")).unwrap();
+    let text = swapped.encode(&comp).unwrap().text;
+    assert!(!readback(&text, &comp, &swapped.readback_post()).unwrap().within(), "{text}");
+}
