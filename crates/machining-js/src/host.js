@@ -22,11 +22,16 @@
     coolant: "off",
     lastOp: null,
     post: null,
+    mills: true,
+    turns: false,
+    group: null,
+    marks: [],
+    drivenRpm: null,
   };
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onOrientation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onOrientation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onDrivenSpeed", "onTechnology", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -242,6 +247,7 @@
       decimals: post.decimals === undefined ? 3 : post.decimals,
       properties: post.properties === undefined ? {} : post.properties,
       lathe: post.lathe === undefined ? null : post.lathe,
+      technologies: post.technologies === undefined ? null : post.technologies,
       feedDecimals: post.feedDecimals === undefined ? null : post.feedDecimals,
       angleWords: post.angleWords === undefined ? null : post.angleWords,
       events: events,
@@ -271,7 +277,13 @@
     });
     H.lines = []; H.bytes = 0;
     H.tool = null; H.rpm = null; H.coolant = "off"; H.lastOp = null; H.css = null;
-    H.lathe = post.lathe === true;
+    // What the post writes: its `technologies`, else turning only for `lathe: true`, else milling only.
+    var techs = post.technologies;
+    H.turns = techs ? techs.indexOf("turning") >= 0 : post.lathe === true;
+    H.mills = techs ? techs.indexOf("milling") >= 0 : post.lathe !== true;
+    H.group = null;
+    H.marks = [];
+    H.drivenRpm = null;
     var ln = post.lineNumbers;
     H.lineNo = ln ? ln.start : null;
     H.lineStep = ln ? ln.step : 1;
@@ -291,10 +303,26 @@
     delete op.moves;
     delete op.cycles;
     H.lastOp = op;
-    if (H.lathe !== !!op.lathe) {
-      throw new Error(H.lathe
-        ? "operation `" + op.name + "` is not a turning operation: this post writes lathe programs only"
-        : "operation `" + op.name + "` is a turning operation: this post writes milling programs (use a lathe post)");
+    var firstLine = H.lines.length;
+    var turning = !!op.lathe;
+    if (turning && !H.turns) {
+      throw new Error("operation `" + op.name + "` is a turning operation: this post writes milling programs (use a lathe post)");
+    }
+    if (!turning && !H.mills) {
+      throw new Error("operation `" + op.name + "` is not a turning operation: this post writes lathe programs only");
+    }
+    if (H.mills && H.turns) {
+      // A post that writes both technologies is told where one ends and the other begins: the host lets the cooling stop first, the post
+      // leaves the old mode (clear of the work, old spindle off, the control's mode), and the tool, speed, cooling and tilt that follow are
+      // those of the new technology. Every state the post remembers is forgotten. The first operation is announced too (`from` is null).
+      var group = turning ? "turning" : "milling";
+      if (H.group !== group) {
+        if (H.group !== null) { need("onTechnology", "a change from " + H.group + " to " + group); }
+        if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); H.coolant = "off"; }
+        call("onTechnology", { from: H.group, to: group, technology: op.technology }, op);
+        H.group = group;
+        H.tool = null; H.rpm = null; H.css = null; H.driven = null; H.drivenRpm = null;
+      }
     }
     H.modals.forEach(function (m) { m.reset(); });
     call("onOperationStart", op);
@@ -313,6 +341,7 @@
       need("onDrivenEnd", "a driven (live) tool");
       H.rpm = null;
       H.css = null;
+      H.drivenRpm = op.spindleRpm;
       if (H.coolant !== op.coolantMode) {
         if (H.coolant !== "off") { call("onCoolant", false, op, H.coolant); }
         if (op.coolantMode !== "off") { call("onCoolant", true, op, op.coolantMode); }
@@ -352,6 +381,7 @@
       var cyc = nextCycle < cycles.length ? cycles[nextCycle] : null;
       if (cyc && cyc.first === k) {
         nextCycle++;
+        if (driven && !cyc.expanded) { throw new Error("operation `" + op.name + "`: a driven tool is written as single moves, not as a cycle"); }
         if (cyc.expanded) {
           // Single blocks: the post never sees a cycle, only its moves (a tap also its reversal).
           tapOut = -1;
@@ -382,11 +412,23 @@
         continue;
       }
       if (t === 4) {
+        if (driven) { throw new Error("operation `" + op.name + "`: a driven tool takes no cutter compensation in the control: let SolidCraft compensate"); }
         need("onCompensation", "cutter radius compensation (G41/G42): let SolidCraft compensate in this operation, or use a post that supports it");
         H.ev.onCompensation({ mode: ["off", "left", "right"][m[1]], d: m[2], from: from });
         continue;
       }
       if (t === 5) {
+        if (driven) {
+          // A driven tool has a spindle of its own: its speed is the post's `onDrivenSpeed`, never `onSpindle`, which starts the main spindle.
+          if (H.drivenRpm !== m[1]) {
+            if (!H.ev.onDrivenSpeed) {
+              throw new Error("operation `" + op.name + "` changes the speed of the driven tool and the post defines no onDrivenSpeed (onSpindle would start the main spindle)");
+            }
+            H.ev.onDrivenSpeed(m[1], op);
+            H.drivenRpm = m[1];
+          }
+          continue;
+        }
         // The spindle changes speed inside the operation (slower while going down into the material).
         if (H.rpm !== m[1]) {
           need("onSpindle", "a spindle speed");
@@ -431,6 +473,8 @@
     }
     if (driven) { H.ev.onDrivenEnd(driven, op); H.driven = null; }
     call("onOperationEnd", op);
+    // The lines this operation wrote: from the first to one past the last (0-based, as the text's lines are counted).
+    H.marks.push([firstLine, H.lines.length]);
   }
 
   function end() {
@@ -441,5 +485,5 @@
 
   // `onLinear` etc. are called through the table so a post can also be a plain object of
   // functions; the driver itself is reachable only through this one name.
-  Object.defineProperty(global, "__host", { value: { meta: meta, begin: begin, operation: operation, end: end } });
+  Object.defineProperty(global, "__host", { value: { meta: meta, begin: begin, operation: operation, end: end, marks: function () { return JSON.stringify(H.marks); } } });
 })(globalThis);

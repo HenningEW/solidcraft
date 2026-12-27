@@ -1640,3 +1640,173 @@ fn the_shipped_posts_write_the_angle_and_the_readback_checks_it() {
         assert!(!post.encode(&flat).unwrap().text.contains("A-90"), "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// D8b: one program with several technologies, the label of an operation, the driven tool's own speed.
+
+/// A post that writes both technologies: each event writes one plain line, so the test reads the order the host calls them in.
+const MIXED_POST: &str = r#"
+const post = { name: "Mixed", extension: "nc", units: "mm", decimals: 3, technologies: ["milling", "turning"], comment: { open: "(", close: ")" } };
+function onTechnology(t, op) { write("MODE " + (t.from === null ? "-" : t.from) + ">" + t.to + " " + t.technology); }
+function onToolChange(tool, op) { write("T" + tool.number); }
+function onSpindle(rpm, op) { write("S" + rpm + " M3"); }
+function onCoolant(on, op, mode) { write(on ? "COOL ON" : "COOL OFF"); }
+function onRapid(m) { write("G0 X" + fmt(m.x) + " Z" + fmt(m.z)); }
+function onLinear(m) { write("G1 X" + fmt(m.x) + " Z" + fmt(m.z) + " F" + fmt(m.feed, { decimals: 4 })); }
+function onDrivenStart(d, op) { write("LIVE ON " + d.mode + " S" + op.spindleRpm); }
+function onDrivenEnd(d, op) { write("LIVE OFF"); }
+function onDrivenSpeed(rpm, op) { write("LIVE S" + rpm); }
+"#;
+
+fn at3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// Milling (tool 1, water), turning (tool 3, water), milling again (tool 1 again, no coolant).
+fn mill_turn_mill() -> Program {
+    let mill = |name: &str, coolant: bool, moves: Vec<Move>| op(name, tool(1, 6.0), coolant, Toolpath { moves });
+    let turn = Operation {
+        name: "Drehen".into(),
+        tool: turn_tool(3, 3),
+        spindle_rpm: 800.0,
+        coolant: Coolant::Water,
+        path: Toolpath { moves: vec![Move::Rapid { to: tip(22.0, 2.0) }, Move::Feed { to: tip(20.0, -5.0), feed: 0.25 }] },
+        cycles: Vec::new(),
+        lathe: Some(LatheSpindle::fixed()),
+        orientation: None,
+    };
+    Program {
+        name: "Mixed".into(),
+        comment: String::new(),
+        work_offset: Some(1),
+        operations: vec![
+            mill("Fraesen", true, vec![Move::Rapid { to: at3(0.0, 0.0, 10.0) }, Move::Feed { to: at3(0.0, 0.0, -1.0), feed: 200.0 }]),
+            turn,
+            mill("Fraesen 2", false, vec![Move::Rapid { to: at3(5.0, 5.0, 10.0) }]),
+        ],
+    }
+}
+
+#[test]
+fn an_operation_knows_its_technology_and_a_program_is_mixed_only_with_milling_and_the_lathe_together() {
+    use solidcraft_machining::OpTechnology;
+    let p = mill_turn_mill();
+    assert_eq!(p.operations.iter().map(|o| o.technology()).collect::<Vec<_>>(), [OpTechnology::Milling, OpTechnology::Turning, OpTechnology::Milling]);
+    assert!(p.mixed());
+    assert!(!machining_program().mixed() && !turning_program().mixed());
+    // A driven tool belongs to the lathe: turning and driven together are no mix, milling and driven are.
+    let (t, m) = driven_setup();
+    let face = solidcraft_machining::turn_driven::plan_face_drill(
+        &driven_base(&t, &m),
+        &solidcraft_machining::turn_driven::FaceDrillParams { common: solidcraft_machining::turn_driven::DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 },
+    )
+    .unwrap();
+    let driven = driven_program(&face, &t);
+    assert_eq!(driven.operations[0].technology(), OpTechnology::Driven);
+    assert!(!driven.mixed());
+    let mut with_turning = driven.clone();
+    with_turning.operations.extend(turning_program().operations);
+    assert!(!with_turning.mixed());
+    let mut with_milling = driven;
+    with_milling.operations.extend(machining_program().operations);
+    assert!(with_milling.mixed());
+    // A declarative post and the readers know one technology: they refuse a mix, and say so.
+    let e = solidcraft_machining::emit(&p, &Post::rs274()).unwrap_err().to_string();
+    assert!(e.contains("mixes milling and turning"), "{e}");
+    let e = readback("G0 X1\n", &p, &Post::rs274()).unwrap_err().to_string();
+    assert!(e.contains("mixes milling and turning"), "{e}");
+}
+
+#[test]
+fn a_post_with_both_technologies_is_told_each_change_in_the_order_the_host_enforces() {
+    let post = JsPost::load_with(MIXED_POST, small()).unwrap();
+    assert!(post.info().mills && post.info().lathe);
+    let text = post.encode(&mill_turn_mill()).unwrap().text;
+    // Derived by hand: the first operation is announced with `from` null; then per change: the coolant stops, the mode changes, the tool is
+    // called again (the old tool number means nothing in the other technology), the spindle and the coolant of the new operation follow.
+    let want = "MODE ->milling milling\nT1\nS12000 M3\nCOOL ON\nG0 X0 Z10\nG1 X0 Z-1 F200\n\
+COOL OFF\nMODE milling>turning turning\nT3\nS800 M3\nCOOL ON\nG0 X22 Z2\nG1 X20 Z-5 F0.25\n\
+COOL OFF\nMODE turning>milling milling\nT1\nS12000 M3\nG0 X5 Z10\n";
+    assert_eq!(text, want);
+    // The marks give each operation's lines, one after the other, up to the end of the text.
+    let report = post.encode_report(&mill_turn_mill(), None, &Map::new()).unwrap();
+    assert_eq!(report.code.text, want);
+    let lines: Vec<&str> = want.lines().collect();
+    assert_eq!(report.marks.len(), 3);
+    assert_eq!((report.marks[0].first_line, report.marks[2].end_line), (0, lines.len()));
+    for pair in report.marks.windows(2) {
+        assert_eq!(pair[0].end_line, pair[1].first_line);
+    }
+    let second: Vec<&str> = lines[report.marks[1].first_line..report.marks[1].end_line].to_vec();
+    assert_eq!(second.first(), Some(&"COOL OFF"));
+    assert!(second.contains(&"MODE milling>turning turning") && !second.iter().any(|l| l.starts_with("G0 X5")), "{second:?}");
+    // A post that does not define the event refuses the change (the first announcement is silently left out).
+    let source = MIXED_POST.replace("function onTechnology(", "function notTechnology(");
+    let e = JsPost::load_with(&source, small()).unwrap().encode(&mill_turn_mill()).unwrap_err().to_string();
+    assert!(e.contains("onTechnology") && e.contains("milling") && e.contains("turning"), "{e}");
+    let mill_only = Program { operations: mill_turn_mill().operations[..1].to_vec(), ..mill_turn_mill() };
+    assert!(JsPost::load_with(&source, small()).unwrap().encode(&mill_only).is_ok());
+}
+
+#[test]
+fn a_post_of_one_technology_never_hears_of_technologies_and_keeps_its_text() {
+    // A milling post that defines the event is not called (it writes one technology).
+    let post = load("function onTechnology(t, op) { write(\"TECHNOLOGY\"); }");
+    assert!(!text_of(&post, &arc_program()).contains("TECHNOLOGY"));
+    // The older flag still means turning only; `technologies` names the same.
+    assert!(!bundled("haas-lathe").info().mills && bundled("haas-lathe").info().lathe);
+    assert!(bundled("haas").info().mills && !bundled("haas").info().lathe);
+    for name in SHIPPED_LATHE.iter().chain(SHIPPED.iter()) {
+        let post = bundled(name);
+        assert_eq!(post.info().mills, !post.info().lathe, "{name}");
+    }
+    let turning_only = JsPost::load_with(&MIXED_POST.replace(r#"["milling", "turning"]"#, r#"["turning"]"#), small()).unwrap();
+    assert!(!turning_only.info().mills && turning_only.info().lathe);
+    assert!(turning_only.encode(&mill_turn_mill()).unwrap_err().to_string().contains("lathe programs only"));
+    // Nothing the shipped posts write changes with a program of one technology: milling programs through lathe posts and back are refused as before.
+    assert!(bundled("haas-lathe").encode(&machining_program()).unwrap_err().to_string().contains("lathe programs only"));
+    assert!(bundled("haas").encode(&turning_program()).unwrap_err().to_string().contains("milling programs"));
+}
+
+#[test]
+fn a_post_names_its_technologies_once_and_not_together_with_lathe() {
+    for bad in [
+        r#"technologies: []"#,
+        r#"technologies: ["milling", "milling"]"#,
+        r#"technologies: ["drilling"]"#,
+        r#"technologies: "milling""#,
+        r#"technologies: ["turning"], lathe: true"#,
+    ] {
+        let source = MIXED_POST.replace(r#"technologies: ["milling", "turning"]"#, bad);
+        assert!(JsPost::load_with(&source, small()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_driven_tool_changes_its_own_speed_and_never_starts_the_main_spindle() {
+    use solidcraft_machining::turn_driven::*;
+    let (t, m) = driven_setup();
+    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 }).unwrap();
+    let mut program = driven_program(&face, &t);
+    program.operations[0].path.moves.insert(1, Move::Spindle { rpm: 2000.0 });
+    // The lathe post has no `onDrivenSpeed`: refused, and not by writing `G97 S2000 M3` (which starts the main spindle).
+    let e = bundled("haas-lathe").encode(&program).unwrap_err().to_string();
+    assert!(e.contains("onDrivenSpeed"), "{e}");
+    // A post that has it: the change is its line, between the live tool's start and stop, and `onSpindle` is not called.
+    let text = JsPost::load_with(MIXED_POST, small()).unwrap().encode(&program).unwrap().text;
+    let lines: Vec<&str> = text.lines().collect();
+    let (on, speed, off) = (lines.iter().position(|l| l.starts_with("LIVE ON")), lines.iter().position(|l| *l == "LIVE S2000"), lines.iter().position(|l| *l == "LIVE OFF"));
+    assert!(matches!((on, speed, off), (Some(a), Some(b), Some(c)) if a < b && b < c), "{text}");
+    assert!(!lines.iter().any(|l| l.ends_with(" M3")), "the main spindle is never started:\n{text}");
+    assert!(lines.contains(&"LIVE ON face S3000"), "{text}");
+    // A change to the speed it already runs at writes nothing.
+    let mut same = driven_program(&face, &t);
+    same.operations[0].path.moves.insert(1, Move::Spindle { rpm: face.rpm });
+    assert!(!JsPost::load_with(MIXED_POST, small()).unwrap().encode(&same).unwrap().text.contains("LIVE S"));
+    // Compensation in the control is not made for a driven tool.
+    let mut comp = driven_program(&face, &t);
+    comp.operations[0].path.moves.insert(1, Move::Compensate { mode: solidcraft_machining::CompMode::Left, d: 1 });
+    let source = MIXED_POST.to_owned() + "function onCompensation(c) { write(\"COMP\"); }";
+    let e = JsPost::load_with(&source, small()).unwrap().encode(&comp).unwrap_err().to_string();
+    assert!(e.contains("compensation"), "{e}");
+}

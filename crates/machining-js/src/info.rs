@@ -25,8 +25,10 @@ pub struct PostInfo {
     pub comment: Option<CommentDelimiters>,
     /// The default of every option, for the user to override.
     pub properties: Map<String, Value>,
-    /// A lathe post (`lathe: true`): it writes turning operations and only those.
+    /// The post writes turning operations (`lathe: true`, or `technologies` with turning in it).
     pub lathe: bool,
+    /// The post writes milling operations: true unless it is a lathe post (`lathe: true`) or its `technologies` leave milling out.
+    pub mills: bool,
     /// Decimals of a feed per revolution (`feedDecimals`, 1 to 5, default 4), for the read-back of a lathe post.
     pub feed_decimals: u8,
     /// The script defines `onOrientation`: it can set rotary axes for a tilted work plane (3+2).
@@ -122,10 +124,32 @@ impl PostInfo {
                 return bad(format!("the script defines no function `{needed}`"));
             }
         }
-        let lathe = match get("lathe") {
-            None => false,
-            Some(Value::Bool(b)) => *b,
+        let lathe_flag = match get("lathe") {
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
             Some(_) => return bad("`lathe` must be true or false"),
+        };
+        // What the post writes: `technologies` (a list of "milling" and "turning"), or the older `lathe: true` (turning only); neither: milling only.
+        let (mills, lathe) = match get("technologies") {
+            None => (lathe_flag != Some(true), lathe_flag == Some(true)),
+            Some(Value::Array(list)) => {
+                if lathe_flag.is_some() {
+                    return bad("a post names what it writes with `technologies` or with `lathe`, not both");
+                }
+                let (mut mills, mut turns) = (false, false);
+                for t in list {
+                    match t.as_str() {
+                        Some("milling") if !mills => mills = true,
+                        Some("turning") if !turns => turns = true,
+                        _ => return bad("`technologies` lists \"milling\", \"turning\" or both, each once"),
+                    }
+                }
+                if !mills && !turns {
+                    return bad("`technologies` must name at least one of \"milling\" and \"turning\"");
+                }
+                (mills, turns)
+            }
+            Some(_) => return bad("`technologies` must be a list of \"milling\" and \"turning\""),
         };
         let feed_decimals = match get("feedDecimals") {
             Some(v) => whole(v, "feedDecimals", 1, 5)? as u8,
@@ -137,6 +161,6 @@ impl PostInfo {
             Some(Value::Bool(b)) => *b,
             Some(_) => return bad("`angleWords` must be true or false"),
         };
-        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, feed_decimals, orientation_event, angle_words })
+        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, mills, feed_decimals, orientation_event, angle_words })
     }
 }

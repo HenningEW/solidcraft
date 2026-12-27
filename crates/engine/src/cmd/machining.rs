@@ -1476,10 +1476,18 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let code = code.map_err(|e| bad(cmd, e.to_string()))?;
-    let rb = readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?;
-    if !rb.within() {
+    // A program that changes between milling and turning is read by no reader (each knows one technology): said, not passed off as checked.
+    let unchecked = program.mixed().then(|| "the program changes between milling and turning: the written code was not read back against the toolpaths".to_owned());
+    let rb = match &unchecked {
+        Some(_) => None,
+        None => Some(readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?),
+    };
+    if let Some(rb) = &rb
+        && !rb.within()
+    {
         return Err(bad(cmd, format!("G-code read-back deviation {:.4} mm exceeds allowed {:.4} mm", rb.max_deviation, rb.allowed)));
     }
+    notes_warnings.extend(unchecked.clone());
     let result = PostResult {
         format: code.format,
         extension: code.extension,
@@ -1487,12 +1495,9 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         post: post_name,
         operations: program.operations.len() as u64,
         work_offset: setup.work_offset,
-        readback: PostReadback {
-            max_deviation: rb.max_deviation,
-            allowed: rb.allowed,
-            cut_length: rb.cut_length,
-            cut_minutes: rb.cut_minutes,
-            within: rb.within(),
+        readback: match &rb {
+            Some(rb) => PostReadback { max_deviation: rb.max_deviation, allowed: rb.allowed, cut_length: rb.cut_length, cut_minutes: rb.cut_minutes, within: rb.within(), checked: true, unchecked: None },
+            None => PostReadback { max_deviation: 0.0, allowed: 0.0, cut_length: 0.0, cut_minutes: 0.0, within: false, checked: false, unchecked },
         },
         thinning: notes,
         warnings: notes_warnings,

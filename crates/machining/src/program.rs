@@ -178,6 +178,26 @@ pub enum DrivenMode {
     /// On the cylinder: the path is `(radius, C angle in degrees, Z)`, the tool stands along the radius, a straight line in it is a straight line on the
     /// unrolled surface (the control interpolates C and Z, and X for the depth).
     Lateral,
+    /// On the end face, worked out by SolidCraft: the path is `(radius, C angle in degrees, Z)` like [`DrivenMode::Lateral`], but the tool stands
+    /// parallel to the axis. The Cartesian path of the face was turned into a radial and a rotary axis (see [`crate::polar`]), every move a short
+    /// straight line in them, so the control needs no polar interpolation of its own. The C angle runs on past a full turn where the path goes round.
+    Polar,
+}
+
+impl DrivenMode {
+    /// Whether the path is `(radius, C degrees, Z)` and not Cartesian: the cylinder's, and the face's once it is turned into polar coordinates.
+    pub fn unrolled(self) -> bool {
+        matches!(self, DrivenMode::Lateral | DrivenMode::Polar)
+    }
+
+    /// The word a post is told.
+    pub fn key(self) -> &'static str {
+        match self {
+            DrivenMode::Face => "face",
+            DrivenMode::Lateral => "lateral",
+            DrivenMode::Polar => "polar",
+        }
+    }
 }
 
 /// How a driven tool works.
@@ -212,7 +232,45 @@ impl LatheSpindle {
     }
 }
 
+/// What an operation is made with, the label a post changes its mode by: a mill's tool in a spindle (`Milling`), a turning tool (`Turning`),
+/// or a tool that turns by itself and works on the workpiece the C axis holds (`Driven`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpTechnology {
+    Milling,
+    Turning,
+    Driven,
+}
+
+impl OpTechnology {
+    pub fn key(self) -> &'static str {
+        match self {
+            OpTechnology::Milling => "milling",
+            OpTechnology::Turning => "turning",
+            OpTechnology::Driven => "driven",
+        }
+    }
+}
+
+impl Operation {
+    /// The technology the operation is made with.
+    pub fn technology(&self) -> OpTechnology {
+        match &self.lathe {
+            None => OpTechnology::Milling,
+            Some(l) if l.driven.is_some() => OpTechnology::Driven,
+            Some(_) => OpTechnology::Turning,
+        }
+    }
+}
+
 impl Program {
+    /// Whether the program has milling operations together with turning or driven ones: a machine that does both and a post that changes
+    /// its mode between them (a lathe's driven tools alone do not make it mixed: they are part of the lathe's own program).
+    pub fn mixed(&self) -> bool {
+        let milling = self.operations.iter().any(|op| op.technology() == OpTechnology::Milling);
+        milling && self.turns()
+    }
+
     /// Whether an operation works in a tilted plane (and so wants a post that sets rotary axes).
     pub fn tilts(&self) -> bool {
         self.operations.iter().any(|op| op.orientation.is_some())

@@ -27,6 +27,7 @@
 //!   extension: "nc",                 // file extension, 1 to 8 letters or digits
 //!   units: "mm",                     // required: "mm" or "inch"
 //!   decimals: 3,                     // default decimals of fmt() and the readback precision
+//!   technologies: ["milling"],       // what it writes: "milling", "turning" or both (default: milling; `lathe: true` is turning only)
 //!   lineNumbers: null,               // or { start: 10, step: 10 }
 //!   comment: { open: "(", close: ")" },  // or { open: "; ", close: "" }, or null for none
 //!   properties: { coolant: true },   // defaults of options the user may override
@@ -38,6 +39,7 @@
 //! | event | called |
 //! |---|---|
 //! | `onProgramStart(program)` | once, first |
+//! | `onTechnology(t, op)` | only for a post with `technologies: ["milling", "turning"]`: before the first operation of a run of one technology (`t` is `{ from: null or "milling"/"turning", to: "milling" or "turning", technology: the operation's own label: "milling", "turning" or "driven" }`; a driven tool belongs to turning). The host stops the coolant first; the post leaves the old mode (clear of the work, the old spindle off, the control's mode); then every remembered state is forgotten (tool, speed, `modal()` values) so the tool, spindle and coolant of the operation follow. A change with no `onTechnology` is refused |
 //! | `onOperationStart(op)` | at the start of each operation; all `modal()` values are reset just before |
 //! | `onToolChange(tool, op)` | when the operation's tool differs from the one in use (always for the first operation); an active coolant is switched off first |
 //! | `onSpindle(rpm, op)` | when the speed differs from the current one, and after every tool change |
@@ -45,6 +47,7 @@
 //! | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 //! | `onDwell(seconds)` | for each dwell |
 //! | `onOrientation(o, op)` | before the moves of an operation whose rotary angles differ from the one before (a tilted work plane, 3+2), and back to 0 after one; see the README; without it a program with a tilted operation is refused |
+//! | `onDrivenSpeed(rpm, op)` | inside a driven-tool operation, when the speed of its own spindle changes (a speed change of a driven tool never calls `onSpindle`, which starts the main spindle); without it such a change is refused. The operation's own speed is the one `onDrivenStart` writes |
 //! | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41), "right" (G42) or "off" (G40), d: tool number, from }`; without it the program is refused |
 //! | `onSpindleReverse(reverse, op)` | in a tap written as single blocks (an operation that asks for no canned cycles), before the move out of the hole with `reverse == true` and after it with `false`; without it such a program is refused |
 //! | `onCycle(cycle)` | for each drilling cycle (hole), instead of its plain moves, when the post defines it and does not return `false`; see below |
@@ -144,6 +147,23 @@ impl Default for Limits {
     }
 }
 
+/// Where an operation's lines are in the text a post wrote: from `first_line` to one before `end_line` (0-based, as `text.lines()` counts), what
+/// the post wrote for the operation, including a change of technology and a tool change before it. The lines before the first mark are the program's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpMark {
+    /// The operation's index in the program.
+    pub op: usize,
+    pub first_line: usize,
+    pub end_line: usize,
+}
+
+/// A post's text with the lines of each operation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncodedProgram {
+    pub code: MachineCode,
+    pub marks: Vec<OpMark>,
+}
+
 /// A loaded, validated post script.
 #[derive(Clone, Debug)]
 pub struct JsPost {
@@ -190,8 +210,14 @@ impl JsPost {
     /// Writes `program` for `machine`: the post reads what the machine can do as `program.machine`
     /// (see the README), for example a lathe's driven tools, C axis or counter spindle.
     pub fn encode_for(&self, program: &Program, machine: Option<&solidcraft_machining::Machine>, properties: &Map<String, Value>) -> Result<MachineCode, CamError> {
-        let text = run::encode(&self.source, &self.info, program, machine, properties, &self.limits)?;
-        Ok(MachineCode { format: "gcode".into(), extension: self.info.extension.clone(), text })
+        Ok(self.encode_report(program, machine, properties)?.code)
+    }
+
+    /// [`JsPost::encode_for`] and where each operation's lines are in the text (see [`OpMark`]).
+    pub fn encode_report(&self, program: &Program, machine: Option<&solidcraft_machining::Machine>, properties: &Map<String, Value>) -> Result<EncodedProgram, CamError> {
+        let (text, lines) = run::encode(&self.source, &self.info, program, machine, properties, &self.limits)?;
+        let marks = lines.iter().enumerate().map(|(op, [first_line, end_line])| OpMark { op, first_line: *first_line, end_line: *end_line }).collect();
+        Ok(EncodedProgram { code: MachineCode { format: "gcode".into(), extension: self.info.extension.clone(), text }, marks })
     }
 
     /// A declarative [`Post`] that describes how this post's G-code is written (units, decimals,

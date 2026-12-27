@@ -103,6 +103,13 @@ pub fn allowed_deviation(post: &Post) -> f64 {
 /// Reads `text` (written by [`crate::emit`] from `program` through `post`) back and measures how
 /// far its cutting moves are from the program's toolpaths.
 pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> {
+    // The readers here take the program as one technology: milling's or the lathe's. A program that changes between them is read by
+    // none of them (it is not checked, and says so), never by the wrong one.
+    if program.mixed() {
+        return Err(CamError::Unsupported(
+            "a program that mixes milling and turning cannot be read back with the readers of one technology: it is not checked against its toolpaths".into(),
+        ));
+    }
     if program.turns() {
         return readback_turn(text, program, post);
     }
@@ -307,7 +314,9 @@ fn driven_mismatches(read: &[crate::gcode_turn::DrivenRead], planned: &[(crate::
         return why;
     }
     for (i, (r, (work, op))) in read.iter().zip(planned).enumerate() {
-        if r.mode != work.mode {
+        // A path turned into a radial and a rotary axis is written, and so read back, as one on the cylinder (X, C, Z).
+        let written_as = if work.mode == crate::DrivenMode::Polar { crate::DrivenMode::Lateral } else { work.mode };
+        if r.mode != written_as {
             why.push(format!("driven section {i}: mode {:?} written, {:?} planned", r.mode, work.mode));
         }
         if r.rpm.is_none_or(|v| (v - op.spindle_rpm).abs() > 0.5) {
@@ -330,7 +339,7 @@ fn driven_mismatches(read: &[crate::gcode_turn::DrivenRead], planned: &[(crate::
             let ok = match (wt, pt) {
                 (Some(u), Some(v)) => {
                     // Lateral: y is the C angle in degrees, to the written 0.001; else the post's digit.
-                    let ytol = if work.mode == crate::DrivenMode::Lateral { 0.0006 } else { digit * 1.01 + 1e-9 };
+                    let ytol = if work.mode.unrolled() { 0.0006 } else { digit * 1.01 + 1e-9 };
                     near(u.x, v.x, digit * 1.01 + 1e-9) && near(u.y, v.y, ytol) && near(u.z, v.z, digit * 1.01 + 1e-9)
                 }
                 _ => true,

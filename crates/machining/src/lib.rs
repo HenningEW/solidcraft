@@ -100,7 +100,7 @@ pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocke
 pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side, SidePasses};
 pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep, arc_sweep_xz};
 pub use post::{CommentStyle, LathePost, LiveCodes, LineNumbers, Post, RotaryPost, Units};
-pub use program::{PathOutput, DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, Operation, Orientation, Program, TiltAxis};
+pub use program::{OpTechnology, PathOutput, DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, Operation, Orientation, Program, TiltAxis};
 pub use readback::{Readback, allowed_deviation, readback, turn_mismatches};
 pub use thin::{ThinLimits, Thinned, thin_path};
 pub use stiffness::{CORE, MAX_DEFLECTION, ToolMaterial, bending_length, core_moment, deflection, force_limit, stiffness};
