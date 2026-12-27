@@ -362,10 +362,6 @@ impl Turn {
         }
     }
 
-    fn value(&mut self, key: &'static str) -> &mut String {
-        self.values.entry(key).or_default()
-    }
-
     fn tool(&self) -> Option<&ToolChoice> {
         self.tools.get(self.chosen)
     }
@@ -1175,6 +1171,17 @@ mod tests {
         t.values.insert("passes", "2.5".into());
         assert!(commands(&h.app, &t, &[]).is_err(), "passes are a whole number");
         cleanup();
+    }
+
+    /// The Turning tab is there only while a setup sits on a machine that turns.
+    #[test]
+    fn the_turning_tab_follows_the_machine() {
+        let mut h = Harness::new();
+        assert!(!crate::workspace::visible_tabs(&h.app).contains(&"CAM TURNING"));
+        lathe(&mut h);
+        let tabs = crate::workspace::visible_tabs(&h.app);
+        assert!(tabs.contains(&"CAM MILLING") && tabs.contains(&"CAM TURNING"));
+        assert!(tabs.iter().position(|t| *t == "CAM MILLING") < tabs.iter().position(|t| *t == "CAM TURNING"));
     }
 
     /// The window of a lathe's operation is never loaded into the milling window, and a milling operation never into this one.
