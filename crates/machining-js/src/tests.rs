@@ -1250,9 +1250,11 @@ fn the_840d_post_describes_itself_and_ignores_the_machine_like_the_others() {
     let info = post.info();
     assert_eq!((info.name.as_str(), info.extension.as_str(), info.decimals, info.units), ("Sinumerik 840D", "mpf", 3, Units::Mm));
     assert!(!info.lathe && info.description.contains("NOT checked"));
-    for key in ["dialect", "rotaryAxis", "rotaryMode", "cycle800Template", "arcWords", "dMode", "changePoint"] {
+    for key in ["dialect", "rotaryMode", "rotaryRetract", "cycle800Template", "arcWords", "dMode", "changePoint"] {
         assert!(info.properties.contains_key(key), "{key}");
     }
+    // Which rotary axes there are is the machine's to say (`onOrientation`): the post has no axis of its own to set.
+    assert!(!info.properties.contains_key("rotaryAxis"));
     // A machine record without rotary axes changes nothing for a three-axis program.
     let program = machining_program();
     let machine = solidcraft_machining::Machine::new("m", "Mill");
@@ -1487,6 +1489,22 @@ fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
     let cycle = at(&[("rotaryMode", json!("cycle800"))]);
     assert!(has_line(&cycle, "CYCLE800(1,\"TABLE\",100000,57,0,0,0,90,0,0,0,0,0,-1,100,1)"), "{cycle}");
     assert!(cycle.contains("CYCLE800(1,\"TABLE\",100000,57,0,0,0,0,0,0,0,0,0,-1,100,1)"), "back to zero at the end\n{cycle}");
+    // An axis the CYCLE800 line has no place for is refused, never written as a tilt of 0: C is not in the
+    // default template, U in none. With {c} in the template C is written; an axis at 0 does not matter.
+    let named = |axis: &str, degrees: f64, pairs: &[(&str, Value)]| {
+        let call = format!("onOrientation({{ changes: [{{ axis: \"{axis}\", degrees: {degrees} }}], axes: [{{ axis: \"{axis}\", degrees: {degrees} }}] }});");
+        let source = bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", &format!("function onSpindle(rpm) {{\n  {call}"));
+        let mut props = props_of(&[("rotaryMode", json!("cycle800"))]);
+        props.extend(props_of(pairs));
+        JsPost::load(&source).unwrap().encode_with(&program, &props).map(|c| c.text)
+    };
+    for axis in ["C", "U"] {
+        let e = named(axis, 45.0, &[]).unwrap_err().to_string();
+        assert!(e.contains(&format!("no place for axis {axis}")), "{e}");
+        assert!(named(axis, 0.0, &[]).is_ok(), "{axis}");
+    }
+    let with_c = named("C", 45.0, &[("cycle800Template", json!("CYCLE800({a},{b},{c})"))]).unwrap();
+    assert!(has_line(&with_c, "CYCLE800(0,0,45)"), "{with_c}");
     // traori: on once, the tool direction from the host (0, -1, 0), then upright again and off at the end.
     let t = at(&[("rotaryMode", json!("traori"))]);
     assert!(has_line(&t, "TRAORI(1)") && has_line(&t, "A3=0 B3=-1 C3=0") && has_line(&t, "A3=0 B3=0 C3=1") && has_line(&t, "TRAFOOF"), "{t}");
