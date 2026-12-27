@@ -902,8 +902,8 @@ pub fn visible_tabs(app: &crate::SolveApp) -> Vec<&'static str> {
         return Vec::new();
     }
     if crate::manufacture::active(app) {
-        // Each technology has its tab, and the tab shows only while a setup runs on a machine that supports it.
-        return MANUFACTURE_TABS.iter().copied().filter(|tab| *tab != solidcraft_engine::ribbon::TURNING_TAB || solidcraft_engine::ribbon::turning_tab_shown(&app.session.doc.machining)).collect();
+        // Each technology has its tab, always shown: only operations on rotary axes depend on the machine.
+        return MANUFACTURE_TABS.to_vec();
     }
     if !app.toolbar_custom.tab_order.is_empty() {
         return ordered_tabs(app, &app.toolbar_custom.tab_order);

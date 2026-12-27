@@ -390,10 +390,13 @@ fn lathe_setups(app: &SolveApp) -> Vec<&CamSetup> {
     app.session.doc.machining.setups.iter().filter(|s| s.machine_data.as_ref().is_some_and(|m| m.technologies.turning && s.machine.as_deref() == Some(m.id.as_str()))).collect()
 }
 
-/// The setup a new operation goes to: the one picked in the Browser when it turns, else the first that does.
-fn lathe_setup(app: &SolveApp) -> Option<&CamSetup> {
-    let picked = app.manufacture.picked.as_ref().and_then(|(name, _)| app.session.doc.machining.setup(name)).filter(|s| lathe_setups(app).iter().any(|l| l.name == s.name));
-    picked.or_else(|| solidcraft_engine::ribbon::turning_setup(&app.session.doc.machining))
+/// The setup a new operation goes to: the one picked in the Browser, else the first whose machine fits the operation (a lathe;
+/// for driven tools one with a live tool and a C axis), else the first setup, where the command says what the machine lacks.
+fn lathe_setup(app: &SolveApp, kind: TurnKind) -> Option<&CamSetup> {
+    let settings = &app.session.doc.machining;
+    let picked = app.manufacture.picked.as_ref().and_then(|(name, _)| settings.setup(name));
+    let fitting = if kind == TurnKind::Driven { solidcraft_engine::ribbon::driven_setup(settings) } else { solidcraft_engine::ribbon::turning_setup(settings) };
+    picked.or(fitting).or_else(|| settings.setups.first())
 }
 
 /// The tools a window of `kind` offers.
@@ -420,7 +423,7 @@ fn tools_for(app: &SolveApp, kind: TurnKind) -> Vec<ToolChoice> {
 /// The window for the turning button `id`, in the setup of a machine that turns.
 pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     let kind = TurnKind::of_button(id)?;
-    let setup = lathe_setup(app)?;
+    let setup = lathe_setup(app, kind)?;
     let label = app.tr_by_id(kind.label()).to_owned();
     let taken = |name: &str| setup.operations.iter().any(|op| op.name() == name);
     let mut count = setup.operations.len() + 1;
@@ -1161,15 +1164,22 @@ mod tests {
         assert!(commands(&h.app, &t, &[]).is_err(), "passes are a whole number");
     }
 
-    /// The Turning tab is there only while a setup sits on a machine that turns.
+    /// The Turning tab is always there in the Manufacture workspace, with or without a machine that turns; only the driven tool
+    /// button follows what the machine can do, and the plain turning buttons open their window for any setup.
     #[test]
-    fn the_turning_tab_follows_the_machine() {
+    fn the_turning_tab_is_always_there_and_only_driven_tools_follow_the_machine() {
         let mut h = Harness::new();
-        assert!(!crate::workspace::visible_tabs(&h.app).contains(&"CAM TURNING"));
+        crate::manufacture::enter(&mut h.app, true).expect("enter the workspace");
+        let shown = |h: &Harness| crate::workspace::visible_tabs(&h.app);
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"], "no setup, no machine");
+        h.app.run("machining.setup", json!({"name": "Flat"})).unwrap();
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"], "a setup without a machine");
+        let driven = |h: &Harness| (solidcraft_engine::find_command("ui.manufacture.op.turn_driven").expect("driven").enabled)(&h.app.session).is_ok();
+        assert!(!driven(&h));
+        assert!(start(&h.app, "ui.manufacture.op.turn_face").is_some(), "the window opens in any setup; the command says what the machine lacks");
         lathe(&mut h);
-        let tabs = crate::workspace::visible_tabs(&h.app);
-        assert!(tabs.contains(&"CAM MILLING") && tabs.contains(&"CAM TURNING"));
-        assert!(tabs.iter().position(|t| *t == "CAM MILLING") < tabs.iter().position(|t| *t == "CAM TURNING"));
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"]);
+        assert!(driven(&h), "the test lathe has a live tool and a C axis");
     }
 
     /// The window of a lathe's operation is never loaded into the milling window, and a milling operation never into this one.
