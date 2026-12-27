@@ -2382,6 +2382,7 @@ mod tests {
         c.orient.polar = true;
         assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "a machine that cannot do polar sends nothing about it");
         h.app.manufacture.machines[0]["rotary"]["polar"] = json!(true);
+        let order = |c: &Operation| commands(&h.app, c, &inputs).unwrap().last().unwrap().1.clone();
         assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}, "output": "polar"}));
         let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "A", "angle": "30 deg"}], "output": "polar"})).unwrap();
         assert!(orient::OrientUi::of(Some(&saved)).polar, "an edited operation shows polar again");
