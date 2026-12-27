@@ -323,7 +323,7 @@
       // Constant surface speed: the speed and its limit are the state, not the rpm.
       var key = op.lathe.speed + "/" + op.lathe.rpmLimit;
       if (H.css !== key) {
-        need("onSpindleCss", "constant surface speed (G96)");
+        need("onSpindleCss", "constant surface speed");
         H.ev.onSpindleCss({ speed: op.lathe.speed, speedMetric: op.lathe.css, limit: op.lathe.rpmLimit }, op);
         H.css = key;
         H.rpm = null;
@@ -382,7 +382,7 @@
         continue;
       }
       if (t === 4) {
-        need("onCompensation", "cutter radius compensation (G41/G42): let SolidCraft compensate in this operation, or use a post that supports it");
+        need("onCompensation", "cutter radius compensation: let SolidCraft compensate in this operation, or use a post that supports it");
         H.ev.onCompensation({ mode: ["off", "left", "right"][m[1]], d: m[2], from: from });
         continue;
       }

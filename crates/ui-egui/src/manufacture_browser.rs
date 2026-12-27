@@ -61,10 +61,10 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
 
 /// The rows under the CAM folder, setups and their operations in program order. `machine_name`
 /// gives the name of a machine by its id.
-pub(crate) fn cam_rows(cam: &CamSettings, machine_name: impl Fn(&str) -> Option<String>) -> Vec<CamRow> {
+pub(crate) fn cam_rows(cam: &CamSettings, zero_name: impl Fn(u32) -> String, machine_name: impl Fn(&str) -> Option<String>) -> Vec<CamRow> {
     let mut rows = Vec::new();
     for setup in &cam.setups {
-        let mut label = format!("{} · G{}", setup.name, 53 + u32::from(setup.work_offset));
+        let mut label = format!("{} · {}", setup.name, zero_name(u32::from(setup.work_offset)));
         if let Some(id) = &setup.machine {
             label.push_str(" · ");
             label.push_str(&machine_name(id).unwrap_or_else(|| id.clone()));
@@ -124,7 +124,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
     }
     let cam = &app.session.doc.machining;
     let machines = &app.manufacture.machines;
-    let model = cam_rows(cam, |id| machines.iter().find(|m| m["id"].as_str() == Some(id)).and_then(|m| m["name"].as_str()).map(str::to_owned));
+    let model = cam_rows(cam, |n| tr!(app, "manufacture.zero_n", n = &n.to_string()).to_string(), |id| machines.iter().find(|m| m["id"].as_str() == Some(id)).and_then(|m| m["name"].as_str()).map(str::to_owned));
     let mut skip_ops = false;
     let mut commands: Vec<(String, serde_json::Value)> = Vec::new();
     let mut edit: Option<Target> = None;
@@ -305,9 +305,9 @@ mod tests {
     #[test]
     fn the_cam_rows_list_setups_and_operations_in_program_order() {
         let s = design();
-        let rows = cam_rows(&s.doc.machining, |_| None);
+        let rows = cam_rows(&s.doc.machining, |n| format!("Zero {n}"), |_| None);
         let got: Vec<_> = rows.iter().map(|r| (r.depth, r.icon, r.label.as_str(), r.shown)).collect();
-        assert_eq!(got, [(1, "cam_setup", "Setup 1 · G54", true), (2, "cam_contour", "1 Contour  T1", true), (2, "cam_face", "2 Face  T1", true)]);
+        assert_eq!(got, [(1, "cam_setup", "Setup 1 · Zero 1", true), (2, "cam_contour", "1 Contour  T1", true), (2, "cam_face", "2 Face  T1", true)]);
         assert_eq!(rows[2].target, Target::Op { setup: "Setup 1".into(), name: "2 Face".into() });
     }
 
@@ -315,13 +315,13 @@ mod tests {
     fn a_hidden_operation_has_no_path_in_what_the_view_paints() {
         let mut s = design();
         run(&mut s, "machining.visibility", json!({"setup": "Setup 1", "op": "1 Contour", "visible": false}));
-        let rows = cam_rows(&s.doc.machining, |_| None);
+        let rows = cam_rows(&s.doc.machining, |n| format!("Zero {n}"), |_| None);
         assert_eq!(rows.iter().map(|r| r.shown).collect::<Vec<_>>(), [true, false, true]);
         let shown: Vec<_> = crate::manufacture::visible_ops(&s.doc.machining, &["1 Contour", "2 Face"].map(|n| ("Setup 1", n))).collect();
         assert_eq!(shown, [1]);
         run(&mut s, "machining.visibility", json!({"setup": "Setup 1", "visible": false}));
         assert_eq!(crate::manufacture::visible_ops(&s.doc.machining, &[("Setup 1", "2 Face")]).count(), 0);
-        let rows = cam_rows(&s.doc.machining, |_| None);
+        let rows = cam_rows(&s.doc.machining, |n| format!("Zero {n}"), |_| None);
         assert_eq!(rows.iter().map(|r| r.shown).collect::<Vec<_>>(), [false, false, false]);
     }
 }

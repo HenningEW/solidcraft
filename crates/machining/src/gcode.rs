@@ -21,7 +21,7 @@ const MAX_COMMENT: usize = 80;
 /// The code of work offset `n` (1 to 6): `G54` to `G59`.
 pub fn work_offset_code(n: u8) -> Result<String> {
     if !(1..=6).contains(&n) {
-        return invalid("the work offset must be 1 to 6 (G54 to G59)");
+        return invalid("the zero point must be 1 to 6");
     }
     Ok(format!("G{}", 53 + u32::from(n)))
 }
@@ -326,7 +326,7 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                 Move::Compensate { mode, d } => {
                     if !post.cutter_compensation {
                         return Err(CamError::Unsupported(format!(
-                            "post `{}` has no cutter radius compensation (G41/G42): let SolidCraft compensate in operation `{}`",
+                            "post `{}` has no cutter radius compensation: let SolidCraft compensate in operation `{}`",
                             plain(&post.name),
                             plain(&op.name)
                         )));

@@ -492,7 +492,7 @@ pub(crate) fn emit_turn(program: &Program, post: &Post, lathe: &LathePost) -> Re
                 }
                 Move::Compensate { .. } => {
                     return Err(CamError::Unsupported(format!(
-                        "operation `{}`: the lathe post does not write tool nose compensation (G41/G42): the corner radius is in the path",
+                        "operation `{}`: the lathe post does not write tool nose compensation: the corner radius is in the path",
                         plain(&op.name)
                     )));
                 }

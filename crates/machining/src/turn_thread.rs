@@ -180,7 +180,7 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
         rpm = slower;
     }
     if base.machine.is_some_and(|m| m.lathe.constant_surface_speed) {
-        note(&mut warnings, "the machine cuts at constant surface speed; the thread is cut at one fixed spindle speed (G97)");
+        note(&mut warnings, "the machine cuts at constant surface speed; the thread is cut at one fixed spindle speed");
     }
     let n = if p.passes > 0 { p.passes } else { (3.0 + 3.0 * pitch).ceil().clamp(4.0, 16.0) as u32 };
     let depths = pass_depths(depth, n);

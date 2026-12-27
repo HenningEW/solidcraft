@@ -382,8 +382,8 @@ fn in_model(frame: Option<[[f64; 3]; 4]>, p: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// The program zero the 3D view shows (model coordinates) and its G-code work offset (54 for
-/// G54), while the workspace is active: what the open setup window describes (live), else the
+/// The program zero the 3D view shows (model coordinates) and its zero point (54 for
+/// the first), while the workspace is active: what the open setup window describes (live), else the
 /// first setup's stored zero. `None` without a setup or in another workspace.
 pub(crate) fn zero_preview(app: &SolveApp) -> Option<([f64; 3], u32)> {
     if !active(app) {
@@ -521,7 +521,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     if let Some((at, offset)) = zero_preview(app)
         && let Some(p) = proj.on_screen_at(at)
     {
-        painter.text(p + vec2(t.space_6, t.space_6), egui::Align2::LEFT_TOP, format!("G{offset}"), egui::FontId::proportional(t.font_small), t.form_ink);
+        painter.text(p + vec2(t.space_6, t.space_6), egui::Align2::LEFT_TOP, tr!(app, "manufacture.zero_n", n = &(offset - 53).to_string()), egui::FontId::proportional(t.font_small), t.form_ink);
     }
     for level in shown_levels(app) {
         if let Some(p) = proj.on_screen_at(level.corners[1]) {
