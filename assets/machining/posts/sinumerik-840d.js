@@ -11,23 +11,37 @@
 // control takes. The assumptions:
 //   1. G71 is millimetres in the Siemens dialect, G21 in the ISO dialect (inch is not offered:
 //      the post is declared in millimetres).
-//   2. `T<n>` then `M6` then `D<n>` selects and changes the tool (property `toolFormat`: "number";
-//      "name" writes T="NAME" as a tool management with names would take it) and D is the tool's
-//      number (`dMode`: "tool"; "one" writes D1). The ISO dialect writes `T<n> M6` and `G43 H<n>`.
+//   2. `T<n>` then `M6` then `D1` selects and changes the tool (property `toolFormat`: "number";
+//      "name" writes T="NAME" as a tool management with names would take it). D is the CUTTING EDGE of
+//      the tool, normally D1 (`dMode`: "one", the default). `dMode: "tool"` writes D<tool number>
+//      instead and is right ONLY on a control set to free D numbers (a machine datum). The ISO dialect
+//      writes `T<n> M6` and `G43 H<n>`. The host's read-back compares the D of G41/G42 with the tool
+//      number: with "one" a compensated program of a tool other than T1 reads back as a deviation.
 //   3. Arcs are G2/G3 with I J (incremental from the start); `arcWords` "cr" writes the radius word
 //      `CR=` instead (Siemens dialect only; negative for more than half a turn).
 //   4. A dwell is `G4 F<seconds>` in the Siemens dialect and `G4 X<seconds>` in the ISO dialect
 //      (`dwellWord`).
 //   5. The way to the tool change position is `G53 G0 Z0` (and Y0), machine zero as the retracted
-//      position (`changePoint`, `changeZ`, `changeY`, `machineCode`).
-//   6. Coolant: M8 on, M9 off; through-spindle water and air have NO code by default (a comment is
-//      written, never a wrong code): set `coolantThroughOn` and `coolantAirOn` if the machine has them.
+//      position (`changePoint`, `changeZ`, `changeY`, `machineCode`: G53, G153 or SUPA; SUPA is not
+//      understood by the host's read-back). RISK: whether G53 also cancels the tool length depends on a
+//      machine datum ($MN_G53_TOOLCORR) and is not known here. So before the retract the tool offset is
+//      cancelled (`cancelToolOffset`, default on): `D0` in the Siemens dialect, `G49` in the ISO dialect.
+//      A control that keeps the length under G53 would otherwise run the spindle too high.
+//   6. Coolant: M8 on, M9 off; through-spindle water and air have NO on code by default (a comment is
+//      written, never a wrong code): set `coolantThroughOn`/`coolantThroughOff` and `coolantAirOn`/
+//      `coolantAirOff` if the machine has them. Each has its OWN off code (default M9).
 //   7. Cutter radius compensation G41/G42 only where the planner asks for it.
-//   8. No canned drilling cycles (CYCLE81 and the others): every hole is single moves.
+//   8. No canned drilling cycles (CYCLE81 and the others): every hole is single moves. TAPPING is
+//      REFUSED by default: single moves do not couple spindle and feed (rigid tapping on the control is
+//      G331/G332, UNCHECKED here). `tapWithoutSync: true` writes it as single moves anyway (M4 at the
+//      bottom, M3 back up): only with a floating tap holder, and at your own risk.
+//   10. WORK OFFSETS: G54 to G57 as such. The 5th and 6th are G505 and G506 in the Siemens dialect (G58
+//      and G59 are programmable shifts on the 840D, not settable zeros). In the ISO dialect they stay
+//      G58 and G59: UNCLEARED, check against the machine before using offsets 5 and 6.
 //   9. Line numbers N only with `lineNumberStep` above 0; the program end is M30.
 //
-// THE FOURTH AXIS is prepared, not yet used: `rotaryAxis` ("A" or "B", NOT yet known: ask the
-// machine), `rotaryMode` ("positioned" writes `G0 A<angle>`, "cycle800" writes the CYCLE800 line of
+// THE FOURTH AXIS is prepared, not yet used: `rotaryAxis` ("A", the default: the table axis of
+// the maker's mill, a classic mill without turning; "B" stays selectable), `rotaryMode` ("positioned" writes `G0 A<angle>`, "cycle800" writes the CYCLE800 line of
 // `cycle800Template` (its parameter list is an UNCHECKED ASSUMPTION), "traori" switches the
 // orientation transformation on and writes the tool direction as A3 B3 C3). The host has NO event
 // for a rotary position yet: the event `onOrientation(o)` below is the place a rotation will arrive,
@@ -53,8 +67,9 @@ const post = {
     lineNumberStep: 0,
     // The tool call: "number" (T5) or "name" (T="NAME", from the tool's description).
     toolFormat: "number",
-    // The cutting edge: "tool" (D<tool number>, also in G41/G42) or "one" (always D1).
-    dMode: "tool",
+    // The cutting edge: "one" (always D1, the default) or "tool" (D<tool number>, also in G41/G42;
+    // only for a control with free D numbers).
+    dMode: "one",
     // ISO dialect: G43 H<tool> after a tool change.
     toolLengthComp: true,
     // Arc words: "ij" (centre from the start) or "cr" (radius, Siemens dialect only).
@@ -73,7 +88,13 @@ const post = {
     coolantOn: "M8",
     coolantOff: "M9",
     coolantThroughOn: "",
+    coolantThroughOff: "M9",
     coolantAirOn: "",
+    coolantAirOff: "M9",
+    // Cancel the tool offset before the retract to the change position (see assumption 5).
+    cancelToolOffset: true,
+    // Tapping as single moves without synchronisation (assumption 8): refused unless true.
+    tapWithoutSync: false,
     // The fourth axis (prepared): its letter, and how a rotation is written.
     rotaryAxis: "A",
     rotaryMode: "positioned",
@@ -142,6 +163,7 @@ function toChangePoint() {
   const mode = property("changePoint");
   if (mode === "none") return;
   const g53 = code("machineCode", false);
+  if (property("cancelToolOffset")) blk(iso ? "G49" : "D0");
   blk(g53, "G0", "Z" + fmt(property("changeZ")));
   if (mode === "zy") blk(g53, "G0", "Y" + fmt(property("changeY")));
   resetModal();
@@ -160,13 +182,15 @@ function onProgramStart(program) {
   choice("arcWords", ["ij", "cr"]);
   choice("dwellWord", ["auto", "F", "X"]);
   choice("changePoint", ["none", "z", "zy"]);
-  choice("machineCode", ["G53", "G153"]);
+  choice("machineCode", ["G53", "G153", "SUPA"]);
   choice("rotaryAxis", ["A", "B"]);
   choice("rotaryMode", ["positioned", "cycle800", "traori"]);
   code("coolantOn", false);
   code("coolantOff", false);
   code("coolantThroughOn", true);
   code("coolantAirOn", true);
+  code("coolantThroughOff", false);
+  code("coolantAirOff", false);
   const step = property("lineNumberStep");
   if (typeof step !== "number" || step < 0 || step !== Math.floor(step)) error("lineNumberStep must be 0 or a whole number");
   iso = property("dialect") === "iso";
@@ -177,6 +201,7 @@ function onProgramStart(program) {
     error("cycle800Template must be CYCLE800(...) with only {a}, {b} and {angle} as placeholders");
   }
   number = 0;
+  currentTool = null;
   rotaryUsed = false;
   traoriOn = false;
   // Only a machine that says it has no rotary axis refuses a rotation; no machine means no refusal.
@@ -190,25 +215,35 @@ function onProgramStart(program) {
   } else {
     blk("G17", "G90", "G71", "G94", "G40");
   }
-  blk("G" + (53 + program.workOffset));
+  // 5 and 6 are G505 and G506 in the Siemens dialect (G58 and G59 are shifts there).
+  const wo = program.workOffset;
+  blk(!iso && wo >= 5 ? "G50" + wo : "G" + (53 + wo));
 }
 
 function onOperationStart(op) {
   note(op.name + ": T" + op.tool.number + " D" + fmt(op.tool.diameter) + " " + op.tool.kindLabel);
 }
 
-function onToolChange(tool) {
-  blk("M5");
-  blk(code("coolantOff", false));
-  toChangePoint();
-  const station = property("toolFormat") === "name" ? "T=\"" + toolName(tool) + "\"" : "T" + tool.number;
-  blk(station, "M6");
-  const d = property("dMode") === "one" ? 1 : tool.number;
+let currentTool = null;
+
+// The tool's edge (Siemens) or length offset (ISO), selected after a tool call and after a retract
+// that cancelled it.
+function selectEdge(tool) {
   if (iso) {
     if (property("toolLengthComp")) blk("G43", "H" + tool.number);
   } else {
-    blk("D" + d);
+    blk("D" + (property("dMode") === "one" ? 1 : tool.number));
   }
+}
+
+// The coolant is switched off by the host before this (onCoolant with its own off code).
+function onToolChange(tool) {
+  blk("M5");
+  toChangePoint();
+  const station = property("toolFormat") === "name" ? "T=\"" + toolName(tool) + "\"" : "T" + tool.number;
+  blk(station, "M6");
+  currentTool = tool;
+  selectEdge(tool);
 }
 
 function onSpindle(rpm) {
@@ -217,12 +252,13 @@ function onSpindle(rpm) {
 
 // A tap written as single blocks turns the spindle round at the bottom (M4) and back (M3).
 function onSpindleReverse(reverse) {
+  if (!property("tapWithoutSync")) error("tapping is refused: single moves do not couple spindle and feed, rigid tapping (G331/G332) is not checked in this post; set tapWithoutSync only with a floating tap holder");
   blk("M5");
   blk(reverse ? "M4" : "M3");
 }
 
 function onCoolant(on, op, mode) {
-  if (!on) blk(code("coolantOff", false));
+  if (!on) blk(code(mode === "water_through" ? "coolantThroughOff" : mode === "air" ? "coolantAirOff" : "coolantOff", false));
   else if (mode === "water") blk(code("coolantOn", false));
   else if (mode === "water_through" && code("coolantThroughOn", true) !== "") blk(code("coolantThroughOn", true));
   else if (mode === "air" && code("coolantAirOn", true) !== "") blk(code("coolantAirOn", true));
@@ -285,6 +321,8 @@ function onOrientation(o) {
   if (!rotaryAllowed) error("the machine has no rotary axis");
   if (typeof o.angle !== "number" || !isFinite(o.angle)) error("a rotation needs an angle in degrees");
   rotaryUsed = true;
+  // Clear the tool first; the retract cancels the tool offset, so select it again after the turn.
+  toChangePoint();
   const letter = property("rotaryAxis");
   const mode = property("rotaryMode");
   if (mode === "positioned") {
@@ -304,18 +342,19 @@ function onOrientation(o) {
     const c = Math.cos(t);
     blk("A3=" + fmt(letter === "A" ? 0 : s), "B3=" + fmt(letter === "A" ? -s : 0), "C3=" + fmt(c));
   }
+  if (currentTool) selectEdge(currentTool);
   resetModal();
 }
 
 function onProgramEnd() {
   blk("M5");
-  blk(code("coolantOff", false));
+  // First clear in Z, only then turn the rotary axis back (the tool must not hit the part).
+  toChangePoint();
   if (rotaryUsed) {
     if (property("rotaryMode") === "traori") blk(code("traoriOff", false));
     else if (property("rotaryMode") === "cycle800") blk(property("cycle800Template").replace("{a}", "0").replace("{b}", "0").replace("{angle}", "0"));
     else blk("G0", property("rotaryAxis") + "0");
   }
-  toChangePoint();
   if (iso && property("isoMode")) blk("G290");
   blk("M30");
 }
