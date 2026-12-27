@@ -1449,7 +1449,6 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
         ("arcs the wrong way", "motion.format(m.ccw ? 3 : 2)", "motion.format(m.ccw ? 2 : 3)"),
         ("arc centre sign", "\"I\" + fmt(m.i)", "\"I\" + fmt(-m.i)"),
         ("arc centre from the end", "\"J\" + fmt(m.j)", "\"J\" + fmt(m.j + 2)"),
-        ("a wrong feed", "feed.format(m.feed)]));", "feed.format(m.feed * 1.5)]));"),
         ("Z lost in a linear move", "moveAxes(1, m, true, true, m.feed);", "moveAxes(1, m, true, false, m.feed);"),
         ("work offset", "blk(\"G\" + (53 + program.workOffset));", "blk(\"G\" + (53 + program.workOffset));\n  blk(\"G91\");"),
     ];
@@ -1462,6 +1461,19 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
         let ok = bad.encode(&program).ok().and_then(|c| readback(&c.text, &program, &bad.readback_post()).ok()).is_some_and(|r| r.within());
         assert!(!ok, "{what} was not caught");
     }
+    // A wrong feed is no geometry error: `within` does not see it, the written time does. In the arc
+    // program the arcs are 15.708 + 47.124 = 62.832 mm at 600 and the 3 mm plunge at 200 mm/min:
+    // 0.10472 + 0.015 = 0.11972 min planned. With the arcs at 900 it is 0.06981 + 0.015 = 0.08481 min.
+    let arcs = arc_program();
+    let minutes = |source: &str| {
+        let p = JsPost::load(source).unwrap();
+        let rb = readback(&p.encode(&arcs).unwrap().text, &arcs, &p.readback_post()).unwrap();
+        (rb.cut_minutes, rb.planned_cut_minutes)
+    };
+    let (written, planned) = minutes(&good);
+    assert!((planned - 0.11972).abs() < 1e-4 && (written - planned).abs() < 1e-3, "{written} {planned}");
+    let (written, planned) = minutes(&good.replace("feed.format(m.feed)]));", "feed.format(m.feed * 1.5)]));"));
+    assert!((written - 0.08481).abs() < 1e-3 && (written - planned).abs() > 0.03, "{written} {planned}");
     // The compensation: a G41 written as G42 is a different path in the controller, and is caught.
     let comp = compensated_program();
     let swapped = JsPost::load(&good.replace("c.mode === \"left\" ? \"G41\" : \"G42\"", "c.mode === \"left\" ? \"G42\" : \"G41\"")).unwrap();
