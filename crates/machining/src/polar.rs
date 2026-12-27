@@ -317,7 +317,7 @@ pub fn to_polar(path: &Toolpath, spec: &PolarSpec) -> Result<PolarPath> {
             Move::Feed { to, feed } => w.line(Kind::Feed(feed_of(feed)?), finite3(to)?)?,
             Move::Arc { to, center, ccw, feed } => {
                 finite3(to)?;
-                if !(center.x.is_finite() && center.y.is_finite()) {
+                if !(center.x.abs() <= 1.0e9 && center.y.abs() <= 1.0e9) {
                     return Err(CamError::Unsafe("an arc centre is not a finite number".into()));
                 }
                 w.arc(to, center, ccw, feed_of(feed)?)?;
