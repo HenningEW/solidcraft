@@ -1020,6 +1020,13 @@ mod tests {
         ];
     }
 
+    /// Operations as text with the units a field shows left out. A window shows a stored bare number with its unit
+    /// (`shown_expr`: `-30` as `-30 mm`, `80` as `80 deg`), so pressing OK writes `-30 mm` where the command stored `-30`:
+    /// the same value in millimetres and degrees, written once with and once without its unit. Nothing else may differ.
+    fn without_units(ops: &[CamOperation]) -> String {
+        format!("{ops:?}").replace(" mm\")", "\")").replace(" deg\")", "\")")
+    }
+
     fn open(h: &Harness, button: &str) -> Turn {
         match start(&h.app, button) {
             Some((Kind::ManufactureTurn(c), _)) => *c,
@@ -1058,7 +1065,7 @@ mod tests {
     fn every_turning_window_makes_its_operation_and_opens_on_it_again() {
         let mut h = Harness::new();
         lathe(&mut h);
-        h.app.run("parameters.set", json!({"name": "ap", "value": "2.5 mm"})).ok();
+        h.app.run("parameters.add", json!({"name": "ap", "expression": "2.5 mm"})).unwrap();
         // Roughing: every field set, outside, forward, contour-parallel, sections, leads, an expression (inside and backward are
         // tested on their own below: they need a bore to plan).
         let mut c = open(&h, "ui.manufacture.op.turn_rough");
@@ -1083,7 +1090,7 @@ mod tests {
         let CamOperation::TurnRough { params, tool, .. } = &stored else { panic!("{stored:?}") };
         assert_eq!(*tool, 1);
         assert_eq!((params.relief, params.strategy, params.side, params.direction), (CamTurnRelief::Follow, CamTurnStrategy::ContourParallel, CamTurnSide::Outside, CamTurnDirection::Forward));
-        assert_eq!((params.depth.as_ref().map(|e| e.as_str()), params.rpm_limit.as_ref().map(|e| e.as_str()), params.allowance.as_ref().map(|e| e.as_str())), (Some("ap"), Some("2500"), Some("0.5 mm")));
+        assert_eq!((params.depth.as_ref().map(|e| e.as_str()), params.rpm_limit.as_ref().map(|e| e.as_str()), params.allowance.as_ref().map(|e| e.as_str())), (Some("ap"), Some("2500"), Some("0.5")), "a bare number stays bare in a design in millimetres");
         assert_eq!((params.lead_in.kind, params.lead_out.kind), (CamTurnLeadKind::Line, CamTurnLeadKind::None));
         assert_eq!(params.sections.len(), 2);
         let (again, _) = for_operation(&h.app, Some("Turn"), &c.name).unwrap();
@@ -1091,10 +1098,17 @@ mod tests {
         assert!(again.editing && again.relief == 1 && again.strategy == 1 && again.sections.len() == 2);
         assert_eq!((again.sections[0].range, again.sections[0].to.as_str(), again.sections[0].direction), (2, "100 deg", 2));
         assert_eq!((again.values["depth"].as_str(), again.values["rpm_limit"].as_str(), again.values["feed"].as_str()), ("ap", "2500", "0.3 mm"));
-        // Opening it and pressing OK stores the very same operation.
-        let before = h.app.session.doc.machining.setup("Turn").unwrap().operations.clone();
+        // Opening it and pressing OK stores the very same operation (a unit the field shows is written where there was none);
+        // opening that again changes nothing at all.
+        let ops = |h: &Harness| h.app.session.doc.machining.setup("Turn").unwrap().operations.clone();
+        let before = ops(&h);
         make(&mut h, &again);
-        assert_eq!(h.app.session.doc.machining.setup("Turn").unwrap().operations, before, "no field is lost or changed on the way through the window");
+        let once = ops(&h);
+        assert_eq!(without_units(&once), without_units(&before), "no field is lost or changed on the way through the window");
+        let (twice, _) = for_operation(&h.app, Some("Turn"), &c.name).unwrap();
+        let Kind::ManufactureTurn(twice) = twice else { panic!("not a turning window") };
+        make(&mut h, &twice);
+        assert_eq!(ops(&h), once, "the second round changes nothing");
     }
 
     /// The other turning windows: inside and outside in the same operation, grooving by walls or by contour pieces, parting,
@@ -1111,7 +1125,12 @@ mod tests {
             let Kind::ManufactureTurn(again) = again else { panic!("not a turning window") };
             assert_eq!(again.kind, c.kind);
             make(h, &again);
-            assert_eq!(h.app.session.doc.machining.setup("Turn").unwrap().operations, before, "{:?}", c.kind);
+            let once = h.app.session.doc.machining.setup("Turn").unwrap().operations.clone();
+            assert_eq!(without_units(&once), without_units(&before), "{:?}", c.kind);
+            let (twice, _) = for_operation(&h.app, Some("Turn"), &c.name).unwrap();
+            let Kind::ManufactureTurn(twice) = twice else { panic!("not a turning window") };
+            make(h, &twice);
+            assert_eq!(h.app.session.doc.machining.setup("Turn").unwrap().operations, once, "{:?}: the second round changes nothing", c.kind);
             stored_ops.push(c.name.clone());
         };
         let mut g = open(&h, "ui.manufacture.op.turn_groove");
@@ -1188,7 +1207,15 @@ mod tests {
         let mut again = open(&h, "ui.manufacture.op.turn_thread");
         again.load(&p);
         assert!(again.inside && again.infeed == 0);
-        assert_eq!(commands(&h.app, &again, &[]).unwrap().last().unwrap().1, p);
+        // The window shows the stored `16` as `16 mm`: the same value with its unit.
+        let sent = commands(&h.app, &again, &[]).unwrap().last().unwrap().1.clone();
+        let mut sent_plain = sent.clone();
+        for key in ["diameter", "length"] {
+            let with_unit = format!("{} mm", p[key].as_str().unwrap_or_default());
+            assert_eq!(sent[key].as_str(), Some(with_unit.as_str()), "{key}");
+            sent_plain[key] = p[key].clone();
+        }
+        assert_eq!(sent_plain, p, "nothing else changes: {sent}");
     }
 
     /// Wrong input is refused by the window with its reason; nothing is sent.
