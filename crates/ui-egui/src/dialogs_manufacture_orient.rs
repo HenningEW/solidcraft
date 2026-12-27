@@ -12,7 +12,7 @@ use crate::dialogs_manufacture::{Operation, picked};
 use crate::selection::{PLANAR_FACES, SelInput};
 use crate::tool_form::Field;
 use serde_json::{Value, json};
-use solidcraft_engine::doc::machining::{CamOrientation, CamOrientationSource};
+use solidcraft_engine::doc::machining::{CamOrientation, CamOrientationSource, CamOutput};
 use solidcraft_machining::{RotaryCaps, kinematics};
 
 /// The face input's label.
@@ -38,6 +38,8 @@ pub(crate) struct OrientUi {
     pub angles: Vec<(String, String)>,
     /// Which of the (up to two) ways to a face is taken.
     pub solution: usize,
+    /// Polar output (radial and rotary axis) instead of cartesian; only for a machine that can.
+    pub polar: bool,
     /// What `machining.orientation.from_face` last answered, and for which picks.
     asked: Option<(String, Result<Value, String>)>,
 }
@@ -55,6 +57,7 @@ impl OrientUi {
             mode,
             angles: o.angles.iter().map(|a| (a.axis.clone(), a.angle.as_str().to_owned())).collect(),
             solution: usize::from(o.solution),
+            polar: o.output == CamOutput::Polar,
             asked: None,
         }
     }
@@ -147,6 +150,20 @@ fn solution_labels(app: &SolveApp, reply: &Value) -> Vec<String> {
 /// The `orientation` parameter of the operation's command: `None` leaves it out (the setup's
 /// default counts), `null` is upright, an object is a plane.
 pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Option<Value>, String> {
+    let base = plane_params(app, c, inputs)?;
+    // Polar output belongs to the plane the operation names itself: upright (an explicit one) or tilted.
+    let polar = caps(app, c).is_some_and(|k| k.polar) && c.orient.polar && c.orient.mode != SETUP;
+    Ok(match (base, polar) {
+        (Some(Value::Null), true) => Some(json!({"source": "untilted", "output": "polar"})),
+        (Some(Value::Object(mut map)), true) => {
+            map.insert("output".into(), json!("polar"));
+            Some(Value::Object(map))
+        }
+        (other, _) => other,
+    })
+}
+
+fn plane_params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Option<Value>, String> {
     let Some(caps) = caps(app, c) else { return Ok(None) };
     let o = &c.orient;
     match o.mode {
@@ -180,6 +197,13 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
     let modes = [tr!(app, "manufacture.orient.mode_setup"), tr!(app, "manufacture.orient.mode_upright"), tr!(app, "manufacture.orient.mode_angles"), tr!(app, "manufacture.orient.mode_face")];
     let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut c.orient.mode, &modes).with_help(tr!(app, "manufacture.orient.mode_help"))]);
     let chain = caps.chain();
+    // The output kind is offered only where the machine can do polar output (and the plane is the operation's own).
+    if caps.polar && c.orient.mode != SETUP {
+        let options = [tr!(app, "manufacture.orient.output_cartesian"), tr!(app, "manufacture.orient.output_polar")];
+        entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options).with_help(tr!(app, "manufacture.orient.output_help"))]);
+    } else {
+        c.orient.polar = false;
+    }
     match c.orient.mode {
         ANGLES => {
             let labels: Vec<String> = names.iter().map(|n| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();

@@ -2374,7 +2374,16 @@ mod tests {
         assert_eq!(order(&c)["orientation"], json!({"angles": {"A": -90.0}}));
         c.orient.angles = vec![("A".into(), "30 deg".into())];
         assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "an expression goes as typed");
+        // Polar output is offered and sent only for a machine that can; then it round-trips through the saved orientation.
+        c.orient.polar = true;
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "a machine that cannot do polar sends nothing about it");
+        h.app.manufacture.machines[0]["rotary"]["polar"] = json!(true);
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}, "output": "polar"}));
+        let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "A", "angle": "30 deg"}], "output": "polar"})).unwrap();
+        assert!(orient::OrientUi::of(Some(&saved)).polar, "an edited operation shows polar again");
         c.orient.mode = 1;
+        assert_eq!(order(&c)["orientation"], json!({"source": "untilted", "output": "polar"}), "upright and polar");
+        c.orient.polar = false;
         let upright = order(&c);
         assert!(upright.get("orientation").is_some_and(Value::is_null), "upright: an explicit null");
         c.orient.mode = 3;

@@ -209,6 +209,9 @@ pub struct RotaryParams {
     /// The control keeps the tool tip in place while the axes turn (TCP / RTCP).
     #[serde(default)]
     pub tcp: bool,
+    /// The control can run a path as a radial and a rotary axis (X/C polar interpolation): operations may ask for polar output.
+    #[serde(default)]
+    pub polar: bool,
     /// The rotary axes, listed from the workpiece to the tool (table axes first, then head axes).
     #[serde(default)]
     pub axes: Vec<RotaryAxisParams>,
@@ -703,7 +706,7 @@ pub struct ThreadOpParams {
     /// How far outside a boss the lead-in starts.
     #[serde(default)]
     pub lead_clearance: Option<LengthExpr>,
-    /// The tilted plane (3+2): `{angles?: {A: degrees}, face?: {body, at, name?}, solution?: 0|1, pivot?: [x, y, z], source?}`; null: none; omitted: the setup's default.
+    /// The tilted plane (3+2): `{angles?: {A: degrees}, face?: {body, at, name?}, solution?: 0|1, pivot?: [x, y, z], output?: cartesian|polar, source?}`; null: none; omitted: the setup's default.
     #[serde(default)]
     pub orientation: Option<serde_json::Value>,
     /// The heights and feeds as one object, instead of the fields below.

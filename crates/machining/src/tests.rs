@@ -1926,7 +1926,7 @@ fn a_built_orientation_has_the_derived_frame_and_checks_the_travel() {
 #[test]
 fn rotary_caps_validate() {
     let mut m = crate::Machine::new("mini", "Mini");
-    m.rotary = crate::RotaryCaps { positioned: true, fourth: true, simultaneous: false, tcp: false, axes: vec![a_axis()] };
+    m.rotary = crate::RotaryCaps { positioned: true, fourth: true, simultaneous: false, tcp: false, polar: false, axes: vec![a_axis()] };
     m.validate().unwrap();
     assert_eq!(m.axes_label(), "3+1 (A)");
     let mut bad = m.clone();
@@ -1966,6 +1966,7 @@ fn a_machine_describes_any_chain_of_rotary_axes_freely() {
         fourth: true,
         simultaneous: true,
         tcp: true,
+        polar: true,
         axes: vec![
             crate::RotaryAxis { endless: true, ..free_axis("C", [0.0, 0.0, 1.0], crate::RotaryKind::Table) },
             free_axis("A", [1.0, 0.0, 0.0], crate::RotaryKind::Table),

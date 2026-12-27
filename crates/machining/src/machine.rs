@@ -239,6 +239,9 @@ pub struct RotaryCaps {
     /// `G234`, `TRAORI`). A post may then write tool tip coordinates and angles; without it the
     /// coordinates are those of the machine's axes. SolidCraft's own 3+2 does not need it.
     pub tcp: bool,
+    /// The control can run a path as a radial axis and a rotary axis (X/C polar interpolation: `G112`, `G12.1`,
+    /// `TRANSMIT`): an operation may ask for polar output. SolidCraft only carries the request to the post for now.
+    pub polar: bool,
     pub axes: Vec<RotaryAxis>,
 }
 
@@ -268,8 +271,8 @@ impl RotaryCaps {
         if !self.axes.is_empty() && !(self.positioned || self.fourth || self.simultaneous) {
             return invalid("rotary axes need at least one of 3+2, 4th axis or 5 axes simultaneous");
         }
-        if self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous || self.tcp) {
-            return invalid("3+2, 4th axis, 5 axes and TCP need rotary axes: describe them");
+        if self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous || self.tcp || self.polar) {
+            return invalid("3+2, 4th axis, 5 axes, TCP and polar output need rotary axes: describe them");
         }
         if self.simultaneous && self.axes.len() < 2 {
             return invalid("5 axes simultaneous needs two rotary axes");

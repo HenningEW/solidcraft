@@ -75,6 +75,7 @@ which is where a machine with the rotary axes through the work zero (the default
 - `o.changes`: the axes that turn, `[{ axis: "A", degrees, direction: [x, y, z], kind: "table" | "head" }]`, in the machine's chain order. The names, the number and the directions come from the machine (any letter that is no other address word, any direction vector, any number of axes), never from the post; for a reset every axis that was tilted, with `degrees` 0.
 - `o.reset`: the plane goes back to the setup's own.
 - `o.axes` (not on a reset): every rotary axis in use with its angle. `o.toolAxis`: where the tool points, `{ x, y, z }`, in setup coordinates.
+- `o.output`: `"cartesian"` or `"polar"` (X/C polar interpolation asked for; only for a machine that can). SolidCraft does not convert the path yet: it is written cartesian, and a post may only note the request.
 - `o.x`, `o.y`, `o.z`: the tilted plane's axes in setup coordinates, `o.origin` the plane's origin and `o.pivot` the rotation point (lengths in the post's units), for a control that takes a plane command (`CYCLE800`, `G68.2`) instead of axis words.
 
 Angles follow ISO 841: the tool turns right-handed about the axis direction (any vector, as the machine lists it), for a table

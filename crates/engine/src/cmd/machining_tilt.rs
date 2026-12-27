@@ -11,9 +11,9 @@
 
 use cad_values::Vec3;
 use serde_json::{Value, json};
-use solidcraft_doc::machining::{CamOperation, CamOrientation, CamOrientationSource, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem};
+use solidcraft_doc::machining::{CamOperation, CamOrientation, CamOrientationSource, CamOutput, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem};
 use solidcraft_machining::kinematics as kin;
-use solidcraft_machining::{Machine, Orientation};
+use solidcraft_machining::{Machine, Orientation, PathOutput};
 
 use super::CommandSpec;
 use super::machining::{WorkFrame, box_corners, eval_len, stock_local, work_frame};
@@ -112,7 +112,12 @@ pub(super) fn resolve(s: &Session, setup: &CamSetup, o: &CamOrientation) -> std:
         Some([x, y, z]) => Some([eval_len(s, x, "pivot x")?, eval_len(s, y, "pivot y")?, eval_len(s, z, "pivot z")?]),
         None => None,
     };
-    let tilt = Orientation::build(&machine.rotary.axes, &angles, pivot).map_err(|e| e.to_string())?;
+    let mut tilt = Orientation::build(&machine.rotary.axes, &angles, pivot).map_err(|e| e.to_string())?;
+    let mut notes = notes;
+    if o.output == CamOutput::Polar {
+        tilt.output = PathOutput::Polar;
+        notes.push("polar output is asked for: the conversion to a radial and a rotary axis is not done yet, the program is written cartesian".to_owned());
+    }
     Ok((tilt, notes))
 }
 
@@ -155,7 +160,14 @@ pub(super) fn plan_in(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::
 
 /// [`plan_in`] for an orientation `own` that is not in an operation yet: the operation's, else the setup's default.
 pub(super) fn plan_with(s: &Session, setup: &CamSetup, own: Option<&CamOrientation>) -> std::result::Result<Option<(CamSetup, Orientation, Vec<String>)>, String> {
-    let Some(o) = own.or(setup.default_orientation.as_ref()).filter(|o| o.source != CamOrientationSource::Untilted) else { return Ok(None) };
+    let Some(o) = own.or(setup.default_orientation.as_ref()) else { return Ok(None) };
+    // Only a machine that can do polar output may be asked for it.
+    if o.output == CamOutput::Polar && !for_setup(setup).is_some_and(|m| m.rotary.polar) {
+        return Err("polar output needs a machine that can do it: tick it in the machine window".to_owned());
+    }
+    if o.source == CamOrientationSource::Untilted {
+        return Ok(None);
+    }
     let (tilt, notes) = resolve(s, setup, o)?;
     let base = work_frame(setup)?;
     let eff = t_setup(setup, &base, &tilted_frame(&base, &tilt));
@@ -174,11 +186,12 @@ pub(super) fn clearance_warning(s: &Session, eff: &CamSetup, op: &CamOperation) 
 }
 
 /// A tilted plane from a command's `orientation` object: `{angles?: {A: 90, C: "30 deg"} | [{axis, angle}], face?: {body, at,
-/// name?}, solution?: 0|1, pivot?: [x, y, z], source?: angles|face|untilted}`. A face wins over angles.
+/// name?}, solution?: 0|1, pivot?: [x, y, z], output?: cartesian|polar, source?: angles|face|untilted}`. A face wins over
+/// angles (angles given with a face hold those axes while the others turn to the face).
 pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> {
     let Some(map) = v.as_object() else { return Err(bad(cmd, "`orientation` must be an object (or null for none)")) };
-    if let Some(k) = map.keys().find(|k| !["angles", "face", "solution", "pivot", "source"].contains(&k.as_str())) {
-        return Err(bad(cmd, format!("`orientation` has no field `{k}` (angles, face, solution, pivot, source)")));
+    if let Some(k) = map.keys().find(|k| !["angles", "face", "solution", "pivot", "output", "source"].contains(&k.as_str())) {
+        return Err(bad(cmd, format!("`orientation` has no field `{k}` (angles, face, solution, pivot, output, source)")));
     }
     let angle = |what: &str, v: &Value| -> Result<solidcraft_doc::Expr> {
         match v {
@@ -215,6 +228,12 @@ pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> 
         Some("untilted") => out = CamOrientation::untilted(),
         Some(other) => return Err(bad(cmd, format!("`orientation.source` `{other}` does not fit the other fields (angles, face or untilted)"))),
     }
+    let output = match map.get("output").filter(|o| !o.is_null()).map(|o| o.as_str()) {
+        None => None,
+        Some(Some("cartesian")) => Some(CamOutput::Cartesian),
+        Some(Some("polar")) => Some(CamOutput::Polar),
+        Some(_) => return Err(bad(cmd, "`orientation.output` is cartesian or polar")),
+    };
     if let Some(n) = map.get("solution") {
         out.solution = match n.as_u64() {
             Some(0) => 0,
@@ -232,6 +251,9 @@ pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> 
             }
         };
         out.pivot = Some([e(0)?, e(1)?, e(2)?]);
+    }
+    if let Some(o) = output {
+        out.output = o;
     }
     out.validate().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(out)
@@ -374,6 +396,30 @@ mod tests {
         // An axis name the post would take for something else is refused when the machine is saved.
         assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "X", "direction": "x"}]}})).is_err());
         assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "A", "direction": [0, 0, 0]}]}})).is_err());
+    }
+
+    /// Polar output (X/C) is a field of the operation's orientation: refused for a machine that cannot do it, kept for one
+    /// that can (also upright), shown to the post as `output`; the conversion itself is not done yet and says so.
+    #[test]
+    fn polar_output_needs_a_machine_that_can_and_is_kept_with_the_operation() {
+        let mut s = mill();
+        let outer = json!([[2, 2], [38, 2], [38, 8], [2, 8]]);
+        let op = |s: &mut Session, setup: &str, name: &str, orientation: Value| s.execute("machining.op.contour", &json!({"setup": setup, "name": name, "tool": 1, "outer": outer, "side": "on", "bottom": -1, "stepdown": 1, "orientation": orientation}));
+        let err = op(&mut s, "Top", "P", json!({"angles": {"A": -90}, "output": "polar"})).unwrap_err().to_string();
+        assert!(err.contains("polar"), "{err}");
+        assert!(op(&mut s, "Top", "U", json!({"source": "untilted", "output": "polar"})).is_err(), "upright polar is refused too on a machine that cannot");
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "turnmill", "name": "Turnmill", "post": "linuxcnc", "rotary": {"positioned": true, "fourth": true, "polar": true, "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120, "max": 120}]}}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Pol", "machine": "turnmill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
+        let r = op(&mut s, "Pol", "P", json!({"angles": {"A": -90}, "output": "polar"})).unwrap();
+        assert!(r.to_string().contains("polar output"), "the planner says the conversion is not done: {r}");
+        assert!(op(&mut s, "Pol", "U", json!({"source": "untilted", "output": "polar"})).is_ok());
+        let saved = serde_json::to_value(s.doc.machining.setup("Pol").unwrap()).unwrap();
+        assert!(saved.to_string().contains("\"output\":\"polar\""), "{saved}");
+        assert!(op(&mut s, "Pol", "X", json!({"angles": {"A": -90}, "output": "elliptic"})).is_err());
     }
 
     /// The decisive run: an upright cut, one in the plane of the +Y face, and an upright one again. The program turns

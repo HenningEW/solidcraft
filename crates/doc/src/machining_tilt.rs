@@ -30,6 +30,22 @@ pub struct CamAxisAngle {
     pub angle: Expr,
 }
 
+/// How the operation's path is written: as X, Y, Z with the rotary axes (cartesian), or as a radial axis and a
+/// rotary axis (polar, X/C interpolation). Only a machine that can do polar output may ask for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamOutput {
+    #[default]
+    Cartesian,
+    Polar,
+}
+
+impl CamOutput {
+    fn is_cartesian(&self) -> bool {
+        *self == CamOutput::Cartesian
+    }
+}
+
 /// A tilted work plane. Absent in an operation: the setup's default (if it has one) applies.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CamOrientation {
@@ -49,6 +65,9 @@ pub struct CamOrientation {
     /// Absent: the work zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<[Expr; 3]>,
+    /// Cartesian (default) or polar output; kept with an upright operation too.
+    #[serde(default, skip_serializing_if = "CamOutput::is_cartesian")]
+    pub output: CamOutput,
 }
 
 fn is_zero(v: &u8) -> bool {

@@ -139,7 +139,7 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
                 })
             })
             .collect();
-        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "tcp": m.rotary.tcp, "axes": axes}));
+        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "tcp": m.rotary.tcp, "polar": m.rotary.polar, "axes": axes}));
     }
     put("maxSpindleRpm", json!(m.max_spindle_rpm));
     put("toolPositions", json!(m.tool_positions));
@@ -291,6 +291,7 @@ fn tilt_json(op: &Operation, before: Option<&solidcraft_machining::Orientation>,
         map.insert("z".into(), dir(o.frame[2]));
         map.insert("origin".into(), v(o.origin));
         map.insert("pivot".into(), v(o.pivot));
+        map.insert("output".into(), json!(o.output.key()));
     }
     Ok(Some(out))
 }

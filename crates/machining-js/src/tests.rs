@@ -1239,6 +1239,7 @@ fn a_table_machine() -> solidcraft_machining::Machine {
         fourth: true,
         simultaneous: false,
         tcp: false,
+        polar: false,
         axes: vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] }],
     };
     machine
@@ -1255,6 +1256,7 @@ fn a_tilted_operation_calls_on_orientation_and_a_post_without_it_refuses() {
           block("(TILT", op.name, o.reset ? "reset" : "set", ")");
           o.changes.forEach(function (c) { block("A", c.axis, fmt(c.degrees), c.direction, c.kind); });
           if (!o.reset) { block("(AXIS", String(Math.round(o.toolAxis.x)), String(Math.round(o.toolAxis.y)), String(Math.round(o.toolAxis.z)), ")"); }
+          if (!o.reset) { block("(OUT", o.output, ")"); }
         }"#,
     );
     let text = post.encode_for(&program, Some(&a_table_machine()), &Map::new()).unwrap().text;
@@ -1262,6 +1264,7 @@ fn a_tilted_operation_calls_on_orientation_and_a_post_without_it_refuses() {
     let at = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no `{needle}` in\n{text}"));
     // A=-90 about +X: the tool axis is +Y (derived in kinematics.rs).
     assert!(lines[at("(AXIS")].contains("0 1 0"), "{text}");
+    assert!(lines[at("(OUT")].contains("cartesian"), "the output kind reaches the post: {text}");
     assert!(at("(TILT side set") < at("(AXIS") && at("(AXIS") < at("(TILT flat again reset"), "{text}");
     assert_eq!(lines.iter().filter(|l| l.starts_with("(TILT")).count(), 2, "an untilted first operation calls nothing\n{text}");
     assert!(lines[at("(TILT flat again")..].iter().any(|l| l.starts_with("A A") && l.contains("table")), "{text}");

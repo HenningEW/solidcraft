@@ -1,5 +1,17 @@
-//! Rotary-axis kinematics of a milling machine: the tool axis (a direction in the workpiece
-//! frame) as a function of the angles of one or two rotary axes, and back.
+//! Rotary-axis kinematics of a milling machine: the pose of the tool relative to the workpiece as a
+//! function of the angles of any number of rotary axes (forward), and the angles that give a tool
+//! axis (back: closed form for two freely turning axes, further axes held at given angles).
+//!
+//! **The model.** The machine lists its rotary axes from the workpiece to the tool: first the table
+//! axes (the chain that carries the workpiece), then the head axes (the chain that carries the
+//! tool). Each axis is a line (a point and a direction, any direction, the lines need not meet or be
+//! square: a swivel at 45 degrees, a table axis offset from the tilt axis) and an angle. The pose is
+//! the product of the axes' maps `x -> R x + t` (a 4x4 homogeneous transform in rotation and
+//! translation form, see [`chain_pose`]); the later axes' lines turn with the earlier ones. Linear
+//! axes are not links of this chain: the moves of the path are the linear part, in the tilted plane.
+//! Not done here: solving more than two freely turning axes numerically (the others are held), the
+//! TCP-less pivot compensation of a tool length (the tilted plane's origin does it for the work
+//! zero), and subdividing long moves for simultaneous rotation.
 //!
 //! **Why here and not in solidcore:** this is no geometry of a body but the description of what a
 //! *machine* can reach (axes, their order, their limits, the choice between two solutions). It
@@ -15,6 +27,8 @@
 //!   from +Z towards -Y about +X. A table axis turns the workpiece the opposite way physically,
 //!   which is already taken into account: the sign is the same for table and head axes. An axis
 //!   whose machine direction is reversed is given as `-X`, `-Y` or `-Z` (the direction is signed).
+//! * Each axis' `point` is a point on its line with all axes at 0 (the `offset` of the machine's axis); the
+//!   map of an axis is `x -> R (x - p) + p`, and the chain's map is the product in the listed order.
 //! * The axes of a chain are listed **from the workpiece to the tool**: for a table with C on A
 //!   (the workpiece sits on C, C on A) the list is `[C, A]`; for a head with B above A (the tool
 //!   sits on A) it is `[B, A]`; for a head and a table `[C(table), B(head)]`. The rotation of

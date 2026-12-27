@@ -105,6 +105,8 @@ struct TiltDraft {
     flags: [bool; 3],
     /// The control keeps the tool tip where the program says (TCP).
     tcp: bool,
+    /// The control can run a path as a radial and a rotary axis (polar output).
+    polar: bool,
     axes: Vec<AxisDraft>,
 }
 
@@ -172,6 +174,7 @@ impl TiltDraft {
                 })
                 .collect(),
             tcp: rotary["tcp"].as_bool().unwrap_or(false),
+            polar: rotary["polar"].as_bool().unwrap_or(false),
         }
     }
 
@@ -211,7 +214,7 @@ impl TiltDraft {
             }
             axes.push(axis);
         }
-        Ok(json!({"positioned": self.flags[0], "fourth": self.flags[1], "simultaneous": self.flags[2], "tcp": self.tcp, "axes": axes}))
+        Ok(json!({"positioned": self.flags[0], "fourth": self.flags[1], "simultaneous": self.flags[2], "tcp": self.tcp, "polar": self.polar, "axes": axes}))
     }
 }
 
@@ -629,6 +632,7 @@ fn tilt_rows(app: &SolveApp, ui: &mut egui::Ui, r: &mut TiltDraft) {
         return;
     }
     ui_kit::checkbox(ui, tr!(app, "manufacture.machines.rotary_tcp"), &mut r.tcp);
+    ui_kit::checkbox(ui, tr!(app, "manufacture.machines.rotary_polar"), &mut r.polar);
     // A 4th axis is one axis; the other abilities take as many as the machine has.
     let most = if r.flags[0] || r.flags[2] { solidcraft_machining::MAX_ROTARY_AXES } else { 1 };
     r.axes.truncate(solidcraft_machining::MAX_ROTARY_AXES);
@@ -823,14 +827,17 @@ mod tests {
         let mut wide = draft.clone();
         wide.tilt.flags = [true, true, true];
         wide.tilt.tcp = true;
+        wide.tilt.polar = true;
         wide.tilt.axes.push(AxisDraft { name: "E".into(), direction: OTHER_DIRECTION, vector: ["0".into(), "1".into(), "1".into()], head: 1, ..AxisDraft::default() });
         wide.tilt.axes.push(AxisDraft { name: "C".into(), endless: true, direction: 4, ..AxisDraft::default() });
         let params = wide.params(&h.app).unwrap();
         assert_eq!(params["rotary"]["axes"][1]["direction"], json!([0.0, 1.0, 1.0]), "{params}");
         assert_eq!((params["rotary"]["axes"].as_array().unwrap().len(), params["rotary"]["axes"][2]["endless"].clone(), params["rotary"]["tcp"].clone()), (3, json!(true), json!(true)));
+        assert_eq!(params["rotary"]["polar"], json!(true));
         assert_eq!(params["rotary_axes"], json!(["A", "E", "C"]));
         let back = TiltDraft::of(&params["rotary"]);
         assert_eq!((back.axes[1].direction, back.axes[1].vector[2].as_str(), back.axes[2].endless, back.tcp), (OTHER_DIRECTION, "1", true, true));
+        assert!(back.polar);
         draft.tilt.axes[0].min = "wide".into();
         assert!(draft.params(&h.app).is_err(), "a typed angle that is not a number is said so");
         draft.technologies = Technologies { milling: false, turning: true, ..Technologies::default() };

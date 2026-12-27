@@ -146,7 +146,7 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
             let d = RotaryAxis::default();
             axes.push(RotaryAxis { name: a.name, direction, kind, endless: a.endless, min: a.min.unwrap_or(d.min), max: a.max.unwrap_or(d.max), offset: a.offset.unwrap_or(d.offset) });
         }
-        machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, tcp: r.tcp, axes };
+        machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, tcp: r.tcp, polar: r.polar, axes };
         if machine.rotary_axes.is_empty() {
             machine.rotary_axes = machine.rotary.names().into_iter().map(str::to_string).collect();
         }

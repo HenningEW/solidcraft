@@ -37,6 +37,26 @@ pub struct Operation {
     pub orientation: Option<Orientation>,
 }
 
+/// How the path of an operation is written for the control: as X, Y, Z (with the rotary axes of a tilted plane), or
+/// as a radial axis and a rotary axis (X/C polar interpolation). The conversion is not done yet: the field is carried
+/// to the post (`onOrientation`'s `o.output`) and a program is written cartesian.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathOutput {
+    #[default]
+    Cartesian,
+    Polar,
+}
+
+impl PathOutput {
+    pub fn key(self) -> &'static str {
+        match self {
+            PathOutput::Cartesian => "cartesian",
+            PathOutput::Polar => "polar",
+        }
+    }
+}
+
 /// One rotary axis of a tilted work plane at its angle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TiltAxis {
@@ -66,6 +86,9 @@ pub struct Orientation {
     pub origin: [f64; 3],
     /// The point the plane is turned about (setup coordinates, mm): where the rotary axes lie.
     pub pivot: [f64; 3],
+    /// Cartesian or polar output (see [`PathOutput`]).
+    #[serde(default)]
+    pub output: PathOutput,
 }
 
 impl Orientation {
@@ -83,6 +106,7 @@ impl Orientation {
             frame: [crate::kinematics::column(&m, 0), crate::kinematics::column(&m, 1), crate::kinematics::column(&m, 2)],
             origin,
             pivot: pivot.or_else(|| axes.first().map(|a| a.offset)).unwrap_or([0.0; 3]),
+            output: PathOutput::Cartesian,
         })
     }
 
