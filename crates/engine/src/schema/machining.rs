@@ -276,6 +276,9 @@ pub struct LatheParams {
     /// The speed limit for constant surface speed (G50 or G92 S, rev/min).
     #[serde(default)]
     pub css_rpm_limit: Option<f64>,
+    /// Highest speed of a driven tool (rev/min): the limit of milling operations on a lathe.
+    #[serde(default)]
+    pub driven_max_rpm: Option<f64>,
 }
 
 /// Take a machine out of the list.

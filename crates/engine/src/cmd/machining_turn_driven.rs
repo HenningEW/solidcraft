@@ -256,6 +256,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
             }
         }
     };
+    solidcraft_machining::turn_driven::check_speed(plan.rpm, machine.as_ref()).map_err(|e| e.to_string())?;
     warnings.extend(plan.warnings.iter().cloned());
     warnings.push("driven operations are not shown in the turning simulation (the column model cannot hold work off the axis): `machining.turn.simulate` lists them as not simulated".into());
     let rapid_rate = super::machining_rough::machine(setup).2.unwrap_or(5000.0);

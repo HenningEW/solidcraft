@@ -149,7 +149,7 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
         json!({
             "drivenTools": l.driven_tools, "cAxis": l.c_axis, "yAxis": l.y_axis, "subSpindle": l.sub_spindle, "tailstock": l.tailstock,
             "constantSurfaceSpeed": l.constant_surface_speed, "turrets": l.turrets, "stationsPerTurret": l.stations_per_turret,
-            "subSpindleMaxRpm": l.sub_spindle_max_rpm, "cssRpmLimit": l.css_rpm_limit,
+            "subSpindleMaxRpm": l.sub_spindle_max_rpm, "cssRpmLimit": l.css_rpm_limit, "drivenMaxRpm": l.driven_max_rpm,
         }),
     );
     without_nulls(Value::Object(map))
@@ -355,6 +355,16 @@ pub(crate) fn encode(
         if !m.rotary.can_tilt() {
             return Err(CamError::Unsupported(format!("machine `{}` has no rotary axes set up for a tilted work plane (3+2)", m.name)));
         }
+    }
+    // The tilted plane's coordinates are those of a table that turns the workpiece. With a head axis (the tool swivels) the linear axes do
+    // not turn with it, so a post that writes the angles as axis words would move the tool to the wrong place: refused until the tool tip is computed.
+    if info.orientation_event
+        && info.angle_words
+        && program.operations.iter().filter_map(|op| op.orientation.as_ref()).any(|o| o.axes.iter().any(|a| a.kind == solidcraft_machining::RotaryKind::Head))
+    {
+        return Err(CamError::Unsupported(
+            "a rotary axis that swivels the tool (a head axis) is not written by a post that gives the angles as axis words: the coordinates of the tilted plane would be wrong for it (use a post that sets a tilted plane by a control function, or a table axis)".into(),
+        ));
     }
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
     let mut prog = json!({

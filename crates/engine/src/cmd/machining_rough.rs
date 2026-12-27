@@ -108,7 +108,7 @@ pub(super) fn default_stepdown(s: &Session, setup: &CamSetup, tool: &Tool) -> Ex
 /// What the setup's machine can do.
 pub(super) fn machine(setup: &CamSetup) -> (MachineLimits, Option<f64>, Option<f64>) {
     let Some(m) = super::machining_machines::for_setup(setup) else { return Default::default() };
-    (MachineLimits { max_rpm: m.max_spindle_rpm, max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
+    (MachineLimits { max_rpm: m.milling_rpm_limit(), max_feed: m.max_feed, power: m.spindle_power }, m.acceleration, m.max_rapid)
 }
 
 /// The setup's machine lookahead (lines), acceleration (m/s², 0 when not known) and block rate (lines/s, 0 when not known), when it has a lookahead or a block rate.

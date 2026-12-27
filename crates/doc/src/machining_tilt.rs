@@ -46,6 +46,29 @@ impl CamOutput {
     }
 }
 
+/// How the tool stands to a turned workpiece, for a machine whose tool stations drive their tool (a lathe): along the
+/// turning axis (the end face is worked) or along a radius (the surface is worked at the C angle). A mill ignores it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CamApproach {
+    #[default]
+    Axial,
+    Radial,
+}
+
+impl CamApproach {
+    fn is_axial(&self) -> bool {
+        *self == CamApproach::Axial
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            CamApproach::Axial => "axial",
+            CamApproach::Radial => "radial",
+        }
+    }
+}
+
 /// A tilted work plane. Absent in an operation: the setup's default (if it has one) applies.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CamOrientation {
@@ -68,6 +91,9 @@ pub struct CamOrientation {
     /// Cartesian (default) or polar output; kept with an upright operation too.
     #[serde(default, skip_serializing_if = "CamOutput::is_cartesian")]
     pub output: CamOutput,
+    /// Axial (default) or radial: where a tool of a lathe with driven tools works (see [`CamApproach`]).
+    #[serde(default, skip_serializing_if = "CamApproach::is_axial")]
+    pub approach: CamApproach,
 }
 
 fn is_zero(v: &u8) -> bool {
