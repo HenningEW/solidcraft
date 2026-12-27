@@ -289,6 +289,9 @@ impl Harness {
         // has installed, which would join every test's Plugins menu, ribbon and panels. A test
         // with plugins of its own names their folder (`use_plugins_dir`).
         h.app.session.plugin_state.plugins_dir = Some(h.dir.join("plugins"));
+        // Test-owned settings folder (this test's thread): the commands that save the tool, machine and material
+        // libraries without a `path` write here, never into the developer's own libraries.
+        solidcraft_engine::plugin::user_storage::isolate_settings_dir(h.dir.join("settings"));
         WIDTHS.with(|m| m.borrow_mut().clear());
         h.install();
         h.ctx.enable_accesskit();

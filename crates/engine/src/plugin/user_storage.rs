@@ -17,11 +17,25 @@ pub fn settings_dir() -> Option<PathBuf> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
+    if let Some(dir) = ISOLATED.with(|dir| dir.borrow().clone()) {
+        return Some(dir);
+    }
     if let Some(path) = std::env::var_os("SOLIDCRAFT_SETTINGS_DIR") {
         let path = PathBuf::from(path);
         return path.is_absolute().then_some(path);
     }
     native_settings_dir()
+}
+
+thread_local! {
+    static ISOLATED: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests of other crates: the settings folder of the calling thread (a test runs on its own thread), instead of the
+/// user's. The engine's own tests have a folder of their own already (below); a test of the app calls this first, or the
+/// commands that save to the user's libraries (tools, machines, materials) would reach the real ones.
+pub fn isolate_settings_dir(dir: PathBuf) {
+    ISOLATED.with(|isolated| *isolated.borrow_mut() = Some(dir));
 }
 
 /// The engine's own tests run commands that save to the user's libraries (the tool, machine and material
@@ -33,6 +47,11 @@ fn native_settings_dir() -> Option<PathBuf> {
 
 #[cfg(not(test))]
 fn native_settings_dir() -> Option<PathBuf> {
+    real_settings_dir()
+}
+
+/// The folder of the user's own settings and libraries, whatever the build: what a test must never write to.
+pub(crate) fn real_settings_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("SolidCraft/data"))
     } else if cfg!(target_os = "macos") {

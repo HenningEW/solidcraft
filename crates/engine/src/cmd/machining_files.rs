@@ -28,9 +28,11 @@ impl Library {
                 }
                 Ok(path)
             }
-            None => crate::plugin::user_storage::settings_dir()
-                .map(|dir| dir.join(self.file))
-                .ok_or_else(|| bad(cmd, format!("there is no settings folder for the {}; pass `path`", self.what))),
+            None => {
+                let dir = crate::plugin::user_storage::settings_dir().ok_or_else(|| bad(cmd, format!("there is no settings folder for the {}; pass `path`", self.what)))?;
+                refuse_users_folder(cmd, &dir)?;
+                Ok(dir.join(self.file))
+            }
         }
     }
 
@@ -54,12 +56,33 @@ impl Library {
         if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
             std::fs::create_dir_all(folder).map_err(|e| bad(cmd, format!("cannot make {}: {e}", folder.display())))?;
         }
+        // A file of its own for each call: writers of one library at the same moment (tests in parallel, two windows) never
+        // write, move or find missing the same temporary file.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
+        temporary.push(format!(".{}-{}.tmp", std::process::id(), CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let temporary = PathBuf::from(temporary);
         std::fs::write(&temporary, text + "\n").map_err(|e| bad(cmd, format!("cannot write {}: {e}", temporary.display())))?;
-        std::fs::rename(&temporary, path).map_err(|e| bad(cmd, format!("cannot write {}: {e}", path.display())))
+        std::fs::rename(&temporary, path).map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            bad(cmd, format!("cannot write {}: {e}", path.display()))
+        })
     }
+}
+
+/// A test of the engine never works on the user's own libraries: without a `path` it gets its own folder (see
+/// `user_storage`), and one that would land in the real one is refused.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn refuse_users_folder(cmd: &str, dir: &Path) -> Result<()> {
+    match crate::plugin::user_storage::real_settings_dir() {
+        Some(real) if dir.starts_with(&real) => Err(bad(cmd, "a test must not work on the user's libraries: pass `path`")),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+fn refuse_users_folder(_: &str, _: &Path) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -78,5 +101,49 @@ impl Library {
 
     pub fn write<T: Serialize>(&self, cmd: &str, _: &Path, _: &T) -> Result<()> {
         self.none(cmd)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const LIBRARY: Library = Library { file: "guard-test.json", what: "test list" };
+
+    /// Without a `path` a test works in its own folder, never in the user's: a path in the real folder is refused, and a
+    /// machine saved without `path` is not in the user's machine list afterwards.
+    #[test]
+    fn a_command_without_a_path_never_touches_the_users_folder() {
+        let real = crate::plugin::user_storage::real_settings_dir().expect("a user folder on this computer");
+        let own = LIBRARY.resolve("test", &json!({})).expect("the test's own folder");
+        assert!(!own.starts_with(&real), "{} is in {}", own.display(), real.display());
+        assert!(refuse_users_folder("test", &real.join("machining-machines.json")).is_err(), "the user's folder is refused");
+        assert!(refuse_users_folder("test", &own).is_ok());
+        let mut s = crate::Session::default();
+        s.execute("machining.machines.save", &json!({"id": "guard-test-machine", "name": "Guard test machine"})).expect("saved in the test's own folder");
+        let users = std::fs::read_to_string(real.join("machining-machines.json")).unwrap_or_default();
+        assert!(!users.contains("guard-test-machine"), "the user's machine list was written");
+    }
+
+    /// Writers of one file at the same moment each have a temporary file of their own: none fails because another moved it.
+    #[test]
+    fn parallel_writers_of_one_library_do_not_share_a_temporary_file() {
+        let path = solidcraft_io::vfs::temp_dir().join(format!("solidcraft-write-test-{}.json", std::process::id()));
+        std::thread::scope(|scope| {
+            for writer in 0..8u32 {
+                let path = &path;
+                scope.spawn(move || {
+                    for round in 0..40u32 {
+                        LIBRARY.write("test", path, &[writer, round]).unwrap_or_else(|e| panic!("writer {writer} round {round}: {e}"));
+                    }
+                });
+            }
+        });
+        let back: Vec<u32> = LIBRARY.read("test", &path).expect("a whole file");
+        assert_eq!(back.len(), 2);
+        let _ = std::fs::remove_file(&path);
+        let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("solidcraft-write-test-{}.json.", std::process::id()))).count();
+        assert_eq!(leftovers, 0, "no temporary file is left");
     }
 }

@@ -982,7 +982,10 @@ mod tests {
     use crate::scenario::Harness;
     use solidcraft_engine::doc::machining::{CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSide, CamTurnStrategy};
 
-    /// A lathe: a stepped shaft, a setup on a machine that turns, one tool of each kind in the library.
+    /// A lathe: a stepped shaft, a setup on a machine that turns, one tool of each kind in the library. The part ends at
+    /// Z -50; the stock goes 30 further (to -80) and the chuck holds its last 20 (-80 to -60), so a 3 mm parting insert at
+    /// the part's end (-50 to -53) is in the free stretch. With 20 behind the part the chuck would start at -50 itself and
+    /// the planner is right to refuse the cut.
     fn lathe(h: &mut Harness) {
         for (id, p) in [
             ("sketch.create", json!({"plane": {"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 0, 1]}})),
@@ -999,7 +1002,7 @@ mod tests {
         h.app
             .run(
                 "machining.setup",
-                json!({"name": "Turn", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
+                json!({"name": "Turn", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                        "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
             )
             .unwrap_or_else(|e| panic!("setup: {e}"));
