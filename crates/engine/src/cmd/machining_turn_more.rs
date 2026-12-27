@@ -186,6 +186,14 @@ fn above_zero(v: Option<f64>, key: &str) -> std::result::Result<Option<f64>, Str
     }
 }
 
+/// The spindle speed limit of an operation: the same range as facing, roughing and finishing take (above 0, at most 1000000).
+fn rpm_limit_of(v: Option<f64>) -> std::result::Result<Option<f64>, String> {
+    match v {
+        Some(x) if !(x > 0.0 && x <= 1.0e6) => Err("rpm_limit must be above 0 and at most 1000000".into()),
+        other => Ok(other),
+    }
+}
+
 /// Plans one of these operations: the parameters evaluated and their ranges checked, then the machining crate's planner.
 pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<ProfileSeg>]) -> std::result::Result<TurnPlan, String> {
     match op {
@@ -207,7 +215,7 @@ pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<P
             }
             p.feed = above_zero(opt_len(s, &g.feed, "feed")?, "feed")?;
             p.speed = above_zero(opt_plain(s, &g.speed, "speed")?, "speed")?;
-            p.rpm_limit = above_zero(opt_plain(s, &g.rpm_limit, "rpm_limit")?, "rpm_limit")?;
+            p.rpm_limit = rpm_limit_of(opt_plain(s, &g.rpm_limit, "rpm_limit")?)?;
             if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
                 p.clearance = v;
             }
@@ -227,7 +235,7 @@ pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<P
             p.pin = positive(s, &g.pin, "pin", true)?;
             p.feed = above_zero(opt_len(s, &g.feed, "feed")?, "feed")?;
             p.speed = above_zero(opt_plain(s, &g.speed, "speed")?, "speed")?;
-            p.rpm_limit = above_zero(opt_plain(s, &g.rpm_limit, "rpm_limit")?, "rpm_limit")?;
+            p.rpm_limit = rpm_limit_of(opt_plain(s, &g.rpm_limit, "rpm_limit")?)?;
             if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
                 p.clearance = v;
             }
@@ -376,6 +384,21 @@ mod tests {
         run(&mut s, "machining.setup", json!({"name": "Turn", "machine": "mill-a"}));
         let e = s.execute("machining.post", &json!({"setup": "Turn", "post": "haas-lathe"})).unwrap_err().to_string();
         assert!(e.contains("cannot turn"), "{e}");
+    }
+
+    /// The spindle speed limit has the same range in grooving and parting as in facing, roughing and finishing: above 0, at most 1000000.
+    #[test]
+    fn the_spindle_limit_of_grooving_and_parting_has_an_upper_bound() {
+        let mut s = lathe();
+        let groove = |limit: Value| json!({"setup": "Turn", "name": "G", "tool": 2, "from": -30, "to": -36, "bottom": 30, "rpm_limit": limit});
+        let part = |limit: Value| json!({"setup": "Turn", "name": "P", "tool": 3, "z": -50, "rpm_limit": limit});
+        for (id, make) in [("machining.turn.groove", &groove as &dyn Fn(Value) -> Value), ("machining.turn.part", &part)] {
+            for bad in [json!(2.0e6), json!(1.0e7), json!(0), json!(-5)] {
+                let e = s.execute(id, &make(bad.clone())).unwrap_err().to_string();
+                assert!(e.contains("rpm_limit"), "{id} {bad}: {e}");
+            }
+            run(&mut s, id, make(json!(2500)));
+        }
     }
 
     #[test]

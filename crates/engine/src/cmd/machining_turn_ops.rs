@@ -281,6 +281,11 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
     };
     let material = setup_material(s, setup, &super::machining_materials::library().materials);
     let machine = super::machining_machines::for_setup(setup);
+    // A setup on a machine that does not turn cannot hold a turning operation; a setup with no machine at all can (the
+    // machine is chosen later, and the post says what it lacks).
+    if let Some(m) = machine.as_ref().filter(|m| !m.technologies.turning) {
+        return Err(format!("the machine `{}` cannot turn: a turning operation needs a setup on a machine with the technology turning (or on none yet)", m.name));
+    }
     let mut plan = match op {
         CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => {
             let kind = match op {
@@ -401,6 +406,41 @@ mod tests {
         assert!(posted["readback"]["within"].as_bool().unwrap(), "{}", posted["readback"]);
         let e = s.execute("machining.post", &json!({"setup": "Turn", "post": "haas"})).unwrap_err().to_string();
         assert!(e.contains("turning operation"), "{e}");
+    }
+
+    /// A setup on a machine that does not turn refuses every turning command; a setup with no machine takes them (the machine
+    /// is chosen later), and so does a machine that turns.
+    #[test]
+    fn a_machine_that_cannot_turn_refuses_turning_operations() {
+        let mut s = lathe();
+        run(&mut s, "machining.machines.save", json!({"id": "mill-b", "name": "Mill B"}));
+        run(&mut s, "machining.machines.save", json!({"id": "turn-b", "name": "Turn B", "post": "haas-lathe", "technologies": {"turning": true}}));
+        run(&mut s, "machining.setup", json!({"name": "Mill", "machine": "mill-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}));
+        run(&mut s, "machining.setup", json!({"name": "Lathe", "machine": "turn-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}));
+        for (id, extra) in [
+            ("machining.turn.face", json!({})),
+            ("machining.turn.rough", json!({})),
+            ("machining.turn.finish", json!({})),
+            ("machining.turn.groove", json!({"from": -30, "to": -36, "bottom": 30})),
+            ("machining.turn.part", json!({"z": -50})),
+        ] {
+            let mut p = json!({"setup": "Mill", "name": "Op", "tool": 1});
+            if id == "machining.turn.groove" || id == "machining.turn.part" {
+                p["tool"] = json!(if id == "machining.turn.part" { 3 } else { 2 });
+                run(&mut s, "machining.tool.define", json!({"number": p["tool"].clone(), "kind": if id == "machining.turn.part" { "parting_tool" } else { "grooving_tool" }, "cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
+            }
+            for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+                p[k] = v;
+            }
+            let e = s.execute(id, &p).unwrap_err().to_string();
+            assert!(e.contains("cannot turn"), "{id}: {e}");
+            assert!(s.doc.machining.setup("Mill").unwrap().operations.is_empty(), "{id} stored nothing");
+            // The same operation on the lathe and on the setup without a machine is made.
+            p["setup"] = json!("Lathe");
+            run(&mut s, id, p.clone());
+            p["setup"] = json!("Turn");
+            run(&mut s, id, p);
+        }
     }
 
     #[test]

@@ -7,8 +7,8 @@ pub const FORM_TAB: &str = "FORM";
 /// The tab Assemble opens while an assembly is edited.
 pub const ASSEMBLE_MODE_TAB: &str = "ASSEMBLE MODE";
 
-/// The tab of the turning operations of the Manufacture workspace. It is shown only while a setup's machine turns
-/// ([`turning_tab_shown`]).
+/// The tab of the turning operations of the Manufacture workspace. Technology tabs are always shown. Driven tools are not
+/// a button of this tab: they are the milling operations (the Milling tab) of a setup on a machine that turns.
 pub const TURNING_TAB: &str = "CAM TURNING";
 
 /// The first setup whose machine turns: its machine (the design's own copy of it) has the technology `turning`.
@@ -17,9 +17,46 @@ pub fn turning_setup(settings: &solidcraft_doc::machining::CamSettings) -> Optio
     settings.setups.iter().find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str())))
 }
 
-/// Whether the turning tab is offered: some setup runs on a machine that turns.
-pub fn turning_tab_shown(settings: &solidcraft_doc::machining::CamSettings) -> bool {
-    turning_setup(settings).is_some()
+/// Whether a turning operation can go to `setup`: its machine turns, or it has no machine yet (the machine is chosen later,
+/// and the commands refuse one that cannot turn). The design's copy of the machine is read, as in [`turning_setup`].
+pub fn can_turn(setup: &solidcraft_doc::machining::CamSetup) -> bool {
+    match setup.machine_data.as_ref().filter(|m| setup.machine.as_deref() == Some(m.id.as_str())) {
+        Some(machine) => machine.technologies.turning,
+        None => true,
+    }
+}
+
+/// The setup a new turning operation goes to: the `picked` one (by name) when it can turn, else the first whose machine turns,
+/// else the first with no machine. `None` when every setup is on a machine that cannot turn: a milling machine's setup is
+/// never taken, and nothing jumps to another setup unasked when the picked one fits.
+pub fn turning_target<'a>(settings: &'a solidcraft_doc::machining::CamSettings, picked: Option<&str>) -> Option<&'a solidcraft_doc::machining::CamSetup> {
+    picked
+        .and_then(|name| settings.setup(name))
+        .filter(|setup| can_turn(setup))
+        .or_else(|| turning_setup(settings))
+        .or_else(|| settings.setups.iter().find(|setup| can_turn(setup)))
+}
+
+/// The tab of the milling operations of the Manufacture workspace.
+pub const MILLING_TAB: &str = "CAM MILLING";
+
+/// The technology tabs of the Manufacture workspace, always shown. Each is the shared sections ([`setup_section`],
+/// [`simulation_section`], [`output_section`], [`tools_section`]) around its own operation sections. Simultaneous
+/// machining, cutting and printing are added here when they exist.
+pub const TECHNOLOGY_TABS: &[&str] = &[MILLING_TAB, TURNING_TAB];
+
+/// The sections every technology tab shares, defined once: setup, simulation, output and tools.
+const fn setup_section(tab: &'static str) -> Section {
+    Section { tab, panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] }
+}
+const fn simulation_section(tab: &'static str) -> Section {
+    Section { tab, panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] }
+}
+const fn output_section(tab: &'static str) -> Section {
+    Section { tab, panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] }
+}
+const fn tools_section(tab: &'static str) -> Section {
+    Section { tab, panel: "TOOLS", promoted: 3, ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"] }
 }
 
 pub struct Section {
@@ -68,39 +105,30 @@ pub const SECTIONS: &[Section] = &[
             "drawing.view.flat_pattern",
         ],
     },
-    Section { tab: "CAM MILLING", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
+    setup_section(MILLING_TAB),
     Section {
-        tab: "CAM MILLING",
+        tab: MILLING_TAB,
         panel: "2D",
         promoted: 6,
         ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.chamfer"],
     },
-    Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
-    Section { tab: "CAM MILLING", panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] },
-    Section { tab: "CAM MILLING", panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] },
+    Section { tab: MILLING_TAB, panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
+    simulation_section(MILLING_TAB),
+    output_section(MILLING_TAB),
+    tools_section(MILLING_TAB),
+    // Every technology tab is built the same way, left to right: setup, operations, simulation, output, tools. Only the
+    // operation sections are listed per technology; the others are the shared ones above.
+    setup_section(TURNING_TAB),
     Section {
-        tab: "CAM MILLING",
-        panel: "TOOLS",
-        promoted: 3,
-        ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
-    },
-    // The turning tab follows the milling tab, left to right: setup, operations, simulation, output, tools.
-    Section { tab: "CAM TURNING", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
-    Section {
-        tab: "CAM TURNING",
+        tab: TURNING_TAB,
         panel: "TURNING",
         promoted: 5,
         ids: &["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_rough", "ui.manufacture.op.turn_finish", "ui.manufacture.op.turn_groove", "ui.manufacture.op.turn_part"],
     },
-    Section { tab: "CAM TURNING", panel: "HOLES", promoted: 3, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread", "ui.manufacture.op.turn_driven"] },
-    Section { tab: "CAM TURNING", panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] },
-    Section { tab: "CAM TURNING", panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] },
-    Section {
-        tab: "CAM TURNING",
-        panel: "TOOLS",
-        promoted: 3,
-        ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
-    },
+    Section { tab: TURNING_TAB, panel: "HOLES", promoted: 2, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread"] },
+    simulation_section(TURNING_TAB),
+    output_section(TURNING_TAB),
+    tools_section(TURNING_TAB),
     Section {
         tab: "DRAWING LAYOUT",
         panel: "ARRANGE",
@@ -926,11 +954,10 @@ mod tests {
         SECTIONS.iter().chain(LEGACY_RENDER_SECTIONS).find(|s| s.ids.contains(&id)).map(|s| (s.tab, s.panel))
     }
 
-    /// The turning tab is offered only while a setup runs on a machine that turns (the design's copy of the machine), and its
-    /// buttons are enabled by the same rule; the milling tab's panels stay as they were, and every turning button has its
-    /// home on the turning tab.
+    /// The turning tab is always there, like every technology tab, and has no button of its own for driven tools (they are the
+    /// milling operations of the setup); the turning buttons need just a setup (the commands refuse a machine that cannot turn).
     #[test]
-    fn the_turning_tab_is_shown_only_for_a_setup_on_a_machine_that_turns() {
+    fn the_turning_tab_is_always_there_and_has_no_driven_tools_button() {
         use solidcraft_doc::machining::{CamSettings, CamSetup};
         use solidcraft_machining::Machine;
         let setup = |name: &str, machine: Option<(&str, bool)>| {
@@ -944,31 +971,49 @@ mod tests {
             s
         };
         let mut settings = CamSettings::default();
-        assert!(!turning_tab_shown(&settings), "no setup");
+        assert!(turning_setup(&settings).is_none(), "no setup");
         settings.setups.push(setup("Plain", None));
-        assert!(!turning_tab_shown(&settings), "no machine");
         settings.setups.push(setup("Mill", Some(("mill", false))));
-        assert!(!turning_tab_shown(&settings), "a machine that mills only");
+        assert!(turning_setup(&settings).is_none(), "a machine that mills only");
         settings.setups.push(setup("Lathe", Some(("lathe", true))));
-        assert!(turning_tab_shown(&settings));
         assert_eq!(turning_setup(&settings).map(|s| s.name.as_str()), Some("Lathe"), "the first setup whose machine turns");
-        // A copy of another machine than the setup's own is not its machine.
-        settings.setups[2].machine = Some("other".into());
-        assert!(!turning_tab_shown(&settings));
-        // The tab's panels, left to right, and the buttons that are enabled by the same rule.
+        let target = |settings: &CamSettings, picked: Option<&str>| turning_target(settings, picked).map(|s| s.name.clone());
+        assert_eq!(target(&settings, None).as_deref(), Some("Lathe"), "a machine that turns before a setup with none");
+        assert_eq!(target(&settings, Some("Plain")).as_deref(), Some("Plain"), "the picked setup, when it can turn");
+        assert_eq!(target(&settings, Some("Mill")).as_deref(), Some("Lathe"), "a milling machine's setup is never the target");
+        settings.setups.retain(|s| s.name != "Lathe" && s.name != "Plain");
+        assert_eq!(target(&settings, None), None, "only a milling machine's setup is left");
+        settings.setups.push(setup("Lathe", Some(("lathe", true))));
+        settings.setups.push(setup("Plain", None));
         assert_eq!(panels(TURNING_TAB), ["SETUP", "TURNING", "HOLES", "SIMULATION", "OUTPUT", "TOOLS"]);
-        assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert_eq!(panels(MILLING_TAB), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert!(crate::find_command("ui.manufacture.op.turn_driven").is_none(), "driven tools are milling operations");
+        assert!(!SECTIONS.iter().any(|s| s.ids.iter().any(|id| id.contains("driven"))), "no driven button in any tab");
         let mut session = crate::Session::default();
-        for id in ["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_part", "ui.manufacture.op.turn_driven"] {
+        for id in ["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_part"] {
             let spec = crate::find_command(id).expect(id);
             assert_eq!(destination(spec).map(|d| d.0), Some(TURNING_TAB), "{id}");
-            assert!((spec.enabled)(&session).is_err(), "{id} is refused without a lathe setup");
+            assert!((spec.enabled)(&session).is_err(), "{id} needs a setup");
         }
-        let mut lathe = setup("Lathe", Some(("lathe", true)));
-        lathe.operations.clear();
-        session.doc_mut().machining.setups.push(lathe);
-        let spec = crate::find_command("ui.manufacture.op.turn_face").expect("turn face");
-        assert!((spec.enabled)(&session).is_ok());
+        session.doc_mut().machining.setups.push(setup("Mill", Some(("mill", false))));
+        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_err(), "the only setup is on a machine that cannot turn");
+        session.doc_mut().machining.setups.push(setup("Plain", None));
+        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_ok(), "a setup without a machine takes it");
+    }
+
+    #[test]
+    fn the_shared_sections_are_the_same_in_every_technology_tab() {
+        let shared = |tab: &str| -> Vec<(&'static str, usize, &'static [&'static str])> {
+            SECTIONS.iter().filter(|s| s.tab == tab && ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"].contains(&s.panel)).map(|s| (s.panel, s.promoted, s.ids)).collect()
+        };
+        let first = shared(TECHNOLOGY_TABS[0]);
+        assert_eq!(first.iter().map(|s| s.0).collect::<Vec<_>>(), ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"]);
+        for tab in TECHNOLOGY_TABS {
+            assert_eq!(shared(tab), first, "{tab}");
+            let panels = panels(tab);
+            assert_eq!(panels.first(), Some(&"SETUP"), "{tab}");
+            assert_eq!(&panels[panels.len() - 3..], ["SIMULATION", "OUTPUT", "TOOLS"], "{tab}");
+        }
     }
 
     #[test]

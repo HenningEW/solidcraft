@@ -1,4 +1,4 @@
-//! The window of a turning operation (Turn Face, Rough, Finish, Groove, Part Off, Drill, Thread and the driven tools) in the
+//! The window of a turning operation (Turn Face, Rough, Finish, Groove, Part Off, Drill, Thread) in the
 //! Manufacture workspace. It reads like the milling windows, left to right over its tabs and top to bottom on each tab:
 //! 1. Tool and cutting data, 2. Geometry (side, travel direction, contour pieces and sections), 3. Heights,
 //! 4. Steps (depths, allowances and the operation's own numbers), 5. Options (relief, leads, strategy).
@@ -21,7 +21,6 @@ use crate::SolveApp;
 use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind, shown_expr};
 use crate::dialogs_manufacture::{ToolChoice, coolant_rows, decimal, define_command, number, tool_choices};
-use crate::dialogs_manufacture_driven as driven;
 use crate::selection::SelInput;
 use crate::tool_form::{Control, Field};
 
@@ -41,11 +40,9 @@ pub enum TurnKind {
     Part,
     Drill,
     Thread,
-    /// Drilling and milling with a live tool; which of the four commands is chosen in the window.
-    Driven,
 }
 
-const KINDS: [TurnKind; 8] = [TurnKind::Face, TurnKind::Rough, TurnKind::Finish, TurnKind::Groove, TurnKind::Part, TurnKind::Drill, TurnKind::Thread, TurnKind::Driven];
+const KINDS: [TurnKind; 7] = [TurnKind::Face, TurnKind::Rough, TurnKind::Finish, TurnKind::Groove, TurnKind::Part, TurnKind::Drill, TurnKind::Thread];
 
 impl TurnKind {
     pub(crate) fn button(self) -> &'static str {
@@ -57,7 +54,6 @@ impl TurnKind {
             TurnKind::Part => "ui.manufacture.op.turn_part",
             TurnKind::Drill => "ui.manufacture.op.turn_drill",
             TurnKind::Thread => "ui.manufacture.op.turn_thread",
-            TurnKind::Driven => "ui.manufacture.op.turn_driven",
         }
     }
 
@@ -70,7 +66,6 @@ impl TurnKind {
             TurnKind::Part => "cmd.ui_manufacture_op_turn_part",
             TurnKind::Drill => "cmd.ui_manufacture_op_turn_drill",
             TurnKind::Thread => "cmd.ui_manufacture_op_turn_thread",
-            TurnKind::Driven => "cmd.ui_manufacture_op_turn_driven",
         }
     }
 
@@ -84,11 +79,10 @@ impl TurnKind {
             TurnKind::Part => "manufacture.turn.name_part",
             TurnKind::Drill => "manufacture.turn.name_drill",
             TurnKind::Thread => "manufacture.turn.name_thread",
-            TurnKind::Driven => "manufacture.turn.name_driven",
         }
     }
 
-    /// The command of the operation (a driven operation's depends on its kind: see [`driven::command`]).
+    /// The command of the operation.
     fn command(self) -> &'static str {
         match self {
             TurnKind::Face => "machining.turn.face",
@@ -98,7 +92,6 @@ impl TurnKind {
             TurnKind::Part => "machining.turn.part",
             TurnKind::Drill => "machining.turn.drill",
             TurnKind::Thread => "machining.turn.thread",
-            TurnKind::Driven => "machining.turn.driven.face_drill",
         }
     }
 
@@ -106,7 +99,8 @@ impl TurnKind {
         KINDS.into_iter().find(|k| k.button() == id)
     }
 
-    /// The kind of a stored operation; `None` for a milling operation.
+    /// The kind of a stored operation; `None` for a milling operation (driven tools are milling operations of the lathe's
+    /// setup: they are edited in the Milling tab's windows).
     pub(crate) fn of_operation(op: &CamOperation) -> Option<TurnKind> {
         Some(match op {
             CamOperation::TurnFace { .. } => TurnKind::Face,
@@ -116,7 +110,6 @@ impl TurnKind {
             CamOperation::TurnPart { .. } => TurnKind::Part,
             CamOperation::TurnDrill { .. } => TurnKind::Drill,
             CamOperation::TurnThread { .. } => TurnKind::Thread,
-            CamOperation::TurnDriven { .. } => TurnKind::Driven,
             _ => return None,
         })
     }
@@ -125,6 +118,11 @@ impl TurnKind {
     /// leads and contour sections.
     pub(crate) fn follows_contour(self) -> bool {
         matches!(self, TurnKind::Face | TurnKind::Rough | TurnKind::Finish)
+    }
+
+    /// Roughing and finishing can have sections of their own; facing is one pass over the end face, and the planner drops them.
+    fn has_sections(self) -> bool {
+        matches!(self, TurnKind::Rough | TurnKind::Finish)
     }
 
     /// Outside or inside the part: the same operation.
@@ -207,10 +205,9 @@ const CUT: &[Row] = &[SPEED, FEED, RPM_LIMIT];
 const CUT_DRILL: &[Row] = &[SPEED, FEED];
 const CUT_THREAD: &[Row] = &[RPM];
 
-/// The fields of one page of the window for `kind`, top to bottom (a driven operation's are [`driven::table`]).
+/// The fields of one page of the window for `kind`, top to bottom.
 pub(crate) fn table(kind: TurnKind, page: usize) -> &'static [Row] {
     match (kind, page) {
-        (TurnKind::Driven, _) => &[],
         (TurnKind::Drill, TOOL) => CUT_DRILL,
         (TurnKind::Thread, TOOL) => CUT_THREAD,
         (_, TOOL) => CUT,
@@ -220,7 +217,9 @@ pub(crate) fn table(kind: TurnKind, page: usize) -> &'static [Row] {
         (TurnKind::Part, HEIGHTS) => &[Z_PART, CLEARANCE, RETRACT],
         (TurnKind::Drill, HEIGHTS) => &[Z_START, CLEARANCE],
         (TurnKind::Thread, HEIGHTS) => &[Z_THREAD, CLEARANCE],
-        (TurnKind::Face | TurnKind::Rough | TurnKind::Finish, STEPS) => &[DEPTH, ALLOWANCE, ALLOWANCE_AXIAL],
+        (TurnKind::Face | TurnKind::Rough, STEPS) => &[DEPTH, ALLOWANCE, ALLOWANCE_AXIAL],
+        // One finishing pass: there is no depth per pass to give.
+        (TurnKind::Finish, STEPS) => &[ALLOWANCE, ALLOWANCE_AXIAL],
         (TurnKind::Groove, STEPS) => &[FINISH_ALLOWANCE, OVERLAP, PECK, CHIP_RETRACT],
         (TurnKind::Part, STEPS) => &[CHAMFER, SLOW_FROM, SLOW_PERCENT, PIN],
         (TurnKind::Drill, STEPS) => &[DRILL_DEPTH, PECK, CHIP_RETRACT, DWELL],
@@ -267,7 +266,7 @@ impl SectionUi {
         };
         let (feed_mode, feed) = match &s.feed {
             None => (0, String::new()),
-            Some(CamTurnSectionFeed::Absolute { value }) => (1, shown_expr(value.as_str(), ValueKind::Length)),
+            Some(CamTurnSectionFeed::Absolute { value }) => (1, value.as_str().to_owned()),
             Some(CamTurnSectionFeed::Percent { value }) => (2, value.as_str().to_owned()),
         };
         let direction = match s.direction {
@@ -295,6 +294,8 @@ pub struct Turn {
     pub tab: usize,
     pub setup: String,
     pub name: String,
+    /// The words a new operation's name is made of (after its number), to name it again in another setup.
+    pub label: String,
     /// The operation in the setup this window replaces.
     pub editing: bool,
     pub tools: Vec<ToolChoice>,
@@ -321,17 +322,16 @@ pub struct Turn {
     pub drill_kind: usize,
     /// Thread turning: an index into along the flank, radial.
     pub infeed: usize,
-    /// The number fields by their command keys (the driven window's by its own).
+    /// The number fields by their command keys.
     pub values: BTreeMap<&'static str, String>,
-    pub(crate) driven: driven::Driven,
 }
 
 const RELIEFS: [&str; 3] = ["ignore", "follow", "follow_offset"];
 
 impl Turn {
-    fn new(kind: TurnKind, setup: &str, name: String, tools: Vec<ToolChoice>) -> Turn {
+    fn new(kind: TurnKind, setup: &str, name: String, label: String, tools: Vec<ToolChoice>) -> Turn {
         let mut values = BTreeMap::new();
-        for r in every(kind).into_iter().chain(driven::every()) {
+        for r in every(kind) {
             values.entry(r.key).or_insert_with(String::new);
         }
         values.insert("relief_offset", "3 deg".into());
@@ -340,6 +340,7 @@ impl Turn {
             tab: TOOL,
             setup: setup.to_owned(),
             name,
+            label,
             editing: false,
             tools,
             chosen: 0,
@@ -358,12 +359,18 @@ impl Turn {
             drill_kind: 1,
             infeed: 0,
             values,
-            driven: driven::Driven::new(),
         }
     }
 
     fn tool(&self) -> Option<&ToolChoice> {
         self.tools.get(self.chosen)
+    }
+
+    /// A tool that states its coolant brings it along, as in the milling windows; one that does not leaves the choice as it is.
+    fn take_tool_coolant(&mut self) {
+        if let Some(on) = self.tool().and_then(|t| t.tool["coolant"].as_bool()) {
+            self.coolant = if on { Coolant::Water } else { Coolant::Off };
+        }
     }
 
     /// A comma typed as the decimal separator becomes a point.
@@ -385,26 +392,35 @@ impl Turn {
     }
 }
 
-/// The setups whose machine turns, in the design.
+/// The setups a turning operation can go to: those whose machine turns, and those without a machine yet (the commands refuse
+/// a machine that cannot turn, so a milling machine's setup is never offered).
 fn lathe_setups(app: &SolveApp) -> Vec<&CamSetup> {
-    app.session.doc.machining.setups.iter().filter(|s| s.machine_data.as_ref().is_some_and(|m| m.technologies.turning && s.machine.as_deref() == Some(m.id.as_str()))).collect()
+    app.session.doc.machining.setups.iter().filter(|s| solidcraft_engine::ribbon::can_turn(s)).collect()
 }
 
-/// The setup a new operation goes to: the one picked in the Browser when it turns, else the first that does.
+/// The setup a new operation goes to: the one picked in the Browser when it can turn, else the first whose machine turns, else
+/// the first one without a machine. A setup of a machine that cannot turn is never chosen (`None`: the button is off then).
 fn lathe_setup(app: &SolveApp) -> Option<&CamSetup> {
-    let picked = app.manufacture.picked.as_ref().and_then(|(name, _)| app.session.doc.machining.setup(name)).filter(|s| lathe_setups(app).iter().any(|l| l.name == s.name));
-    picked.or_else(|| solidcraft_engine::ribbon::turning_setup(&app.session.doc.machining))
+    let picked = app.manufacture.picked.as_ref().map(|(name, _)| name.as_str());
+    solidcraft_engine::ribbon::turning_target(&app.session.doc.machining, picked)
 }
 
-/// The tools a window of `kind` offers.
+/// A name for a new operation that no operation of `setup` has: its number and the words of the kind.
+fn fresh_name(setup: &CamSetup, label: &str) -> String {
+    let taken = |name: &str| setup.operations.iter().any(|op| op.name() == name);
+    let mut count = setup.operations.len() + 1;
+    while taken(&format!("{count} {label}")) {
+        count += 1;
+    }
+    format!("{count} {label}")
+}
+
+/// The tools a window of `kind` offers: only those the command takes (a grooving or parting tool does not face, rough or finish).
 fn tools_for(app: &SolveApp, kind: TurnKind) -> Vec<ToolChoice> {
     let mut tools = tool_choices(app);
     let of = |t: &ToolChoice| t.tool["kind"].as_str().unwrap_or_default().to_owned();
     match kind {
-        TurnKind::Face | TurnKind::Rough | TurnKind::Finish => {
-            tools.retain(|t| matches!(of(t).as_str(), "turning_tool" | "grooving_tool" | "parting_tool" | "thread_turning_tool"));
-            tools.sort_by_key(|t| of(t) != "turning_tool");
-        }
+        TurnKind::Face | TurnKind::Rough | TurnKind::Finish => tools.retain(|t| of(t) == "turning_tool"),
         TurnKind::Groove => tools.retain(|t| of(t) == "grooving_tool"),
         TurnKind::Part => tools.retain(|t| of(t) == "parting_tool"),
         TurnKind::Drill => {
@@ -412,25 +428,17 @@ fn tools_for(app: &SolveApp, kind: TurnKind) -> Vec<ToolChoice> {
             tools.sort_by_key(|t| of(t) != "drill");
         }
         TurnKind::Thread => tools.retain(|t| of(t) == "thread_turning_tool"),
-        TurnKind::Driven => tools.retain(|t| t.tool["driven"].as_bool() == Some(true)),
     }
     tools
 }
 
-/// The window for the turning button `id`, in the setup of a machine that turns.
+/// The window for the turning button `id`, in a setup that can turn (see [`lathe_setup`]).
 pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     let kind = TurnKind::of_button(id)?;
     let setup = lathe_setup(app)?;
     let label = app.tr_by_id(kind.label()).to_owned();
-    let taken = |name: &str| setup.operations.iter().any(|op| op.name() == name);
-    let mut count = setup.operations.len() + 1;
-    while taken(&format!("{count} {label}")) {
-        count += 1;
-    }
-    let mut c = Turn::new(kind, &setup.name, format!("{count} {label}"), tools_for(app, kind));
-    if kind == TurnKind::Driven {
-        c.driven.start(&mut c.values);
-    }
+    let mut c = Turn::new(kind, &setup.name, fresh_name(setup, &label), label, tools_for(app, kind));
+    c.take_tool_coolant();
     Some((Kind::ManufactureTurn(Box::new(c)), Vec::new()))
 }
 
@@ -444,7 +452,7 @@ pub fn for_operation(app: &SolveApp, setup: Option<&str>, name: &str) -> Result<
     .ok_or_else(|| tr!(app, "manufacture.setup_first").to_owned())?;
     let op = setup.operations.iter().find(|op| op.name() == name).ok_or_else(|| tr!(app, "manufacture.no_such_operation").to_owned())?;
     let kind = TurnKind::of_operation(op).ok_or_else(|| tr!(app, "manufacture.edit_faces_only").to_owned())?;
-    let mut c = Turn::new(kind, &setup.name, name.to_owned(), tools_for(app, kind));
+    let mut c = Turn::new(kind, &setup.name, name.to_owned(), String::new(), tools_for(app, kind));
     c.editing = true;
     c.chosen = c.tools.iter().position(|t| t.number() == u64::from(op.tool())).unwrap_or(0);
     c.coolant = op.coolant();
@@ -455,30 +463,17 @@ pub fn for_operation(app: &SolveApp, setup: Option<&str>, name: &str) -> Result<
         c.tools.insert(0, ToolChoice { tool, library: false, replaces: false });
         c.chosen = 0;
     }
-    let (params, extra) = match op {
-        CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => (serde_json::to_value(params), None),
-        CamOperation::TurnGroove { params, .. } => (serde_json::to_value(params), None),
-        CamOperation::TurnPart { params, .. } => (serde_json::to_value(params), None),
-        CamOperation::TurnDrill { params, .. } => (serde_json::to_value(params), None),
-        CamOperation::TurnThread { params, .. } => (serde_json::to_value(params), None),
-        CamOperation::TurnDriven { params, .. } => (serde_json::to_value(params), Some(())),
+    let params = match op {
+        CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => serde_json::to_value(params),
+        CamOperation::TurnGroove { params, .. } => serde_json::to_value(params),
+        CamOperation::TurnPart { params, .. } => serde_json::to_value(params),
+        CamOperation::TurnDrill { params, .. } => serde_json::to_value(params),
+        CamOperation::TurnThread { params, .. } => serde_json::to_value(params),
         _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
     };
     let params = params.map_err(|e| e.to_string())?;
     c.load(&params);
-    if extra.is_some() {
-        c.driven.load(&params, &mut c.values);
-    }
     Ok((Kind::ManufactureTurn(Box::new(c)), Vec::new()))
-}
-
-/// A stored text as its field shows it.
-pub(crate) fn shown_text(vk: Vk, text: &str) -> String {
-    match vk {
-        Vk::Length => shown_expr(text, ValueKind::Length),
-        Vk::Angle => shown_expr(text, ValueKind::Angle),
-        Vk::LengthBare | Vk::Plain | Vk::Count => text.to_owned(),
-    }
 }
 
 /// How a stored value is shown in its field.
@@ -550,20 +545,12 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
     let entered = match c.tab {
         TOOL => tool_page(app, host, c),
         GEOMETRY => geometry_page(app, host, c),
-        HEIGHTS => number_rows(app, host, c, table(c.kind, HEIGHTS)) | driven_rows(app, host, c, HEIGHTS),
+        HEIGHTS => number_rows(app, host, c, table(c.kind, HEIGHTS)),
         STEPS => steps_page(app, host, c),
         _ => options_page(app, host, c),
     };
     c.normalise_decimals();
     entered
-}
-
-fn driven_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn, page: usize) -> bool {
-    if c.kind != TurnKind::Driven {
-        return false;
-    }
-    let rows = driven::table(c.driven.kind, page);
-    number_rows(app, host, c, &rows)
 }
 
 /// The number fields `rows` of the window, top to bottom, each an expression field.
@@ -605,9 +592,14 @@ fn setup_row(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) {
     }
     let names: Vec<&str> = setups.iter().map(|s| s.name.as_str()).collect();
     let mut at = names.iter().position(|n| *n == c.setup).unwrap_or(0);
+    let before = at;
     host.show([Field::choice("manufacture_turn_setup", tr!(app, "manufacture.turn.setup"), &mut at, &names)]);
-    if let Some(name) = names.get(at) {
-        c.setup = (*name).to_owned();
+    if at != before
+        && let Some(setup) = setups.get(at)
+    {
+        c.setup = setup.name.clone();
+        // The name is made again for the setup it now goes to: another setup may already have an operation of the old name.
+        c.name = fresh_name(setup, &c.label);
     }
 }
 
@@ -626,7 +618,11 @@ fn choose_tool(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) {
     }
     let labels: Vec<String> = c.tools.iter().map(|t| tool_label(app, t)).collect();
     let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let before = c.chosen;
     host.show([Field::choice("manufacture_tool", tr!(app, "manufacture.tool"), &mut c.chosen, &shown)]);
+    if c.chosen != before && !c.editing {
+        c.take_tool_coolant();
+    }
     if let Some(tool) = c.tools.get(c.chosen) {
         if tool.replaces {
             let warning = tr!(app, "manufacture.replaces_design_tool", number = &tool.number().to_string());
@@ -648,14 +644,9 @@ fn machine_info(app: &SolveApp, c: &Turn) -> Option<(bool, Option<f64>)> {
 
 fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
     setup_row(app, host, c);
-    if c.kind == TurnKind::Driven {
-        driven::kind_row(app, host, c);
-    }
     choose_tool(app, host, c);
-    let mut entered = if c.kind == TurnKind::Driven { driven_rows(app, host, c, TOOL) } else { number_rows(app, host, c, table(c.kind, TOOL)) };
-    if c.kind != TurnKind::Driven
-        && let Some((css, limit)) = machine_info(app, c)
-    {
+    let mut entered = number_rows(app, host, c, table(c.kind, TOOL));
+    if let Some((css, limit)) = machine_info(app, c) {
         let mode = if css { tr!(app, "manufacture.turn.css_on") } else { tr!(app, "manufacture.turn.css_off") };
         let limit = limit.map_or_else(|| tr!(app, "manufacture.turn.no_limit").to_owned(), |l| format!("{l:.0} rev/min"));
         host.show([Field::value("manufacture_turn_css", tr!(app, "manufacture.turn.spindle_mode"), mode), Field::value("manufacture_turn_machine_limit", tr!(app, "manufacture.turn.machine_limit"), &limit)]);
@@ -666,9 +657,6 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
 }
 
 fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
-    if c.kind == TurnKind::Driven {
-        return driven_rows(app, host, c, GEOMETRY);
-    }
     let mut entered = false;
     if c.kind.has_side() {
         let sides = [tr!(app, "manufacture.turn.outside"), tr!(app, "manufacture.turn.inside")];
@@ -682,6 +670,8 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool
             Field::expr("manufacture_turn_contour_from", tr!(app, "manufacture.turn.contour_from"), &mut c.contour_from, all),
             Field::expr("manufacture_turn_contour_to", tr!(app, "manufacture.turn.contour_to"), &mut c.contour_to, all),
         ]);
+    }
+    if c.kind.has_sections() {
         entered |= section_rows(app, host, c);
     }
     match c.kind {
@@ -758,9 +748,6 @@ fn section_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
 }
 
 fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
-    if c.kind == TurnKind::Driven {
-        return driven_rows(app, host, c, STEPS);
-    }
     let mut entered = false;
     if c.kind == TurnKind::Drill {
         let kinds = [tr!(app, "manufacture.turn.drill_centre"), tr!(app, "manufacture.turn.drill_drill"), tr!(app, "manufacture.turn.drill_deep")];
@@ -798,7 +785,6 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
                 entered |= number_rows(app, host, c, table(c.kind, OPTIONS));
             }
         }
-        TurnKind::Driven => entered |= driven::option_rows(app, host, c),
         _ => {
             host.show([Field::hint("manufacture_turn_no_options", tr!(app, "manufacture.turn.no_options"))]);
         }
@@ -806,12 +792,23 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
     entered
 }
 
+/// A feed per revolution as the command takes it: a bare number is millimetres (the field says `mm/rev`, as the milling windows
+/// say `mm/min`), whatever the design's unit is; a typed unit or an expression stays as typed.
+fn bare_mm(doc: &solidcraft_engine::doc::Document, text: &str) -> String {
+    if solidcraft_engine::doc::expr::is_bare_number(text) {
+        format!("{} mm", text.trim())
+    } else {
+        crate::length_input::expression(doc, text, ValueKind::Length)
+    }
+}
+
 /// The text of a number field as the command takes it.
 pub(crate) fn convert(app: &SolveApp, r: &Row, text: &str) -> Result<Value, String> {
     let doc = &app.session.doc;
     let t = decimal(text.trim());
     Ok(match r.vk {
-        Vk::Length | Vk::LengthBare => json!(crate::length_input::expression(doc, &t, ValueKind::Length)),
+        Vk::Length => json!(crate::length_input::expression(doc, &t, ValueKind::Length)),
+        Vk::LengthBare => json!(bare_mm(doc, &t)),
         Vk::Angle => json!(crate::length_input::expression(doc, &t, ValueKind::Angle)),
         Vk::Plain => json!(t),
         Vk::Count => {
@@ -889,7 +886,7 @@ fn sections_json(app: &SolveApp, c: &Turn) -> Result<Vec<Value>, String> {
                 if s.feed.trim().is_empty() {
                     return Err(tr!(app, "manufacture.turn.section_feed_missing", number = &(i + 1).to_string()).to_owned());
                 }
-                let value = if mode == 1 { crate::length_input::expression(doc, &decimal(&s.feed), ValueKind::Length) } else { decimal(s.feed.trim()) };
+                let value = if mode == 1 { bare_mm(doc, &decimal(&s.feed)) } else { decimal(s.feed.trim()) };
                 v.insert("feed".into(), json!({"mode": if mode == 1 { "absolute" } else { "percent" }, "value": value}));
             }
         }
@@ -912,18 +909,22 @@ fn lead_json(app: &SolveApp, lead: &LeadUi) -> Value {
 /// The commands OK runs: copy a library tool into the design, then make the operation (or replace the one of that name).
 pub fn commands(app: &SolveApp, c: &Turn, _inputs: &[SelInput]) -> Result<Vec<(String, Value)>, String> {
     let tool = c.tool().ok_or_else(|| tr!(app, "manufacture.no_tool_to_pick").to_owned())?;
-    let mut params = json!({"setup": c.setup, "name": c.name, "tool": tool.number(), "coolant": c.coolant});
-    let command = if c.kind == TurnKind::Driven {
-        driven::write(app, c, &mut params)?;
-        driven::command(c.driven.kind)
-    } else {
+    // A new operation never takes the name of another one of its setup (every turning command replaces an operation of the
+    // name it is given): the window's name is made again when the setup it was made for is not the one it goes to.
+    let name = match app.session.doc.machining.setup(&c.setup) {
+        Some(setup) if !c.editing && setup.operations.iter().any(|op| op.name() == c.name) => fresh_name(setup, &c.label),
+        _ => c.name.clone(),
+    };
+    let mut params = json!({"setup": c.setup, "name": name, "tool": tool.number(), "coolant": c.coolant});
+    let command = {
         let rows: Vec<Row> = every(c.kind).into_iter().filter(|r| !(c.by_contour && matches!(r.key, "from" | "to" | "bottom"))).collect();
         write_rows(app, &c.values, &rows, &mut params)?;
         // The two fields of the contour that sit on another page than their table.
         if c.kind.has_side() {
             params["side"] = json!(if c.inside { "inside" } else { "outside" });
         }
-        let contour = pieces(app, c)?;
+        // Only what the window shows is read: pieces left over from the other way of giving a groove do not stop it.
+        let contour = if c.kind.follows_contour() || (c.kind == TurnKind::Groove && c.by_contour) { pieces(app, c)? } else { None };
         match c.kind {
             TurnKind::Face | TurnKind::Rough | TurnKind::Finish => {
                 params["direction"] = json!(if c.backward { "backward" } else { "forward" });
@@ -939,9 +940,11 @@ pub fn commands(app: &SolveApp, c: &Turn, _inputs: &[SelInput]) -> Result<Vec<(S
                 if let Some(contour) = contour {
                     params["contour"] = contour;
                 }
-                let sections = sections_json(app, c)?;
-                if !sections.is_empty() {
-                    params["sections"] = Value::Array(sections);
+                if c.kind.has_sections() {
+                    let sections = sections_json(app, c)?;
+                    if !sections.is_empty() {
+                        params["sections"] = Value::Array(sections);
+                    }
                 }
             }
             TurnKind::Groove => {
@@ -987,16 +990,16 @@ mod tests {
             ("sketch.finish", json!({})),
             ("solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"})),
             ("machining.machines.save", json!({"id": "lathe-t", "name": "Lathe T", "post": "haas-lathe", "technologies": {"turning": true},
-                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}, "path": scratch("machines")})),
+                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}})),
         ] {
             h.app.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
-        let machine = h.app.run("machining.machines.list", json!({"path": scratch("machines")})).unwrap()["machines"][0].clone();
+        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"].as_array().and_then(|l| l.iter().find(|m| m["id"] == "lathe-t").cloned()).expect("the saved lathe is listed");
         h.app.manufacture.machines = vec![machine];
         h.app
             .run(
                 "machining.setup",
-                json!({"name": "Turn", "machine": "lathe-t", "machine_path": scratch("machines"), "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
+                json!({"name": "Turn", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
                        "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
             )
             .unwrap_or_else(|e| panic!("setup: {e}"));
@@ -1017,10 +1020,6 @@ mod tests {
         ];
     }
 
-    fn scratch(name: &str) -> String {
-        std::env::temp_dir().join(format!("sc-turn-ui-{}-{name}.json", std::process::id())).to_string_lossy().into_owned()
-    }
-
     fn open(h: &Harness, button: &str) -> Turn {
         match start(&h.app, button) {
             Some((Kind::ManufactureTurn(c), _)) => *c,
@@ -1036,10 +1035,6 @@ mod tests {
         last
     }
 
-    fn cleanup() {
-        let _ = std::fs::remove_file(scratch("machines"));
-    }
-
     /// The window of facing has the defaults of the task: relief follows with a margin of 3 degrees, outside, forward.
     #[test]
     fn a_new_turning_window_follows_the_relief_with_three_degrees() {
@@ -1047,7 +1042,7 @@ mod tests {
         lathe(&mut h);
         let c = open(&h, "ui.manufacture.op.turn_rough");
         assert_eq!((c.relief, c.values["relief_offset"].as_str(), c.inside, c.backward, c.setup.as_str()), (2, "3 deg", false, false, "Turn"));
-        assert_eq!(c.tools.iter().map(|t| t.number()).collect::<Vec<_>>(), [1, 2, 3, 5], "the insert tools of the lathe, turning tools first");
+        assert_eq!(c.tools.iter().map(|t| t.number()).collect::<Vec<_>>(), [1], "only a turning tool faces, roughs and finishes: the command refuses grooving, parting and thread tools");
         let made = commands(&h.app, &c, &[]).unwrap();
         assert_eq!(made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["machining.tool.define", "machining.turn.rough"]);
         let p = &made[1].1;
@@ -1056,7 +1051,6 @@ mod tests {
         for (id, params) in made {
             h.app.run(&id, params).unwrap();
         }
-        cleanup();
     }
 
     /// Every turning operation made by its window runs its command and opens again on what it stored, with the same parameters.
@@ -1065,7 +1059,8 @@ mod tests {
         let mut h = Harness::new();
         lathe(&mut h);
         h.app.run("parameters.set", json!({"name": "ap", "value": "2.5 mm"})).ok();
-        // Roughing: every field set, inside, backward, contour-parallel, sections, leads, an expression.
+        // Roughing: every field set, outside, forward, contour-parallel, sections, leads, an expression (inside and backward are
+        // tested on their own below: they need a bore to plan).
         let mut c = open(&h, "ui.manufacture.op.turn_rough");
         c.values.insert("depth", "ap".into());
         c.values.insert("allowance", "0,5".into());
@@ -1100,7 +1095,6 @@ mod tests {
         let before = h.app.session.doc.machining.setup("Turn").unwrap().operations.clone();
         make(&mut h, &again);
         assert_eq!(h.app.session.doc.machining.setup("Turn").unwrap().operations, before, "no field is lost or changed on the way through the window");
-        cleanup();
     }
 
     /// The other turning windows: inside and outside in the same operation, grooving by walls or by contour pieces, parting,
@@ -1145,7 +1139,56 @@ mod tests {
         t.infeed = 1;
         roundtrip(&mut h, t);
         assert_eq!(stored_ops.len(), 4);
-        cleanup();
+    }
+
+    /// Inside, backward, a groove by contour pieces and an inside thread: what the window sends for them, and what it shows again
+    /// from the stored parameters (the planner needs a bore and a boring bar for these, which the other tests have no part for).
+    #[test]
+    fn inside_backward_contour_grooves_and_inside_threads_go_through_the_window() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        // Roughing and finishing: inside + backward.
+        for button in ["ui.manufacture.op.turn_rough", "ui.manufacture.op.turn_finish", "ui.manufacture.op.turn_face"] {
+            let mut c = open(&h, button);
+            c.inside = true;
+            c.backward = true;
+            let p = commands(&h.app, &c, &[]).unwrap().last().unwrap().1.clone();
+            assert_eq!((p["side"].as_str(), p["direction"].as_str()), (Some("inside"), Some("backward")), "{button}: {p}");
+            // The stored parameters open the window the same way: the other direction of every choice.
+            let mut again = open(&h, button);
+            again.load(&p);
+            assert!(again.inside && again.backward, "{button}");
+            let q = commands(&h.app, &again, &[]).unwrap().last().unwrap().1.clone();
+            assert_eq!(q, p, "{button}: nothing is lost on the way back");
+            let mut outside = open(&h, button);
+            outside.load(&json!({"side": "outside", "direction": "forward"}));
+            assert!(!outside.inside && !outside.backward);
+        }
+        // A groove by contour pieces, in a bore, axial.
+        let mut g = open(&h, "ui.manufacture.op.turn_groove");
+        g.inside = true;
+        g.orientation = 1;
+        g.by_contour = true;
+        g.contour_from = "2".into();
+        g.contour_to = "4".into();
+        let p = commands(&h.app, &g, &[]).unwrap().last().unwrap().1.clone();
+        assert_eq!((p["side"].as_str(), p["orientation"].as_str(), p["contour"].clone()), (Some("inside"), Some("axial"), json!([2, 4])), "{p}");
+        assert!(p.get("from").is_none() && p.get("to").is_none() && p.get("bottom").is_none(), "pieces replace the walls: {p}");
+        let mut again = open(&h, "ui.manufacture.op.turn_groove");
+        again.load(&p);
+        assert!(again.inside && again.orientation == 1 && again.by_contour && (again.contour_from.as_str(), again.contour_to.as_str()) == ("2", "4"));
+        assert_eq!(commands(&h.app, &again, &[]).unwrap().last().unwrap().1, p);
+        // An inside thread.
+        let mut t = open(&h, "ui.manufacture.op.turn_thread");
+        t.inside = true;
+        t.values.insert("diameter", "16".into());
+        t.values.insert("length", "10".into());
+        let p = commands(&h.app, &t, &[]).unwrap().last().unwrap().1.clone();
+        assert_eq!((p["side"].as_str(), p["infeed"].as_str(), p["diameter"].as_str()), (Some("inside"), Some("flank"), Some("16")), "{p}");
+        let mut again = open(&h, "ui.manufacture.op.turn_thread");
+        again.load(&p);
+        assert!(again.inside && again.infeed == 0);
+        assert_eq!(commands(&h.app, &again, &[]).unwrap().last().unwrap().1, p);
     }
 
     /// Wrong input is refused by the window with its reason; nothing is sent.
@@ -1170,18 +1213,187 @@ mod tests {
         t.values.insert("length", "10".into());
         t.values.insert("passes", "2.5".into());
         assert!(commands(&h.app, &t, &[]).is_err(), "passes are a whole number");
-        cleanup();
     }
 
-    /// The Turning tab is there only while a setup sits on a machine that turns.
+    /// The Turning tab is always there in the Manufacture workspace, with or without a machine that turns, and has no driven tools
+    /// button (they are milling operations). The turning buttons open their window for a setup that can turn: one with no machine
+    /// or one whose machine turns, never for a milling machine's.
     #[test]
-    fn the_turning_tab_follows_the_machine() {
+    fn the_turning_tab_is_always_there_without_a_driven_tools_button() {
         let mut h = Harness::new();
-        assert!(!crate::workspace::visible_tabs(&h.app).contains(&"CAM TURNING"));
+        crate::manufacture::enter(&mut h.app, true).expect("enter the workspace");
+        let shown = |h: &Harness| crate::workspace::visible_tabs(&h.app);
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"], "no setup, no machine");
+        assert!(solidcraft_engine::find_command("ui.manufacture.op.turn_driven").is_none(), "driven tools are the milling operations of the setup");
+        h.app.run("machining.setup", json!({"name": "Flat"})).unwrap();
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"], "a setup without a machine");
+        assert!(start(&h.app, "ui.manufacture.op.turn_face").is_some(), "the window opens in a setup without a machine");
         lathe(&mut h);
-        let tabs = crate::workspace::visible_tabs(&h.app);
-        assert!(tabs.contains(&"CAM MILLING") && tabs.contains(&"CAM TURNING"));
-        assert!(tabs.iter().position(|t| *t == "CAM MILLING") < tabs.iter().position(|t| *t == "CAM TURNING"));
+        assert_eq!(shown(&h), ["CAM MILLING", "CAM TURNING"]);
+    }
+
+    /// The setup of a new window is one that can turn: the picked one when it can, else the first lathe, never a milling machine's
+    /// setup (no silent jump to the first setup); the setup choice lists the same setups.
+    #[test]
+    fn a_turning_window_never_takes_a_milling_machines_setup() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        h.app.run("machining.machines.save", json!({"id": "mill-c", "name": "Mill C"})).unwrap();
+        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"].as_array().and_then(|l| l.iter().find(|m| m["id"] == "mill-c").cloned()).expect("listed");
+        h.app.manufacture.machines.push(machine);
+        h.app.run("machining.setup", json!({"name": "Mill", "machine": "mill-c"})).unwrap();
+        h.app.run("machining.setup", json!({"name": "Turn 2", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0}})).unwrap();
+        let names = |h: &Harness| lathe_setups(&h.app).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&h), ["Turn", "Turn 2"], "the milling machine's setup is not offered");
+        h.app.manufacture.picked = Some(("Mill".into(), None));
+        assert_eq!(open(&h, "ui.manufacture.op.turn_face").setup, "Turn", "the picked milling setup is not taken, the first lathe is");
+        h.app.manufacture.picked = Some(("Turn 2".into(), None));
+        assert_eq!(open(&h, "ui.manufacture.op.turn_face").setup, "Turn 2", "a picked lathe setup is taken");
+        h.app.manufacture.picked = None;
+        h.app.session.doc_mut().machining.setups.retain(|s| s.name == "Mill");
+        assert!(start(&h.app, "ui.manufacture.op.turn_face").is_none(), "only a milling machine's setup: no window, the button is off");
+        assert!((solidcraft_engine::find_command("ui.manufacture.op.turn_face").expect("face").enabled)(&h.app.session).is_err());
+    }
+
+    /// Two lathe setups with an operation of the same name each: a window made for one and switched to the other does not
+    /// replace the other's operation, it gets a name of its own there.
+    #[test]
+    fn switching_the_setup_does_not_replace_an_operation_of_the_same_name() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        h.app.run("machining.setup", json!({"name": "Turn 2", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0}})).unwrap();
+        let first = open(&h, "ui.manufacture.op.turn_face");
+        assert_eq!((first.setup.as_str(), first.name.as_str()), ("Turn", "1 Turn Face"));
+        make(&mut h, &first);
+        h.app.manufacture.picked = Some(("Turn 2".into(), None));
+        let second = open(&h, "ui.manufacture.op.turn_face");
+        assert_eq!((second.setup.as_str(), second.name.as_str()), ("Turn 2", "1 Turn Face"), "the same name in a setup of its own");
+        make(&mut h, &second);
+        // A window made for the first setup (name "2 Turn Face"), then sent to the second by the setup choice: that name is taken there.
+        h.app.manufacture.picked = Some(("Turn".into(), None));
+        let mut c = open(&h, "ui.manufacture.op.turn_face");
+        assert_eq!(c.name, "2 Turn Face");
+        make(&mut h, &c);
+        h.app.manufacture.picked = Some(("Turn 2".into(), None));
+        let before = h.app.session.doc.machining.setup("Turn 2").unwrap().operations.clone();
+        let mut again = open(&h, "ui.manufacture.op.turn_face");
+        again.name = "1 Turn Face".into();
+        c.setup = "Turn 2".into();
+        c.name = "1 Turn Face".into();
+        for w in [&c, &again] {
+            let made = commands(&h.app, w, &[]).unwrap();
+            assert_eq!(made.last().unwrap().1["name"], "2 Turn Face", "the name of the other setup's operation is not taken: {made:?}");
+        }
+        assert_eq!(h.app.session.doc.machining.setup("Turn 2").unwrap().operations, before, "nothing was replaced");
+        make(&mut h, &c);
+        let ops = &h.app.session.doc.machining.setup("Turn 2").unwrap().operations;
+        assert_eq!(ops.iter().map(|o| o.name().to_owned()).collect::<Vec<_>>(), ["1 Turn Face", "2 Turn Face"]);
+        assert_eq!(ops[0], before[0], "the first operation is unchanged");
+    }
+
+    /// A feed is millimetres per revolution whatever the design's unit: `0.3` in an inch design is 0.3 mm, not 7.62 mm; a
+    /// typed unit stays, and an operation stored with `feed: 0.3` is not changed by opening it and pressing OK.
+    #[test]
+    fn a_feed_is_millimetres_in_an_inch_design_too() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        h.app.run("document.units", json!({"units": "in"})).unwrap();
+        let mut c = open(&h, "ui.manufacture.op.turn_rough");
+        c.values.insert("feed", "0.3".into());
+        c.values.insert("depth", "2".into());
+        c.sections = vec![SectionUi { range: 0, from: "0".into(), to: "10".into(), direction: 0, feed_mode: 1, feed: "0.15".into() }];
+        let made = commands(&h.app, &c, &[]).unwrap();
+        let p = &made.last().unwrap().1;
+        assert_eq!(p["feed"], "0.3 mm", "{p}");
+        assert_eq!(p["sections"][0]["feed"]["value"], "0.15 mm", "{p}");
+        assert_eq!(p["depth"], "2 in", "a length is in the design's unit: {p}");
+        c.values.insert("feed", "0.01 in".into());
+        assert_eq!(commands(&h.app, &c, &[]).unwrap().last().unwrap().1["feed"], "0.01 in", "a typed unit stays");
+        c.values.insert("feed", "0.3".into());
+        c.sections.clear();
+        c.values.insert("depth", String::new());
+        make(&mut h, &c);
+        let stored = h.app.session.doc.machining.setup("Turn").unwrap().operations.iter().find(|o| o.name() == c.name).cloned().unwrap();
+        let CamOperation::TurnRough { params, .. } = &stored else { panic!("{stored:?}") };
+        assert_eq!(params.feed.as_ref().map(|e| e.as_str()), Some("0.3 mm"), "stored as millimetres");
+        // An operation made by the command with `feed: 0.3` keeps its feed through the window: the planned feed is the same.
+        let made = h.app.run("machining.turn.finish", json!({"setup": "Turn", "name": "F", "tool": 1, "feed": 0.3})).unwrap();
+        let (again, _) = for_operation(&h.app, Some("Turn"), "F").unwrap();
+        let Kind::ManufactureTurn(again) = again else { panic!("not a turning window") };
+        let remade = make(&mut h, &again);
+        let (a, b) = (made["plan"]["feed"].as_f64().unwrap(), remade["plan"]["feed"].as_f64().unwrap());
+        assert!((a - 0.3).abs() < 1e-9 && (b - 0.3).abs() < 1e-9, "the feed stays 0.3 mm/rev, not 7.62: {a} then {b}");
+    }
+
+    /// The tool's own coolant is the window's, as in the milling windows, and follows a change of tool.
+    #[test]
+    fn a_tool_with_coolant_brings_it_along() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        h.app.manufacture.library[0]["coolant"] = json!(true);
+        let mut c = open(&h, "ui.manufacture.op.turn_face");
+        assert_eq!(c.coolant, Coolant::Water, "a tool with coolant on");
+        assert_eq!(commands(&h.app, &c, &[]).unwrap().last().unwrap().1["coolant"], json!(Coolant::Water));
+        c.coolant = Coolant::Off;
+        assert_eq!(commands(&h.app, &c, &[]).unwrap().last().unwrap().1["coolant"], json!(Coolant::Off), "the user's choice is kept");
+        h.app.manufacture.library[0]["coolant"] = json!(false);
+        assert_eq!(open(&h, "ui.manufacture.op.turn_face").coolant, Coolant::Off);
+        // A tool that says nothing leaves it off.
+        h.app.manufacture.library[0].as_object_mut().unwrap().remove("coolant");
+        assert_eq!(open(&h, "ui.manufacture.op.turn_face").coolant, Coolant::Off);
+    }
+
+    /// Facing, roughing and finishing offer only turning tools; grooving, parting and threading their own: every tool offered is
+    /// one the command takes, so OK on the first tool never fails for its kind.
+    #[test]
+    fn every_tool_a_turning_window_offers_is_taken_by_its_command() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        for (button, tools) in [
+            ("ui.manufacture.op.turn_face", vec![1]),
+            ("ui.manufacture.op.turn_rough", vec![1]),
+            ("ui.manufacture.op.turn_finish", vec![1]),
+            ("ui.manufacture.op.turn_groove", vec![2]),
+            ("ui.manufacture.op.turn_part", vec![3]),
+            ("ui.manufacture.op.turn_drill", vec![4]),
+            ("ui.manufacture.op.turn_thread", vec![5]),
+        ] {
+            let c = open(&h, button);
+            assert_eq!(c.tools.iter().map(|t| t.number()).collect::<Vec<_>>(), tools, "{button}");
+        }
+        // With only a grooving tool, facing offers none (the window says so) rather than a tool that is always refused.
+        h.app.manufacture.library.retain(|t| t["kind"] != "turning_tool");
+        assert!(open(&h, "ui.manufacture.op.turn_rough").tools.is_empty());
+        assert!(commands(&h.app, &open(&h, "ui.manufacture.op.turn_rough"), &[]).is_err(), "no tool to pick");
+    }
+
+    /// Finishing is one pass: no depth per pass; facing has no sections (the planner drops them); both are kept for roughing and
+    /// finishing. A groove given by contour pieces and then switched back to walls is not stopped by the leftover pieces.
+    #[test]
+    fn only_the_fields_the_planner_uses_are_shown_and_sent() {
+        let mut h = Harness::new();
+        lathe(&mut h);
+        let keys = |kind, page| table(kind, page).iter().map(|r| r.key).collect::<Vec<_>>();
+        assert_eq!(keys(TurnKind::Rough, STEPS), ["depth", "allowance", "allowance_axial"]);
+        assert_eq!(keys(TurnKind::Finish, STEPS), ["allowance", "allowance_axial"], "one finishing pass has no depth per pass");
+        assert!(!TurnKind::Face.has_sections() && TurnKind::Rough.has_sections() && TurnKind::Finish.has_sections());
+        let mut face = open(&h, "ui.manufacture.op.turn_face");
+        face.sections = vec![SectionUi { range: 0, from: "0".into(), to: "5".into(), direction: 2, feed_mode: 0, feed: String::new() }];
+        assert!(commands(&h.app, &face, &[]).unwrap().last().unwrap().1.get("sections").is_none(), "facing sends no sections");
+        let mut finish = open(&h, "ui.manufacture.op.turn_finish");
+        finish.sections = face.sections.clone();
+        assert_eq!(commands(&h.app, &finish, &[]).unwrap().last().unwrap().1["sections"].as_array().map(Vec::len), Some(1));
+        let mut groove = open(&h, "ui.manufacture.op.turn_groove");
+        for (k, v) in [("from", "-30"), ("to", "-33"), ("bottom", "20")] {
+            groove.values.insert(k, v.into());
+        }
+        groove.contour_from = "2".into();
+        assert!(commands(&h.app, &groove, &[]).is_ok(), "a piece left over from 'by contour pieces' does not stop the walls");
+        groove.by_contour = true;
+        assert!(commands(&h.app, &groove, &[]).is_err(), "by contour pieces needs both");
+        groove.contour_to = "3".into();
+        let p = commands(&h.app, &groove, &[]).unwrap().last().unwrap().1.clone();
+        assert_eq!((p["contour"].clone(), p.get("from").is_none()), (json!([2, 3]), true));
     }
 
     /// The window of a lathe's operation is never loaded into the milling window, and a milling operation never into this one.
@@ -1194,7 +1406,6 @@ mod tests {
         assert!(crate::dialogs_manufacture::for_operation_in(&h.app, Some("Turn"), &c.name).is_err());
         assert!(for_operation(&h.app, Some("Turn"), &c.name).is_ok());
         assert!(for_operation(&h.app, Some("Turn"), "nothing").is_err());
-        cleanup();
     }
 
     #[test]
