@@ -301,7 +301,7 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
         "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" | "op.turn_face" | "op.turn_rough" | "op.turn_finish" | "op.turn_groove" | "op.turn_part"
-        | "op.turn_drill" | "op.turn_thread" | "op.turn_driven" => {
+        | "op.turn_drill" | "op.turn_thread" => {
             let _ = refresh_library(app);
             let _ = crate::manufacture_machines::refresh(app);
             let _ = crate::manufacture_materials::refresh(app);

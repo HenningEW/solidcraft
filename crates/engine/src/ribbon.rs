@@ -7,8 +7,8 @@ pub const FORM_TAB: &str = "FORM";
 /// The tab Assemble opens while an assembly is edited.
 pub const ASSEMBLE_MODE_TAB: &str = "ASSEMBLE MODE";
 
-/// The tab of the turning operations of the Manufacture workspace. Technology tabs are always shown; only the operations
-/// that use rotary axes (the driven tools: C axis, live tool) depend on what the machine can do ([`driven_setup`]).
+/// The tab of the turning operations of the Manufacture workspace. Technology tabs are always shown. Driven tools are not
+/// a button of this tab: they are the milling operations (the Milling tab) of a setup on a machine that turns.
 pub const TURNING_TAB: &str = "CAM TURNING";
 
 /// The first setup whose machine turns: its machine (the design's own copy of it) has the technology `turning`.
@@ -17,12 +17,24 @@ pub fn turning_setup(settings: &solidcraft_doc::machining::CamSettings) -> Optio
     settings.setups.iter().find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str())))
 }
 
-/// The first setup whose machine turns with a live tool on a C axis: what the driven tool operations need.
-pub fn driven_setup(settings: &solidcraft_doc::machining::CamSettings) -> Option<&solidcraft_doc::machining::CamSetup> {
-    settings
-        .setups
-        .iter()
-        .find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str()) && m.lathe.driven_tools && m.lathe.c_axis))
+/// Whether a turning operation can go to `setup`: its machine turns, or it has no machine yet (the machine is chosen later,
+/// and the commands refuse one that cannot turn). The design's copy of the machine is read, as in [`turning_setup`].
+pub fn can_turn(setup: &solidcraft_doc::machining::CamSetup) -> bool {
+    match setup.machine_data.as_ref().filter(|m| setup.machine.as_deref() == Some(m.id.as_str())) {
+        Some(machine) => machine.technologies.turning,
+        None => true,
+    }
+}
+
+/// The setup a new turning operation goes to: the `picked` one (by name) when it can turn, else the first whose machine turns,
+/// else the first with no machine. `None` when every setup is on a machine that cannot turn: a milling machine's setup is
+/// never taken, and nothing jumps to another setup unasked when the picked one fits.
+pub fn turning_target<'a>(settings: &'a solidcraft_doc::machining::CamSettings, picked: Option<&str>) -> Option<&'a solidcraft_doc::machining::CamSetup> {
+    picked
+        .and_then(|name| settings.setup(name))
+        .filter(|setup| can_turn(setup))
+        .or_else(|| turning_setup(settings))
+        .or_else(|| settings.setups.iter().find(|setup| can_turn(setup)))
 }
 
 /// The tab of the milling operations of the Manufacture workspace.
@@ -113,7 +125,7 @@ pub const SECTIONS: &[Section] = &[
         promoted: 5,
         ids: &["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_rough", "ui.manufacture.op.turn_finish", "ui.manufacture.op.turn_groove", "ui.manufacture.op.turn_part"],
     },
-    Section { tab: TURNING_TAB, panel: "HOLES", promoted: 3, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread", "ui.manufacture.op.turn_driven"] },
+    Section { tab: TURNING_TAB, panel: "HOLES", promoted: 2, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread"] },
     simulation_section(TURNING_TAB),
     output_section(TURNING_TAB),
     tools_section(TURNING_TAB),
@@ -942,49 +954,51 @@ mod tests {
         SECTIONS.iter().chain(LEGACY_RENDER_SECTIONS).find(|s| s.ids.contains(&id)).map(|s| (s.tab, s.panel))
     }
 
-    /// The turning tab is always there, like every technology tab; only the driven tool button depends on the machine (a live
-    /// tool and a C axis), and the plain turning buttons need just a setup (the commands refuse a machine that cannot turn).
+    /// The turning tab is always there, like every technology tab, and has no button of its own for driven tools (they are the
+    /// milling operations of the setup); the turning buttons need just a setup (the commands refuse a machine that cannot turn).
     #[test]
-    fn the_turning_tab_is_always_there_and_only_driven_tools_follow_the_machine() {
+    fn the_turning_tab_is_always_there_and_has_no_driven_tools_button() {
         use solidcraft_doc::machining::{CamSettings, CamSetup};
         use solidcraft_machining::Machine;
-        let setup = |name: &str, machine: Option<(&str, bool, bool)>| {
+        let setup = |name: &str, machine: Option<(&str, bool)>| {
             let mut s = CamSetup::new(name);
-            if let Some((id, turns, live)) = machine {
+            if let Some((id, turns)) = machine {
                 let mut m = Machine::new(id, id);
                 m.technologies.turning = turns;
-                m.lathe.driven_tools = live;
-                m.lathe.c_axis = live;
                 s.machine = Some(id.into());
                 s.machine_data = Some(m);
             }
             s
         };
         let mut settings = CamSettings::default();
-        assert!(driven_setup(&settings).is_none() && turning_setup(&settings).is_none(), "no setup");
+        assert!(turning_setup(&settings).is_none(), "no setup");
         settings.setups.push(setup("Plain", None));
-        settings.setups.push(setup("Mill", Some(("mill", false, true))));
-        assert!(driven_setup(&settings).is_none(), "a machine that mills only");
-        settings.setups.push(setup("Lathe", Some(("lathe", true, false))));
+        settings.setups.push(setup("Mill", Some(("mill", false))));
+        assert!(turning_setup(&settings).is_none(), "a machine that mills only");
+        settings.setups.push(setup("Lathe", Some(("lathe", true))));
         assert_eq!(turning_setup(&settings).map(|s| s.name.as_str()), Some("Lathe"), "the first setup whose machine turns");
-        assert!(driven_setup(&settings).is_none(), "a lathe without live tool and C axis");
-        settings.setups.push(setup("Live", Some(("live", true, true))));
-        assert_eq!(driven_setup(&settings).map(|s| s.name.as_str()), Some("Live"));
-        settings.setups[3].machine = Some("other".into());
-        assert!(driven_setup(&settings).is_none(), "a copy of another machine than the setup's own is not its machine");
+        let target = |settings: &CamSettings, picked: Option<&str>| turning_target(settings, picked).map(|s| s.name.clone());
+        assert_eq!(target(&settings, None).as_deref(), Some("Lathe"), "a machine that turns before a setup with none");
+        assert_eq!(target(&settings, Some("Plain")).as_deref(), Some("Plain"), "the picked setup, when it can turn");
+        assert_eq!(target(&settings, Some("Mill")).as_deref(), Some("Lathe"), "a milling machine's setup is never the target");
+        settings.setups.retain(|s| s.name != "Lathe" && s.name != "Plain");
+        assert_eq!(target(&settings, None), None, "only a milling machine's setup is left");
+        settings.setups.push(setup("Lathe", Some(("lathe", true))));
+        settings.setups.push(setup("Plain", None));
         assert_eq!(panels(TURNING_TAB), ["SETUP", "TURNING", "HOLES", "SIMULATION", "OUTPUT", "TOOLS"]);
         assert_eq!(panels(MILLING_TAB), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert!(crate::find_command("ui.manufacture.op.turn_driven").is_none(), "driven tools are milling operations");
+        assert!(!SECTIONS.iter().any(|s| s.ids.iter().any(|id| id.contains("driven"))), "no driven button in any tab");
         let mut session = crate::Session::default();
-        for id in ["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_part", "ui.manufacture.op.turn_driven"] {
+        for id in ["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_part"] {
             let spec = crate::find_command(id).expect(id);
             assert_eq!(destination(spec).map(|d| d.0), Some(TURNING_TAB), "{id}");
             assert!((spec.enabled)(&session).is_err(), "{id} needs a setup");
         }
-        session.doc_mut().machining.setups.push(setup("Mill", Some(("mill", false, false))));
-        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_ok(), "any setup: the command refuses a machine that cannot turn");
-        assert!((crate::find_command("ui.manufacture.op.turn_driven").expect("driven").enabled)(&session).is_err(), "driven tools need a live tool and a C axis");
-        session.doc_mut().machining.setups.push(setup("Live", Some(("live", true, true))));
-        assert!((crate::find_command("ui.manufacture.op.turn_driven").expect("driven").enabled)(&session).is_ok());
+        session.doc_mut().machining.setups.push(setup("Mill", Some(("mill", false))));
+        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_err(), "the only setup is on a machine that cannot turn");
+        session.doc_mut().machining.setups.push(setup("Plain", None));
+        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_ok(), "a setup without a machine takes it");
     }
 
     #[test]

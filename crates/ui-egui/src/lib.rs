@@ -104,7 +104,6 @@ pub mod dialogs_library;
 pub mod dialogs_living_hinge;
 pub mod dialogs_manufacture;
 mod dialogs_manufacture_contour;
-mod dialogs_manufacture_driven;
 mod dialogs_manufacture_heights;
 mod dialogs_manufacture_rough;
 pub mod dialogs_manufacture_setup;
