@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_doc::machining::{CamSetup, DataSource};
-use solidcraft_machining::{Coolants, LatheCaps, Machine, MachineLibrary, Technologies, valid_key};
+use solidcraft_machining::{AxisDirection, Coolants, LatheCaps, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key};
 
 use super::CommandSpec;
 use super::machining_files::Library;
@@ -36,7 +36,8 @@ pub static COMMANDS: &[CommandSpec] = &[
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name, e.g. linuxcnc); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
              tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only); \
-             lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed (G96): booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (G50/G92 S) (rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe) → adds the machine or replaces the one with its id",
+             lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed (G96): booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (G50/G92 S) (rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe); \
+             rotary?: {positioned (3+2), fourth (4th axis), simultaneous (5 axes): booleans; axes: [{name: A|B|C, direction: x|-x|y|-y|z|-z, kind?: table|head, min?, max? (degrees), offset? [x, y, z] mm}] (one or two axes listed from the workpiece to the tool; angles are ISO 841: the tool turns right-handed about the direction); default none; a post reads it as program.machine.rotary} (what a mill can do with rotary axes) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.setup.refresh_library", "Update Setup from Library", crate::checked!("machining.setup.refresh_library", refresh_cmd))
         .icon("library")
@@ -132,6 +133,23 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
             sub_spindle_max_rpm: l.sub_spindle_max_rpm,
             css_rpm_limit: l.css_rpm_limit,
         };
+    }
+    if let Some(r) = params.rotary {
+        let mut axes = Vec::new();
+        for a in r.axes {
+            let direction: AxisDirection = serde_json::from_value(a.direction.clone()).map_err(|e| bad(cmd, format!("rotary axis {}: {e}", a.name)))?;
+            let kind = match a.kind.as_deref().unwrap_or("table") {
+                "table" => RotaryKind::Table,
+                "head" => RotaryKind::Head,
+                other => return Err(bad(cmd, format!("rotary axis {}: `kind` must be table or head (not `{other}`)", a.name))),
+            };
+            let d = RotaryAxis::default();
+            axes.push(RotaryAxis { name: a.name, direction, kind, endless: a.endless, min: a.min.unwrap_or(d.min), max: a.max.unwrap_or(d.max), offset: a.offset.unwrap_or(d.offset) });
+        }
+        machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, tcp: r.tcp, polar: r.polar, axes };
+        if machine.rotary_axes.is_empty() {
+            machine.rotary_axes = machine.rotary.names().into_iter().map(str::to_string).collect();
+        }
     }
     list.upsert(machine).map_err(|e| bad(cmd, e.to_string()))?;
     write(cmd, &path, &list)?;

@@ -10,6 +10,7 @@ use crate::cutting_fields::CuttingFields;
 use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind, shown_expr};
 use crate::dialogs_manufacture_heights as levels;
+use crate::dialogs_manufacture_orient::{self as orient, OrientUi};
 use crate::dialogs_manufacture_rough::{self as roughing, RoughUi};
 use crate::dialogs_manufacture_thread::{self as threading, ThreadUi};
 use crate::selection::{EDGES, FACES, PLANAR_FACES, SelInput};
@@ -23,12 +24,14 @@ use solidcraft_machining::{Coolant, Coolants, Cutting};
 
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
-pub(crate) const TAB_ICONS: [&str; 5] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options"];
-pub(crate) const TAB_TARGETS: [&str; 5] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options"];
+pub(crate) const TAB_ICONS: [&str; 6] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options", "cam_tab_axes"];
+pub(crate) const TAB_TARGETS: [&str; 6] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options", "manufacture:tab:orientation"];
 const TOOL: usize = 0;
 const GEOMETRY: usize = 1;
 const HEIGHTS: usize = 2;
 const STEPS: usize = 3;
+/// The sixth tab, there only for a machine with rotary axes.
+const ORIENT: usize = 5;
 
 const FACES_LABEL: &str = "manufacture.faces";
 
@@ -221,6 +224,8 @@ pub struct Operation {
     pub auto_feed: bool,
     /// Where the tool stands to the limit: an index into inside, center, outside.
     pub limit_tool: usize,
+    /// The Orientation tab (3+2).
+    pub(crate) orient: OrientUi,
 }
 
 /// The limit's tool positions, by their command values.
@@ -228,12 +233,12 @@ const LIMIT_TOOLS: [&str; 3] = ["inside", "center", "outside"];
 
 /// The index of the limit's faces among the inputs; the open edges come next, then the heights.
 pub(crate) fn limit_at(inputs: &[SelInput]) -> usize {
-    inputs.len().saturating_sub(levels::COUNT + 2)
+    inputs.len().saturating_sub(levels::COUNT + 3)
 }
 
-/// The limit's two picks, kept before the heights' points.
+/// The limit's two picks and the Orientation tab's face, kept before the heights' points.
 fn limit_inputs() -> Vec<SelInput> {
-    vec![SelInput::new("manufacture.limit", PLANAR_FACES, true), SelInput::new("manufacture.limit_open", EDGES, true)]
+    vec![SelInput::new("manufacture.limit", PLANAR_FACES, true), SelInput::new("manufacture.limit_open", EDGES, true), orient::input()]
 }
 
 /// What a contour window holds for approach and departure.
@@ -706,6 +711,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         outside: false,
         auto_feed: false,
         limit_tool: 0,
+        orient: OrientUi::default(),
     };
     c.heights.refresh(&app.session, levels::params(app, &c, &[]));
     c.fill_from_tool();
@@ -813,6 +819,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         outside: false,
         auto_feed: false,
         limit_tool: 0,
+        orient: OrientUi::of(cut.orientation.as_ref()),
     };
     match op {
         CamOperation::Drill { params, .. } => {
@@ -970,9 +977,13 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         inputs[target].items.extend(pick(&seed.face));
     }
     inputs.extend(limit_inputs());
+    if let Some(face) = cut.orientation.as_ref().and_then(|o| o.face.as_ref()) {
+        let last = inputs.len() - 1;
+        inputs[last].items.extend(pick(face));
+    }
     if let Some(limit) = &cut.limit {
         let CamGeometry::Faces { faces: limit_faces } = &limit.geometry else { return Err(tr!(app, "manufacture.edit_faces_only").to_owned()) };
-        let at = inputs.len() - 2;
+        let at = inputs.len() - 3;
         for face in limit_faces {
             inputs[at].items.extend(pick(face));
         }
@@ -1009,9 +1020,17 @@ pub fn command(c: &Operation) -> &'static str {
 /// its tab, those of heights measured from a picked point on the Heights tab.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std::ops::Range<usize>> {
     let Kind::Manufacture(c) = &mut d.kind else { return Vec::new() };
-    let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
-    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab })]);
-    let points = d.inputs.len().saturating_sub(levels::COUNT);
+    let mut labels = vec![tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
+    // The Orientation tab is there only when the setup's machine has rotary axes.
+    let tilting = orient::offered(app, c);
+    if tilting {
+        labels.push(tr!(app, "manufacture.tab.orient"));
+    } else if c.tab >= ORIENT {
+        c.tab = TOOL;
+    }
+    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS[..labels.len()], icons: &TAB_ICONS[..labels.len()], selected: &mut c.tab })]);
+    // The picks before the heights' points: the faces, the limit's two and the Orientation tab's face.
+    let points = d.inputs.len().saturating_sub(levels::COUNT + 1);
     // A thread window's first pick is a hole's wall or a boss, by its type; a boss has no more.
     let bosses = c.kind == OpKind::Thread && c.thread.external;
     if c.kind == OpKind::Thread
@@ -1023,7 +1042,8 @@ pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std
         GEOMETRY if bosses => vec![0..points.min(1), points.saturating_sub(2)..points],
         GEOMETRY if !(c.kind == OpKind::Face && c.from_stock) && !c.on_part() => std::iter::once(0..points).collect(),
         GEOMETRY => vec![points.saturating_sub(2)..points],
-        HEIGHTS => c.heights.picked(c.kind).into_iter().map(|row| points + row..points + row + 1).collect(),
+        HEIGHTS => c.heights.picked(c.kind).into_iter().map(|row| points + 1 + row..points + row + 2).collect(),
+        ORIENT if c.orient.picks_face() => vec![points..points + 1],
         _ => Vec::new(),
     }
 }
@@ -1082,6 +1102,7 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs:
 
 fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     match c.tab {
+        ORIENT => orient::rows(app, host, c, inputs),
         TOOL if c.kind == OpKind::Rough => choose_tool(app, host, c) | roughing::tool_rows(app, host, c),
         TOOL if c.kind.drills() => {
             let types = [tr!(app, "manufacture.drill_type_drill"), tr!(app, "manufacture.drill_type_tap")];
@@ -1907,6 +1928,9 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         let open: Vec<Value> = picked_edges(inputs, limit_at(inputs) + 1).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
         params["limit"] = json!({"faces": faces, "tool": LIMIT_TOOLS.get(c.limit_tool).copied().unwrap_or("inside"), "open": open});
     }
+    if let Some(orientation) = orient::params(app, c, inputs)? {
+        params["orientation"] = orientation;
+    }
     if c.kind.takes_auto_feed() && c.auto_feed {
         params["auto_feed"] = json!(true);
         if c.kind == OpKind::Contour && let Some(um) = number(&c.leads.rz).filter(|v| *v > 0.0) {
@@ -2016,6 +2040,9 @@ fn thread_commands(app: &SolveApp, c: &Operation, inputs: &[SelInput], tool: &To
     c.heights.write(app, c.kind, inputs, &mut params)?;
     if let Some(rpm) = cutting.n {
         params["spindle_rpm"] = json!(rpm);
+    }
+    if let Some(orientation) = orient::params(app, c, inputs)? {
+        params["orientation"] = orientation;
     }
     c.thread.write(app, length, &mut params)?;
     if c.thread.external {
@@ -2302,7 +2329,7 @@ mod tests {
         h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
-        assert_eq!(inputs.len(), 4 + levels::COUNT, "faces, edges, the limit's faces and open edges, and the points of the heights");
+        assert_eq!(inputs.len(), 5 + levels::COUNT, "faces, edges, the limit's faces and open edges, the orientation's face and the points of the heights");
         for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
             inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
         }
@@ -2323,6 +2350,48 @@ mod tests {
         let Kind::Manufacture(again) = kind else { panic!("not an operation window") };
         assert_eq!(inputs[1].items.len(), 4);
         assert!(again.leads.control && again.leads.separate && again.leads.kind_out == 1 && again.leads.path_side == 1 && again.stock_axial == "0.1 mm");
+    }
+
+    /// The Orientation tab is there only when the setup's machine has rotary axes; its choice becomes the `orientation`
+    /// parameter: angles by the axis names, `null` for upright, nothing for "as the setup".
+    #[test]
+    fn manufacture_orientation_tab_follows_the_machine_and_writes_the_parameter() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"mini"})).unwrap();
+        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
+        let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
+        for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
+            inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
+        }
+        assert!(!orient::offered(&h.app, &c), "the machine is not in the list: no tab");
+        h.app.manufacture.machines = vec![json!({"id": "flat", "name": "Flat", "rotary": {"positioned": false, "fourth": false, "simultaneous": false, "axes": []}})];
+        assert!(!orient::offered(&h.app, &c));
+        h.app.manufacture.machines = vec![json!({"id": "mini", "name": "Mini", "rotary": {"positioned": true, "fourth": true, "simultaneous": false,
+            "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120.0, "max": 120.0, "offset": [0.0, 0.0, 0.0]}]}})];
+        assert!(orient::offered(&h.app, &c), "a machine with an A axis: the tab is there");
+        let order = |c: &Operation| commands(&h.app, c, &inputs).unwrap().last().unwrap().1.clone();
+        assert!(order(&c).get("orientation").is_none(), "as the setup: nothing is sent");
+        c.orient.mode = 2;
+        c.orient.angles = vec![("A".into(), "-90".into())];
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": -90.0}}));
+        c.orient.angles = vec![("A".into(), "30 deg".into())];
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "an expression goes as typed");
+        // Polar output is offered and sent only for a machine that can; then it round-trips through the saved orientation.
+        c.orient.polar = true;
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}}), "a machine that cannot do polar sends nothing about it");
+        h.app.manufacture.machines[0]["rotary"]["polar"] = json!(true);
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}, "output": "polar"}));
+        let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "A", "angle": "30 deg"}], "output": "polar"})).unwrap();
+        assert!(orient::OrientUi::of(Some(&saved)).polar, "an edited operation shows polar again");
+        c.orient.mode = 1;
+        assert_eq!(order(&c)["orientation"], json!({"source": "untilted", "output": "polar"}), "upright and polar");
+        c.orient.polar = false;
+        let upright = order(&c);
+        assert!(upright.get("orientation").is_some_and(Value::is_null), "upright: an explicit null");
+        c.orient.mode = 3;
+        assert!(commands(&h.app, &c, &inputs).is_err(), "a face tilt needs the face picked");
     }
 
     /// A typed roughness sets the feed per tooth, a typed feed per tooth shows its roughness.

@@ -53,6 +53,7 @@ Define the ones you need. `onRapid` and `onLinear` are required. The host calls 
 | `onToolChange(tool, op)` | when the tool differs from the one in use (always for the first operation); an active coolant is switched off first |
 | `onSpindle(rpm, op)` | when the speed differs from the current one, and after every tool change |
 | `onCoolant(on, op, mode)` | when the operation's coolant differs from the current state (a change of kind switches the old one off first; `mode` is `"water"`, `"water_through"`, `"air"`, `"air_through"`, `"high_pressure"` or `"high_pressure_through"`), and with `on == false` before a tool change and at program end |
+| `onOrientation(o, op)` | before the moves of an operation whose rotary angles differ from the one before (a tilted work plane, 3+2), and again when the next operation is upright (the angles go back to 0); see Rotary axes. A post without it refuses a program with a tilted operation |
 | `onRapid(move)`, `onLinear(move)`, `onArc(move)` | for each move |
 | `onDwell(seconds)` | for each dwell |
 | `onCompensation(c)` | when the controller's cutter radius compensation changes: `c` is `{ mode: "left" (G41) \| "right" (G42) \| "off" (G40), d: tool number, from }`; a post without it refuses a program that asks for compensation |
@@ -62,6 +63,34 @@ Define the ones you need. `onRapid` and `onLinear` are required. The host calls 
 
 A move without a handler (an arc, but no `onArc`) is an error, never silently dropped. An
 `onSpindle` or `onCoolant` you do not define writes nothing.
+
+## Rotary axes (3+2)
+
+A milling operation can work in a plane tilted by the machine's rotary axes. Only the angles change: the moves of
+the operation are the 3-axis path in the tilted plane, with X, Y and Z measured from the work zero in that plane,
+which is where a machine with the rotary axes through the work zero (the default rotation point) really goes.
+`onOrientation(o, op)` is called after the tool change, spindle and coolant and before the first move, when
+`o.changes` is not empty, and once more (with `o.reset == true`) before the next operation that is upright:
+
+- `o.changes`: the axes that turn, `[{ axis: "A", degrees, direction: [x, y, z], kind: "table" | "head" }]`, in the machine's chain order. The names, the number and the directions come from the machine (any letter that is no other address word, any direction vector, any number of axes), never from the post; for a reset every axis that was tilted, with `degrees` 0.
+- `o.reset`: the plane goes back to the setup's own.
+- `o.axes` (not on a reset): every rotary axis in use with its angle. `o.toolAxis`: where the tool points, `{ x, y, z }`, in setup coordinates.
+- `o.output`: `"cartesian"` or `"polar"` (X/C polar interpolation asked for; only for a machine that can). SolidCraft does not convert the path yet: it is written cartesian, and a post may only note the request.
+- `o.x`, `o.y`, `o.z`: the tilted plane's axes in setup coordinates, `o.origin` the plane's origin and `o.pivot` the rotation point (lengths in the post's units), for a control that takes a plane command (`CYCLE800`, `G68.2`) instead of axis words.
+
+Angles follow ISO 841: the tool turns right-handed about the axis direction (any vector, as the machine lists it), for a table
+and for a head alike. The axes are listed from the workpiece to the tool (table axes first). Each axis turns about its own line (its
+`offset` is a point on it, so axes need not meet), carried by the axes before it; an operation that names a rotation point turns about that point instead.
+An endless axis (`endless`) has no angle limit. The post is responsible for a safe move before
+turning: the shipped LinuxCNC and Haas posts retract (`G53 G0 Z0`, property `rotaryRetract`, `"g53z"` or `"none"`) and then write
+`G0 A…` with the angle as an axis word. Axis words let SolidCraft's read-back check every angle (`angleWords: true` in the post, the default);
+a post that writes the angle another way sets `angleWords: false`, and the read-back then checks the moves only.
+
+A post without `onOrientation` refuses a program with a tilted operation, and so does a machine without rotary axes
+(`program.machine.rotary`: `{ positioned, fourth, simultaneous, tcp, axes: [{ name, direction: {x, y, z}, kind, endless, min, max, offset }] }` (`tcp`: the control keeps the tool tip while the axes turn, so a post may write tip coordinates); `program.machine.rotaryAxes` lists the names).
+The program does not reset the angles after its last operation; a post that needs to can read `o.reset` of the last tilted operation or write it in `onProgramEnd`.
+
+Posts are runtime files: a new version of `linuxcnc.js` or `haas.js` in the repository does not replace the one in your posts folder. Copy it there yourself.
 
 ## Lathe posts
 
@@ -119,7 +148,7 @@ feeds (units per minute). Angles are radians.
 - `program`: `{ name, comment, workOffset (1 to 6, for G54 to G59), operationCount, units }`: the
   setup's program name or number and program comment (`comment` is `""` when there is none); write
   them in `onProgramStart`
-- `program.machine` (only when the setup has a machine): `{ id, name, controller (when set), technologies: { milling, turning, cutting, printing }, rotaryAxes, maxSpindleRpm, toolPositions, travel: { x, y, z }, lathe: { drivenTools, cAxis, yAxis, subSpindle, tailstock, constantSurfaceSpeed, turrets, stationsPerTurret, subSpindleMaxRpm, cssRpmLimit } }`: what the machine can do, from the machine list (or the design's copy of it). Lengths are in the post's units; a number the machine record does not have is `undefined`. `lathe` is all off (0, `false`) unless the machine turns (`technologies.turning`) and has the abilities ticked.
+- `program.machine` (only when the setup has a machine): `{ id, name, controller (when set), technologies: { milling, turning, cutting, printing }, rotaryAxes, rotary (only when set: see Rotary axes), maxSpindleRpm, toolPositions, travel: { x, y, z }, lathe: { drivenTools, cAxis, yAxis, subSpindle, tailstock, constantSurfaceSpeed, turrets, stationsPerTurret, subSpindleMaxRpm, cssRpmLimit } }`: what the machine can do, from the machine list (or the design's copy of it). Lengths are in the post's units; a number the machine record does not have is `undefined`. `lathe` is all off (0, `false`) unless the machine turns (`technologies.turning`) and has the abilities ticked.
 - `op`: `{ index, name, tool, previousTool (number or null), spindleRpm, coolant (true unless off), coolantMode ("off" or the kinds above) }`
 - `tool`: `{ number, kind ("flat_endmill", "ball_endmill", "drill", ..., "turning_tool", "grooving_tool", "parting_tool", "thread_turning_tool"), kindLabel, diameter, fluteLength, flutes, description }`; a turning tool also has `turning`: `{ insertCode, insertShape, clearance, edgeLength, thickness, cornerRadius, insertMaterial, coating, holderStyle, hand, approachAngle, tipOrientation (1 to 9), internal, minBore, grooveWidth, threadProfile, maxCutDepth }` (only what is set); any tool can have `turret`, `station`, `offsetX` and `offsetZ` (its place on a lathe), only when set
 - `move`: `{ type, x, y, z, from, feed }`. `x, y, z` is the absolute target, `from` the position

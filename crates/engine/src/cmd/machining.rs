@@ -11,7 +11,7 @@ use solidcraft_machining::{Coolant, SidePasses,
     readback,
 };
 use solidcraft_machining_js::JsPost;
-use solidcraft_doc::machining::{DataSource,
+use solidcraft_doc::machining::{CamOrientation, DataSource,
     CamAdaptiveParams, CamChamferParams, CamClearRegion, CamDrillOutput, CamCompensation, CamContourParams, CamCut, CamLead, CamLimit, CamLimitTool, CamLeadKind, CamPathSide, CamDepthMode, CamDrillCycle, CamDrillParams, CamFaceParams, CamEdgeRef, CamFaceRef,
     CamFaceStrategy, CamGeometry, CamHeightFrom, CamHolePoint, CamHoleSeed, CamOperation, CamPocketParams, CamSettings, CamSetup, CamSide, MAX_OPS, MAX_SETUPS,
     MAX_TOOLS, PolygonRegion, StockBox, WcsOriginMode, WorkCoordinateSystem, default_adaptive_params, default_chamfer_params, default_contour_params, default_cut,
@@ -50,6 +50,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "name?: Setup 1, Setup 2, … when omitted; work_offset?: 1…6 (G54…G59, default 1); \
          tool_axis?: [x,y,z] (programmed +Z, default [0,0,1]); \
          x_axis?: [x,y,z] (programmed +X, square to the tool axis; omitted, derived); \
+         default_orientation?: the tilted plane (3+2) the milling operations without their own `orientation` work in, same shape as an operation's `orientation`; null: none; \
          orientation?: {mode: model|z_and_x|z_and_y|x_and_y, z?: {kind: face|edge, body, at: [x,y,z], name?} (a planar face: its outward normal; an edge: its direction), \
          x?, y?: {body, at, name?} (a straight edge, projected square to Z), flip_x?, flip_y?, flip_z?: bool (reverse the picked axis)}: the work frame from picks on the model \
          (the third axis follows right-handed; the reply's `orientation.axes` has the resolved axes; stock is then in work coordinates relative to the zero, made around the model from stock_spec unless given); \
@@ -61,7 +62,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → the setup; its `workpiece` says which material counts, from where, and the hardness's factor for the cutting speed",
     ),
     CommandSpec::new("machining.op.contour", "2D Contour", contour_cmd).icon("cut").params(
-        "setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
          or outer: [[x,y],…] (or regions: [{outer, holes?}]); holes?: [[[x,y],…]]; \
          side?: outside|inside|on (default outside); climb?: bool (default true); stock_to_leave? (sideways); \
          stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
@@ -73,20 +74,20 @@ pub static COMMANDS: &[CommandSpec] = &[
          feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through); sections? (contour and chamfer: stretches of the part's contour at another feed: [{from?, to? (mm along the contour) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope in the direction of travel), feed: {mode: absolute|percent, value}}]; the feed changes at the start of a stretch)",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
-        "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb? (default true); stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; ramp_angle?: deg; \
          region?: pocket|outside (default pocket; outside: clear around the picked outlines, inside the setup's stock outline, entered from the open side); \
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
     ),
     CommandSpec::new("machining.op.adaptive", "Adaptive Clear", adaptive_cmd).icon("hole").params(
-        "setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb?; stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; \
          region?: pocket|outside (default pocket; outside: roughing around the picked outlines from the stock boundary inwards, needs the setup's stock); \
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through) \
          → constant-engagement clearing; narrow slots are crossed, not cleared",
     ),
     CommandSpec::new("machining.op.rough", "Roughing", rough_cmd).icon("cut").params(
-        "setup; name; tool (number); picked outlines (2D): sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; none of them: the setup's part, cleared around, above and inside \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); picked outlines (2D): sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; none of them: the setup's part, cleared around, above and inside \
          (3D, needs the setup's stock); pace?: 0 (gentle: a weak clamping, a fragile part) … 1 (fast: a firm one), default 0.5: engagement angle, chip, cutting speed and entry follow it; \
          region?: pocket|outside (2D, default pocket); rest?: bool (cut only what the setup's operations before this one have left of the stock; default false in 2D, always so in 3D); \
          area_by_area?: bool (finish each pocket or separate area through all its depths before the next, default false: level by level); step_up? (3D: after each full depth, levels this far apart going up along sloped and curved walls; default none); stock_to_leave?; stock_to_leave_axial?; tolerance?; climb?; \
@@ -97,7 +98,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → loops with a constant mean chip and a bounded engagement; feeds and speeds are worked out from the tool's data, the setup's material, hardness and machine; also {minutes, peak_angle (deg), spindle_rpm}",
     ),
     CommandSpec::new("machining.op.face", "Face Milling", face_cmd).icon("cut").params(
-        "setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
          strategy?: zigzag|one_way|spiral (default zigzag); stepover? (default 75% of the tool diameter, at most the diameter); \
          angle?: deg, direction of the passes in the setup's XY (default 0); overrun? (how far the tool passes beyond the outline, default 50% of the \
          tool diameter); stock_to_leave? (on the floor, default 0); finish_stepdown? (depth of the last pass); climb? (default true: decides the direction \
@@ -107,7 +108,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → the tool starts and ends outside the material and never plunges into it",
     ),
     CommandSpec::new("machining.op.drill", "Drilling", drill_cmd).icon("hole").params(
-        "setup; name; tool (number: drill, spot drill, end mill; a chamfer mill for centre-drilling); seeds: [{body, at: [x,y,z] on the wall of a hole | name, \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number: drill, spot drill, end mill; a chamfer mill for centre-drilling); seeds: [{body, at: [x,y,z] on the wall of a hole | name, \
          same_diameter?: bool (default true: every reachable hole of that diameter)}] (or faces: the same); diameter_tolerance? (default 0.01); \
          excluded?: [[x,y,z]] (holes taken out again), exclude_seeds?: [{body, at}] (the same, by a point on the wall); cycle?: drill|dwell|peck|chip_break|bore (default drill); \
          depth_mode?: bottom|full_diameter|through|depth (default full_diameter: the full diameter reaches the hole's bottom, the drill point \
@@ -121,7 +122,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          depth_mode? default bottom (the thread runs to the bottom of the hole); dwell? at the bottom",
     ),
     CommandSpec::new("machining.op.chamfer", "Chamfer", chamfer_cmd).icon("cut").params(
-        "setup; name; tool (a chamfer mill, or a spot drill); faces?: [{body, name | at}] planar faces whose outline is chamfered, or seeds?: [{body, at, \
+        "orientation? (3+2, as machining.op.contour); setup; name; tool (a chamfer mill, or a spot drill); faces?: [{body, name | at}] planar faces whose outline is chamfered, or seeds?: [{body, at, \
          same_diameter?}] picked holes whose opening is chamfered; width? (mm on the face, default 0.5; deburring 0.3); tip_offset? (mm the tip goes \
          below the chamfer, default 0); angle? (the chamfer angle you want, default 45 deg: only a check against the tool's tip angle, the chamfer \
          follows the tool); side?: outside|inside (default outside: the picked outline is the part; inside: it is an opening); climb?; tolerance?; \
@@ -133,7 +134,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&THREAD_CONTRACT)
         .output(output_schema_for::<ThreadOpResult>)
         .params(
-            "setup; name; tool (number of a thread mill); internal threads: seeds: [{body, at: [x,y,z] on the wall of a hole | name, same_diameter?}], \
+            "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number of a thread mill); internal threads: seeds: [{body, at: [x,y,z] on the wall of a hole | name, same_diameter?}], \
              diameter_tolerance?, excluded?, exclude_seeds? (as machining.op.drill); external threads: bosses: [{body, at: [x,y,z] on the cylindrical face | name}]; \
              diameter? (nominal, mm; default the model's thread, else the ISO metric coarse size that fits), pitch? (mm), length? (from the top), hand?: right|left, \
              climb? (default true), passes? (radial, default 2), spring_passes? (default 0), allowance? (mm radially, above 0 cuts deeper), \
@@ -401,6 +402,11 @@ fn setup_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         existing.as_ref().map(|e| e.model_bodies.clone()).unwrap_or_default()
     };
     setup.operation_type = parse_value(cmd, p, "operation_type", existing.as_ref().map(|e| e.operation_type).unwrap_or_default())?;
+    setup.default_orientation = match p.get("default_orientation") {
+        None => existing.as_ref().and_then(|e| e.default_orientation.clone()),
+        Some(Value::Null) => None,
+        Some(v) => Some(super::machining_tilt::read(s, cmd, v)?),
+    };
     setup.post_opts = parse_value(cmd, p, "post_opts", existing.as_ref().map(|e| e.post_opts.clone()).unwrap_or_default())?;
     setup.machine = match p.get("machine") {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -664,17 +670,32 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     if tool.kind.turns() {
         return Err(bad(cmd, format!("tool {tool_n} is a turning tool ({}): the milling operations cannot use it", tool.kind.label())));
     }
-    let face_defaults = if kind == OpKind::Face { Some(face_cut_defaults(s, cmd, p, &setup_name, &tool)?) } else { None };
     let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
+    // 3+2: the operation's own tilted plane (`null`: none, whatever the setup's default says; absent: the default).
+    let orientation = match p.get("orientation") {
+        None => None,
+        Some(Value::Null) => Some(CamOrientation::untilted()),
+        Some(v) => Some(super::machining_tilt::read(s, cmd, v)?),
+    };
+    // Everything that looks at the part before the operation exists (holes, heights) does so in the plane it works in.
+    let mut tilt_notes: Vec<String> = Vec::new();
+    let plan_setup = match super::machining_tilt::plan_with(s, &setup, orientation.as_ref()).map_err(|e| bad(cmd, e))? {
+        Some((eff, _, notes)) => {
+            tilt_notes = notes;
+            eff
+        }
+        None => setup.clone(),
+    };
+    let face_defaults = if kind == OpKind::Face { Some(face_cut_defaults(s, cmd, p, &plan_setup, &tool)?) } else { None };
     let picks_holes = ["seed", "seeds"].iter().any(|k| p.get(*k).is_some());
     let geometry = if kind == OpKind::Face && !["sketch", "faces", "outer", "regions"].iter().any(|k| p.get(*k).is_some()) {
         CamGeometry::StockTop
     } else if kind == OpKind::Rough && !["sketch", "faces", "outer", "regions"].iter().any(|k| p.get(*k).is_some()) {
         CamGeometry::Model
     } else if kind == OpKind::Thread {
-        super::machining_thread::geometry(s, cmd, p, &setup)?
+        super::machining_thread::geometry(s, cmd, p, &plan_setup)?
     } else if matches!(kind, OpKind::Drill | OpKind::Tap) || (kind == OpKind::Chamfer && picks_holes) {
-        holes_geometry(s, cmd, p, &setup)?
+        holes_geometry(s, cmd, p, &plan_setup)?
     } else {
         geometry_param(s, cmd, p)?
     };
@@ -685,10 +706,10 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             if let Some(m) = src.as_object_mut() {
                 m.entry("bottom").or_insert(json!("0 mm"));
                 if kind == OpKind::Rough && !m.contains_key("stepdown") {
-                    m.insert("stepdown".into(), json!(super::machining_rough::default_stepdown(s, &setup, &tool).as_str()));
+                    m.insert("stepdown".into(), json!(super::machining_rough::default_stepdown(s, &plan_setup, &tool).as_str()));
                 }
                 if kind == OpKind::Chamfer && !m.contains_key("top") && !m.contains_key("top_from") {
-                    if let Some(z) = first_face_height(s, &setup, &geometry) {
+                    if let Some(z) = first_face_height(s, &plan_setup, &geometry) {
                         m.insert("top".into(), json!(format!("{} mm", (z * 1.0e4).round() / 1.0e4)));
                     }
                 }
@@ -696,11 +717,12 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             src
         }
     };
-    let cut = cut_param(s, cmd, &cut_src, &tool)?;
+    let mut cut = cut_param(s, cmd, &cut_src, &tool)?;
+    cut.orientation = orientation;
     if matches!(kind, OpKind::Drill | OpKind::Tap | OpKind::Thread) && (cut.from.retract != CamHeightFrom::Zero || cut.from.top != CamHeightFrom::Zero) {
         return Err(bad(cmd, "a hole's `retract` counts from its own opening: only `clearance_from` can be given"));
     }
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = tilt_notes;
     let spindle_rpm = num(p, "spindle_rpm").or(tool.spindle_rpm);
     let coolant = coolant_param(cmd, p, tool.coolant)?;
     warnings.extend(coolant_warning(&setup, &op_label(&name), coolant));
@@ -1035,7 +1057,11 @@ fn mm_expr(v: f64) -> Expr {
 /// them), both in the setup's work Z: what face milling starts from and faces down to. `None`
 /// when the setup does not exist; either height is `None` when there is no stock or no model.
 pub fn face_heights(s: &Session, setup_name: &str) -> Option<(Option<f64>, Option<f64>)> {
-    let setup = &live_setup(s, setup_name).ok()?;
+    face_heights_in(s, &live_setup(s, setup_name).ok()?)
+}
+
+/// [`face_heights`] for a setup in hand (a tilted plane's copy of it, say).
+pub(super) fn face_heights_in(s: &Session, setup: &CamSetup) -> Option<(Option<f64>, Option<f64>)> {
     let frame = work_frame(setup).ok()?;
     let stock = stock_local(setup, &frame).map(|(_, hi)| hi[2]);
     let model = model_span(s, setup, &frame).map(|span| span[1]);
@@ -1090,13 +1116,13 @@ pub(super) fn part_box(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Opti
 /// The heights a face operation starts from when none are given: the top of the stock down to
 /// the top of the model, and one pass when the depth is no more than the tool's stepdown.
 /// Returned as the parameters `cut_param` reads, the given ones kept.
-fn face_cut_defaults(s: &Session, cmd: &str, p: &Value, setup_name: &str, tool: &Tool) -> Result<Value> {
+fn face_cut_defaults(s: &Session, cmd: &str, p: &Value, setup: &CamSetup, tool: &Tool) -> Result<Value> {
     let mut out = p.clone();
     let Some(root) = out.as_object_mut() else { return Err(bad(cmd, "the parameters must be an object")) };
     let nested = root.get("cut").is_some_and(Value::is_object);
     let map = if nested { root.get_mut("cut").and_then(Value::as_object_mut) } else { Some(root) };
     let Some(map) = map else { return Err(bad(cmd, "`cut` must be an object")) };
-    let (stock_top, model_top) = face_heights(s, setup_name).ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
+    let (stock_top, model_top) = face_heights_in(s, setup).ok_or_else(|| bad(cmd, format!("setup `{}` has no usable work frame", setup.name)))?;
     let round = |z: f64| Value::String(format!("{} mm", (z * 1.0e4).round() / 1.0e4));
     if ["top_from", "bottom_from"].iter().any(|k| map.contains_key(*k)) {
         map.entry("top").or_insert(json!("0 mm"));
@@ -1434,12 +1460,13 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
         // Up to the next operation's clearance before the way to it (a turning path has no height above a work plane).
         if let (Some(last), Some(height), false) = (program.operations.last_mut(), built.path.start_height(), op.is_turning()) {
-            if last.lathe.is_none() {
+            // Two operations in different planes: each ends at its own clearance, a height in the other plane means nothing.
+            if last.lathe.is_none() && last.orientation == built.orientation {
                 last.path.rise_to(height);
             }
         }
         notes_warnings.extend(coolant_warning(&setup, &op_label(op.name()), coolant));
-        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path: built.path, cycles: built.cycles, lathe: built.lathe });
+        program.operations.push(Operation { name: op.name().into(), tool, spindle_rpm, coolant, path: built.path, cycles: built.cycles, lathe: built.lathe, orientation: built.orientation });
     }
     let (code, readback_post, post_name) = match &post {
         ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
@@ -2132,6 +2159,8 @@ pub(super) struct Built {
     turn: Option<Value>,
     /// A turning operation's spindle: constant surface speed with its limit, or a fixed speed.
     lathe: Option<solidcraft_machining::LatheSpindle>,
+    /// The tilted plane a 3+2 operation works in; its path is in that plane's coordinates.
+    pub(super) orientation: Option<solidcraft_machining::Orientation>,
 }
 
 impl Built {
@@ -2139,6 +2168,10 @@ impl Built {
     fn keep(&self, s: &Session, op: &CamOperation, done: &mut Done) {
         // The dexel simulation of milling knows nothing of a lathe's path.
         if op.is_turning() {
+            return;
+        }
+        // The path of a tilted operation is in another plane than the field the later operations cut.
+        if self.orientation.is_some() {
             return;
         }
         if let Some(tool) = s.doc.machining.tool(op.tool()) {
@@ -2166,7 +2199,21 @@ fn turn_spindle(path: &solidcraft_machining::Toolpath, css: bool, speed: f64, li
 /// Plans one operation; `done` holds the ones before it (only roughing looks at them).
 /// Every path ends at the clearance height it starts from.
 pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
-    let mut built = build_cuts(s, setup, op, done)?;
+    let mut built = match super::machining_tilt::plan_in(s, setup, op)? {
+        // A tilted plane: the operation is planned as if the setup were that plane. What earlier operations took away is
+        // not known in it, so roughing sees the whole stock there.
+        Some((eff, tilt, notes)) => {
+            let mut built = build_cuts(s, &eff, op, &Done::default())?;
+            built.warnings.extend(notes);
+            if matches!(op, CamOperation::Rough { .. }) && !done.paths.is_empty() {
+                built.warnings.push("a tilted roughing operation does not take the material of the operations before it into account".into());
+            }
+            built.warnings.extend(super::machining_tilt::clearance_warning(s, &eff, op));
+            built.orientation = Some(tilt);
+            built
+        }
+        None => build_cuts(s, setup, op, done)?,
+    };
     // A turning path has no height above a work plane: it starts and ends at its own safe radius.
     if op.is_turning() {
         return Ok(built);
@@ -2729,7 +2776,7 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut done = Done::default();
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     let want_sim = bool_(p, "sim").unwrap_or(false);
-    let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath)> = Vec::new();
+    let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath, WorkFrame)> = Vec::new();
     for (i, op) in setup.operations.iter().enumerate() {
         match build_path(s, &setup, op, &done) {
             Ok(built) => {
@@ -2738,7 +2785,12 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut built = built;
                 let note = thin_rough(s, &setup, op, &mut built);
-                let Built { path, cycles, warnings, rough, turn_minutes, turn, .. } = built;
+                let Built { path, cycles, warnings, rough, turn_minutes, turn, orientation, .. } = built;
+                // A tilted operation is shown in its own plane.
+                let frame = match &orientation {
+                    Some(o) => super::machining_tilt::tilted_frame(&frame, o),
+                    None => WorkFrame { o: frame.o, x: frame.x, y: frame.y, z: frame.z },
+                };
                 let stats = path.stats();
                 // The whole time of the operation: feeds and dwells, and the rapids at the machine's rate.
                 let rapid_rate = super::machining_rough::machine(&setup).2.unwrap_or(5000.0);
@@ -2759,11 +2811,18 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(turn) = turn {
                     shown["turn"] = turn;
                 }
+                if let Some(o) = &orientation {
+                    shown["tilt"] = json!({
+                        "angles": o.axes.iter().map(|a| json!({"axis": a.name, "degrees": a.degrees})).collect::<Vec<_>>(),
+                        "tool_axis": o.tool_axis, "pivot": o.pivot,
+                        "simulated": false, "note": "tilted plane: shown in the view, the material removal of this operation is not simulated",
+                    });
+                }
                 if let Some(note) = note {
                     shown["thinning"] = json!(note);
                 }
                 if want_sim {
-                    sim_paths.push((operations.len(), path));
+                    sim_paths.push((operations.len(), path, frame));
                 }
                 operations.push(shown);
             }
@@ -2773,14 +2832,14 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // The simulation follows the program as posted: each operation rises to the next one's clearance first.
     let heights: Vec<Option<f64>> = sim_paths
         .iter()
-        .map(|(at, path)| if setup.operations.get(*at).is_some_and(CamOperation::is_turning) { None } else { path.start_height() })
+        .map(|(at, path, _)| if setup.operations.get(*at).is_some_and(CamOperation::is_turning) { None } else { path.start_height() })
         .collect();
-    for (k, (at, path)) in sim_paths.iter_mut().enumerate() {
+    for (k, (at, path, op_frame)) in sim_paths.iter_mut().enumerate() {
         let turning = setup.operations.get(*at).is_some_and(CamOperation::is_turning);
         if let (Some(Some(height)), false) = (heights.get(k + 1), turning) {
             path.rise_to(*height);
         }
-        let (points, marks, lines) = sim_path(&frame, path, MAX_SHOWN_POINTS);
+        let (points, marks, lines) = sim_path(op_frame, path, MAX_SHOWN_POINTS);
         if let Some(shown) = operations.get_mut(*at) {
             // The points stop at the budget while the lines go on counting: more lines than marks says the path is cut short.
             shown["sim_truncated"] = json!(lines > marks.len());
@@ -2827,6 +2886,7 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             "flip_x": setup.flip_x, "flip_y": setup.flip_y, "flip_z": setup.flip_z,
             "axes": {"x": setup.wcs.x_axis, "y": setup.wcs.y_axis, "z": setup.wcs.z_axis()},
         },
+        "default_orientation": setup.default_orientation,
         "machine": setup.machine,
         "machine_data": setup.machine_data,
         "machine_source": setup.machine_source,

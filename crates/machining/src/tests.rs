@@ -408,7 +408,7 @@ fn drill_program() -> Program {
         comment: String::new(),
         work_offset: None,
         name: "Bracket (rev 2)".into(),
-        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: Coolant::Water, path, cycles: Vec::new(), lathe: None }],
+        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: Coolant::Water, path, cycles: Vec::new(), lathe: None, orientation: None }],
     }
 }
 
@@ -477,7 +477,7 @@ fn written_program_reads_back_as_the_same_path() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None }],
+        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
     };
     for arcs in [true, false] {
         let mut post = Post::rs274();
@@ -510,7 +510,7 @@ fn every_post_writes_within_its_own_precision() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None }],
+        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
     };
     let mut inch = Post::rs274();
     inch.units = Units::Inch;
@@ -551,6 +551,7 @@ fn every_post_writes_within_its_own_precision() {
             path: Toolpath { moves: vec![Move::Rapid { to: Vec3::new(0.0, 0.0, 10.0) }] },
             cycles: Vec::new(),
             lathe: None,
+            orientation: None,
             ..program.operations[0].clone()
         }],
     };
@@ -570,7 +571,7 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: Coolant::Off, path: Toolpath { moves }, cycles: Vec::new(), lathe: None }],
+        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: Coolant::Off, path: Toolpath { moves }, cycles: Vec::new(), lathe: None, orientation: None }],
     };
     let text = emit(&program, &Post::rs274()).unwrap();
     assert!(!text.contains("G2 ") && !text.contains("G3 "), "{text}");
@@ -646,7 +647,7 @@ fn hostile_values_are_errors_never_panics() {
             comment: String::new(),
             work_offset: None,
             name: "x".into(),
-            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None }],
+            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None, orientation: None }],
         };
         let _ = emit(&program, &Post::rs274());
     }
@@ -1380,7 +1381,7 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     let program = Program {
         name: "comp".into(),
         comment: String::new(),
-        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: Coolant::Off, path: p.path.clone(), cycles: Vec::new(), lathe: None }],
+        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: Coolant::Off, path: p.path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
         work_offset: None,
     };
     let post = Post::rs274();
@@ -1815,4 +1816,215 @@ fn a_contour_with_stock_to_leave_goes_all_the_way_round() {
             assert_eq!(lifts, if ramp_angle > 0.0 { 2 } else { 1 }, "{side:?} leave {leave}: the tool lifts off in the middle");
         }
     }
+}
+
+// ---- 3+2: tilted work planes ----------------------------------------------------------------
+
+fn a_axis() -> crate::RotaryAxis {
+    crate::RotaryAxis { name: "A".into(), direction: crate::AxisDirection::X, kind: crate::RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] }
+}
+
+fn plain_op(name: &str, z: f64, orientation: Option<crate::Orientation>) -> Operation {
+    let path = Toolpath {
+        moves: vec![
+            Move::Rapid { to: Vec3::new(5.0, 6.0, 10.0) },
+            Move::Feed { to: Vec3::new(5.0, 6.0, z), feed: 300.0 },
+            Move::Feed { to: Vec3::new(25.0, 6.0, z), feed: 300.0 },
+            Move::Rapid { to: Vec3::new(25.0, 6.0, 10.0) },
+        ],
+    };
+    Operation { name: name.into(), tool: tool(6.0), spindle_rpm: 8000.0, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None, orientation }
+}
+
+fn tilted_program() -> Program {
+    let tilt = crate::Orientation::build(&[a_axis()], &[-90.0], None).unwrap();
+    Program {
+        name: "tilt".into(),
+        comment: String::new(),
+        operations: vec![plain_op("flat", -1.0, None), plain_op("side", -2.0, Some(tilt)), plain_op("flat again", -3.0, None)],
+        work_offset: None,
+    }
+}
+
+fn rotary_post() -> Post {
+    Post { rotary: Some(crate::RotaryPost::rs274()), ..Post::rs274() }
+}
+
+#[test]
+fn a_tilted_operation_sets_the_axis_and_goes_back() {
+    let text = emit(&tilted_program(), &rotary_post()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |what: &str| lines.iter().position(|l| *l == what).unwrap_or_else(|| panic!("no `{what}` in\n{text}"));
+    // Retract first, then the angle; the way back to 0 is written too.
+    assert_eq!(at("G0 A-90"), at("G53 G0 Z0") + 1, "{text}");
+    let back = lines.iter().rposition(|l| *l == "G0 A0").expect("A back to 0");
+    assert!(back > at("G0 A-90"), "{text}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("G0 A")).count(), 2, "{text}");
+    let rb = readback(&text, &tilted_program(), &rotary_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+}
+
+#[test]
+fn an_untilted_program_is_unchanged_by_rotary_support() {
+    let mut p = tilted_program();
+    for op in &mut p.operations {
+        op.orientation = None;
+    }
+    assert_eq!(emit(&p, &rotary_post()).unwrap(), emit(&p, &Post::rs274()).unwrap());
+}
+
+#[test]
+fn a_post_without_rotary_support_refuses_a_tilted_program() {
+    let err = emit(&tilted_program(), &Post::rs274()).unwrap_err().to_string();
+    assert!(err.contains("rotary"), "{err}");
+}
+
+#[test]
+fn readback_catches_a_wrong_missing_or_misplaced_angle() {
+    let text = emit(&tilted_program(), &rotary_post()).unwrap();
+    for bad in [text.replacen("G0 A-90", "G0 A-80", 1), text.replacen("G0 A-90\n", "", 1), text.replace("G0 A0\n", "")] {
+        let rb = readback(&bad, &tilted_program(), &rotary_post()).unwrap();
+        assert!(!rb.within(), "tampered program passed:\n{bad}");
+    }
+    // An angle moved into the middle of the operation.
+    let moved = text.replacen("G0 A-90\n", "", 1).replacen("G1 X25", "G0 A-90\nG1 X25", 1);
+    assert!(!readback(&moved, &tilted_program(), &rotary_post()).unwrap().within());
+    // A post that writes no angle words is not held to them.
+    let silent = Post { rotary: Some(crate::RotaryPost { angle_words: false, ..crate::RotaryPost::rs274() }), ..Post::rs274() };
+    let text = text.replacen("G0 A-90\n", "", 1);
+    assert!(readback(&text, &tilted_program(), &silent).unwrap().within());
+}
+
+#[test]
+fn changes_between_tilts_name_only_the_axes_that_turn() {
+    let b = crate::RotaryAxis { name: "B".into(), direction: crate::AxisDirection::Y, kind: crate::RotaryKind::Head, endless: false, min: -90.0, max: 90.0, offset: [0.0; 3] };
+    let one = crate::Orientation::build(&[a_axis(), b.clone()], &[30.0, 10.0], None).unwrap();
+    let two = crate::Orientation::build(&[a_axis(), b], &[30.0, 20.0], None).unwrap();
+    let c = crate::Orientation::changes(Some(&one), Some(&two));
+    assert_eq!(c.len(), 1);
+    assert!(c[0].name == "B" && (c[0].degrees - 20.0).abs() < 1e-12);
+    let back = crate::Orientation::changes(Some(&two), None);
+    assert_eq!(back.iter().map(|a| (a.name.as_str(), a.degrees)).collect::<Vec<_>>(), vec![("A", 0.0), ("B", 0.0)]);
+    assert!(crate::Orientation::changes(None, None).is_empty());
+    assert_eq!(crate::Orientation::changes(None, Some(&one)).len(), 2);
+}
+
+#[test]
+fn a_built_orientation_has_the_derived_frame_and_checks_the_travel() {
+    let o = crate::Orientation::build(&[a_axis()], &[90.0], None).unwrap();
+    // Derived by hand (see kinematics.rs): X' = x, Y' = z, Z' = -y.
+    let want = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+    assert!(o.frame.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-12), "{:?}", o.frame);
+    assert!(crate::Orientation::build(&[a_axis()], &[130.0], None).is_err());
+    assert!(crate::Orientation::build(&[a_axis()], &[f64::NAN], None).is_err());
+    assert!(crate::Orientation::build(&[a_axis()], &[10.0], Some([f64::INFINITY, 0.0, 0.0])).is_err());
+    // A pivot off the zero moves the frame's origin: o' = p - M p.
+    let o = crate::Orientation::build(&[a_axis()], &[90.0], Some([0.0, 10.0, 0.0])).unwrap();
+    assert!((o.origin[1] - 10.0).abs() < 1e-9 && (o.origin[2] + 10.0).abs() < 1e-9 && o.origin[0].abs() < 1e-9, "{:?}", o.origin);
+}
+
+#[test]
+fn rotary_caps_validate() {
+    let mut m = crate::Machine::new("mini", "Mini");
+    m.rotary = crate::RotaryCaps { positioned: true, fourth: true, simultaneous: false, tcp: false, polar: false, axes: vec![a_axis()] };
+    m.validate().unwrap();
+    assert_eq!(m.axes_label(), "3+1 (A)");
+    let mut bad = m.clone();
+    bad.rotary.axes.push(a_axis());
+    assert!(bad.validate().is_err(), "the same axis twice");
+    let mut bad = m.clone();
+    bad.rotary.simultaneous = true;
+    assert!(bad.validate().is_err(), "5 axes need two axes");
+    let mut bad = m.clone();
+    bad.rotary.axes[0].min = 50.0;
+    bad.rotary.axes[0].max = -50.0;
+    assert!(bad.validate().is_err());
+    let mut bad = m.clone();
+    bad.rotary.axes[0].name = "Q".into();
+    assert!(bad.validate().is_err());
+    let mut bad = m.clone();
+    bad.rotary.positioned = false;
+    bad.rotary.fourth = false;
+    assert!(bad.validate().is_err(), "axes without any capability");
+    let json = serde_json::to_string(&m).unwrap();
+    assert_eq!(serde_json::from_str::<crate::Machine>(&json).unwrap(), m);
+    // A machine file without the field is a 3-axis machine.
+    assert!(serde_json::from_str::<crate::Machine>(r#"{"id":"x","name":"X"}"#).unwrap().rotary.is_default());
+}
+
+fn free_axis(name: &str, direction: [f64; 3], kind: crate::RotaryKind) -> crate::RotaryAxis {
+    crate::RotaryAxis { name: name.into(), direction: crate::AxisDirection(direction), kind, endless: false, min: -360.0, max: 360.0, offset: [0.0; 3] }
+}
+
+#[test]
+fn a_machine_describes_any_chain_of_rotary_axes_freely() {
+    let s = 0.5f64.sqrt();
+    // A swivel head at 45 degrees named E, an endless table C about Z, a third axis: no fixed names, no limit of two.
+    let mut m = crate::Machine::new("odd", "Odd");
+    m.rotary = crate::RotaryCaps {
+        positioned: true,
+        fourth: true,
+        simultaneous: true,
+        tcp: true,
+        polar: true,
+        axes: vec![
+            crate::RotaryAxis { endless: true, ..free_axis("C", [0.0, 0.0, 1.0], crate::RotaryKind::Table) },
+            free_axis("A", [1.0, 0.0, 0.0], crate::RotaryKind::Table),
+            free_axis("E", [0.0, s, s], crate::RotaryKind::Head),
+        ],
+    };
+    m.validate().unwrap();
+    assert_eq!(m.axes_label(), "3+3 (C, A, E)");
+    let json = serde_json::to_string(&m).unwrap();
+    assert_eq!(serde_json::from_str::<crate::Machine>(&json).unwrap(), m);
+    // The direction is also read as a word, and in a file a vector is three numbers.
+    let a: crate::RotaryAxis = serde_json::from_str(r#"{"name":"B","direction":"-y"}"#).unwrap();
+    assert_eq!(a.direction, crate::AxisDirection::NEG_Y);
+    let a: crate::RotaryAxis = serde_json::from_str(r#"{"name":"B","direction":[0,3,4]}"#).unwrap();
+    assert!((a.direction.vector()[1] - 0.6).abs() < 1e-12 && (a.direction.vector()[2] - 0.8).abs() < 1e-12);
+    assert!(serde_json::from_str::<crate::RotaryAxis>(r#"{"name":"B","direction":"up"}"#).is_err());
+    // Names are single letters that no other word uses; a head axis cannot come before a table axis; no direction without length.
+    for (what, edit) in [
+        ("X", (|m: &mut crate::Machine| m.rotary.axes[1].name = "X".into()) as fn(&mut crate::Machine)),
+        ("two letters", |m| m.rotary.axes[1].name = "AB".into()),
+        ("a twin", |m| m.rotary.axes[1].name = "C".into()),
+        ("no direction", |m| m.rotary.axes[1].direction = crate::AxisDirection([0.0; 3])),
+        ("head first", |m| m.rotary.axes.swap(0, 2)),
+        ("nan", |m| m.rotary.axes[1].offset[0] = f64::NAN),
+        ("too many", |m| {
+            for _ in 0..crate::MAX_ROTARY_AXES {
+                let n = m.rotary.axes.len();
+                m.rotary.axes.push(free_axis(&["U", "V", "W", "B", "H", "K"][n % 6], [0.0, 1.0, 0.0], crate::RotaryKind::Head));
+            }
+        }),
+    ] {
+        let mut bad = m.clone();
+        edit(&mut bad);
+        assert!(bad.validate().is_err(), "{what} must be refused");
+    }
+}
+
+#[test]
+fn an_orientation_of_three_axes_writes_its_own_letters_and_reads_back() {
+    let s = 0.5f64.sqrt();
+    let axes = vec![
+        crate::RotaryAxis { endless: true, ..free_axis("C", [0.0, 0.0, 1.0], crate::RotaryKind::Table) },
+        free_axis("A", [1.0, 0.0, 0.0], crate::RotaryKind::Table),
+        free_axis("E", [0.0, s, s], crate::RotaryKind::Head),
+    ];
+    let tilt = crate::Orientation::build(&axes, &[400.0, -30.0, 10.0], None).unwrap();
+    let mut p = tilted_program();
+    p.operations[1].orientation = Some(tilt);
+    let text = emit(&p, &rotary_post()).unwrap();
+    // Each turning axis is written with its own letter; the endless C goes beyond a turn untouched.
+    assert!(text.lines().any(|l| l == "G0 C400 A-30 E10"), "{text}");
+    assert!(text.lines().any(|l| l == "G0 C0 A0 E0"), "{text}");
+    let rb = readback(&text, &p, &rotary_post()).unwrap();
+    assert!(rb.within(), "{rb:?}");
+    let wrong = text.replacen("G0 C400 A-30 E10", "G0 C400 A-30 E11", 1);
+    assert!(!readback(&wrong, &p, &rotary_post()).unwrap().within());
+    // A template names an axis by its letter.
+    let post = Post { rotary: Some(crate::RotaryPost { position: vec!["G0 {e} {c}".into()], ..crate::RotaryPost::rs274() }), ..Post::rs274() };
+    let text = emit(&p, &post).unwrap();
+    assert!(text.lines().any(|l| l == "G0 E10 C400"), "{text}");
 }

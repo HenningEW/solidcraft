@@ -279,7 +279,8 @@ impl Sim {
                 } else {
                     incomplete = true;
                 }
-            } else if let (Some((frame, _)), Some(tool)) = (&inputs, tool) {
+            } else if let (Some((frame, _)), Some(tool), true) = (&inputs, tool, op["tilt"].is_null()) {
+                // A tilted (3+2) operation is drawn but its material removal is not simulated: the material stays incomplete.
                 let work = points.iter().map(|p| {
                     let w = frame.to_work([p[0], p[1], p[2]]);
                     [w[0], w[1], w[2], p[3]]

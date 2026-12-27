@@ -35,7 +35,7 @@ fn edge_direction(s: &Session, e: &CamEdgeRef) -> std::result::Result<Vec3, Stri
 }
 
 /// The outward normal of a planar face.
-fn face_normal(s: &Session, f: &CamFaceRef) -> std::result::Result<Vec3, String> {
+pub(super) fn face_normal(s: &Session, f: &CamFaceRef) -> std::result::Result<Vec3, String> {
     let state = s.model.state();
     let body = state.body(&f.body).ok_or_else(|| format!("body `{}` is gone", f.body))?;
     let (index, ..) = solidcraft_doc::naming::face_on_body(body, &f.name, f.at_vec()).ok_or_else(|| format!("its face on `{}` is gone", f.body))?;
@@ -128,7 +128,7 @@ fn edge_pick(s: &Session, cmd: &str, v: &Value) -> Result<CamEdgeRef> {
     Ok(CamEdgeRef { body, name, at: [at.x, at.y, at.z] })
 }
 
-fn face_pick(s: &Session, cmd: &str, v: &Value) -> Result<CamFaceRef> {
+pub(super) fn face_pick(s: &Session, cmd: &str, v: &Value) -> Result<CamFaceRef> {
     let body = body_param(cmd, v)?.to_owned();
     let at = point_param(cmd, v)?;
     let state = s.model.state();

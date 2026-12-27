@@ -29,6 +29,10 @@ pub struct PostInfo {
     pub lathe: bool,
     /// Decimals of a feed per revolution (`feedDecimals`, 1 to 5, default 4), for the read-back of a lathe post.
     pub feed_decimals: u8,
+    /// The script defines `onOrientation`: it can set rotary axes for a tilted work plane (3+2).
+    pub orientation_event: bool,
+    /// The angles appear in the code as axis words (`A90`), so the read-back can check them (`angleWords`, default true).
+    pub angle_words: bool,
 }
 
 fn bad<T>(why: impl Into<String>) -> Result<T, CamError> {
@@ -127,6 +131,12 @@ impl PostInfo {
             Some(v) => whole(v, "feedDecimals", 1, 5)? as u8,
             None => 4,
         };
-        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, feed_decimals })
+        let orientation_event = events.and_then(|e| e.get("onOrientation")).and_then(Value::as_bool).unwrap_or(false);
+        let angle_words = match get("angleWords") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return bad("`angleWords` must be true or false"),
+        };
+        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, feed_decimals, orientation_event, angle_words })
     }
 }

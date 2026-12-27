@@ -280,6 +280,7 @@ pub use joints::reach_preview;
 pub use machining::{DesignMaterial, design_material, face_heights, setup_material};
 pub use machining_orient::{Axes as OrientationAxes, orientation_axes};
 pub use machining_heights::{PlannedHeights, planned_heights};
+pub use machining_tilt::orientation_from_face;
 pub use machining_holes::hole_selection;
 pub use machining_rough::planned_rough;
 #[cfg(any(test, feature = "test-support"))]
@@ -369,6 +370,7 @@ mod machining_materials;
 mod machining_posts;
 mod machining_rough;
 mod machining_thread;
+mod machining_tilt;
 mod machining_turn;
 mod machining_turn_driven;
 mod machining_turn_more;
@@ -1061,6 +1063,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(machining_machines::COMMANDS.iter());
     v.extend(machining_materials::COMMANDS.iter());
     v.extend(machining_posts::COMMANDS.iter());
+    v.extend(machining_tilt::COMMANDS.iter());
     v.extend(machining_turn::COMMANDS.iter());
     v.extend(machining_turn_ops::COMMANDS.iter());
     v.extend(machining_turn_driven::COMMANDS.iter());
