@@ -4,6 +4,17 @@
 // Everything a machinist is likely to change is either in `post.properties` below (the user can
 // override those per job) or in one short function that says what it does. The API is described
 // in the README of the machining-js crate.
+//
+// ROTARY AXES (3+2): `onOrientation` turns the axes the machine lists (any names) as axis words, after a safe
+// retract, and the program end turns every axis that is still tilted back to 0 (Z is cleared first).
+// TCP (property `tcp`, default OFF): a tilted plane is written with the tool-tip-following code `tcpCode`
+// (default G43.4 H<tool>), cancelled with G49 before the next turn, tool change and the program end.
+// !!! UNCHECKED !!! No LinuxCNC documentation for it was at hand. To the maker's knowledge a stock LinuxCNC
+// does its tip following in the kinematics module of the machine's configuration (and not with a G code of
+// its own), so the code is a property: set `tcpCode` to what the machine's configuration takes. Nothing
+// here was run on a machine; Henning checks it in the air, spindle off. Also unchecked: the moves are still
+// the host's tilted-plane coordinates; a tip-following mode reads X Y Z in the part's frame. Do not cut
+// with `tcp` on before that is clear. The post only refuses `tcp` for a machine that does not list TCP.
 
 const post = {
   name: "LinuxCNC",
@@ -17,6 +28,11 @@ const post = {
     // Before the rotary axes turn for a tilted operation (3+2): "g53z" retracts Z to the machine's Z zero
     // (G53 G0 Z0), "none" writes nothing (a safe place is up to the program).
     rotaryRetract: "g53z",
+    // TCP for a tilted plane (see the head of the file): UNCHECKED, so OFF. Needs a machine that lists TCP
+    // (`program.machine.rotary.tcp`); with another machine the program is refused.
+    tcp: false,
+    // The code that switches it on (written with H<tool>): G or M followed by a number, e.g. G43.4.
+    tcpCode: "G43.4",
     // G43 H<tool>: apply the tool length from the tool table after a tool change.
     toolLengthComp: true,
     // What to do after the last operation: "none", or "g53z" (retract Z to the machine's Z
@@ -31,6 +47,11 @@ const post = {
 const motion = modal("G");
 const axis = { x: modal("X"), y: modal("Y"), z: modal("Z") };
 const feed = modal("F", { decimals: 1 });
+
+// The rotary axes that are turned out of the setup's plane, by name -> degrees; the tool in use; TCP on.
+let tilted = {};
+let currentTool = null;
+let tcpOn = false;
 
 // One G0/G1 block with the axes that changed (`xy` for X and Y, `withZ` for Z); nothing if none
 // changed. Written without helpers on purpose: it runs once per move.
@@ -82,6 +103,15 @@ function onCycle(c) {
 }
 
 function onProgramStart(program) {
+  tilted = {};
+  currentTool = null;
+  tcpOn = false;
+  const tcp = property("tcp");
+  if (tcp !== true && tcp !== false) error("tcp must be true or false, not " + tcp);
+  const code = property("tcpCode");
+  if (typeof code !== "string" || !/^[GM][0-9]{1,3}(\.[0-9])?$/.test(code)) error("tcpCode must be a G or M code such as G43.4, not " + code);
+  const machineTcp = !!(program.machine && program.machine.rotary && program.machine.rotary.tcp === true);
+  if (tcp && !machineTcp) error("tcp is switched on in the post, but the machine does not list TCP (tool centre point control)");
   comment(program.name);
   if (program.comment) comment(program.comment);
   // Plane XY, millimetres, no cutter or length compensation, cancel canned cycles, absolute
@@ -96,6 +126,8 @@ function onOperationStart(op) {
 
 function onToolChange(tool) {
   block("M5");
+  cancelTcp();
+  currentTool = tool;
   block("T" + tool.number, "M6");
   if (property("toolLengthComp")) block("G43", "H" + tool.number);
 }
@@ -177,13 +209,40 @@ function onCompensation(c) {
 // circle when it turns: SolidCraft does not check that. Written as axis words, so the read-back checks them.
 function onOrientation(o) {
   closeCycle();
+  if (!o || !Array.isArray(o.changes)) error("onOrientation needs the host's changes list");
+  const wasTcp = tcpOn;
+  cancelTcp();
   if (property("rotaryRetract") === "g53z") block("G53", "G0", "Z0");
-  block("G0", ...o.changes.map(function (a) { return a.axis + fmt(a.degrees, { decimals: 3 }); }));
+  turnAxes(o.changes);
+  if (!o.reset && property("tcp")) {
+    if (currentTool === null) error("TCP needs a tool before the axes turn");
+    block(property("tcpCode"), "H" + currentTool.number);
+    tcpOn = true;
+  } else if (wasTcp && property("toolLengthComp") && currentTool !== null) {
+    block("G43", "H" + currentTool.number);
+  }
   // The controller's position is unchanged in X, Y and Z, but the next move states every axis.
   motion.reset();
   axis.x.reset();
   axis.y.reset();
   axis.z.reset();
+}
+
+// G49 ends the tip following (and the tool length with it); the caller writes G43 again where it is wanted.
+function cancelTcp() {
+  if (!tcpOn) return;
+  block("G49");
+  tcpOn = false;
+}
+
+// The axis words of one turn; remembers what is still turned.
+function turnAxes(changes) {
+  const words = changes.map(function (a) {
+    if (typeof a.axis !== "string" || typeof a.degrees !== "number" || !isFinite(a.degrees)) error("a rotation needs an axis name and an angle in degrees");
+    if (a.degrees === 0) delete tilted[a.axis]; else tilted[a.axis] = a.degrees;
+    return a.axis + fmt(a.degrees, { decimals: 3 });
+  });
+  if (words.length > 0) block.apply(null, ["G0"].concat(words));
 }
 
 function onOperationEnd() {
@@ -192,8 +251,14 @@ function onOperationEnd() {
 
 function onProgramEnd() {
   block("M5");
+  cancelTcp();
   const end = property("endMove");
-  if (end === "g53z") block("G53", "G0", "Z0");
-  else if (end !== "none") error("endMove must be none or g53z, not " + end);
+  if (end !== "g53z" && end !== "none") error("endMove must be none or g53z, not " + end);
+  const open = Object.keys(tilted);
+  // Clear in Z first, only then turn the axes that are still tilted back to 0 (the host does not do it
+  // after the last operation). A Z retract is written for that even with endMove "none", unless
+  // rotaryRetract is "none" too.
+  if (end === "g53z" || (open.length > 0 && property("rotaryRetract") === "g53z")) block("G53", "G0", "Z0");
+  if (open.length > 0) turnAxes(open.map(function (n) { return { axis: n, degrees: 0 }; }));
   block("M30");
 }
