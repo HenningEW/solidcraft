@@ -25,6 +25,28 @@ pub fn driven_setup(settings: &solidcraft_doc::machining::CamSettings) -> Option
         .find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str()) && m.lathe.driven_tools && m.lathe.c_axis))
 }
 
+/// The tab of the milling operations of the Manufacture workspace.
+pub const MILLING_TAB: &str = "CAM MILLING";
+
+/// The technology tabs of the Manufacture workspace, always shown. Each is the shared sections ([`setup_section`],
+/// [`simulation_section`], [`output_section`], [`tools_section`]) around its own operation sections. Simultaneous
+/// machining, cutting and printing are added here when they exist.
+pub const TECHNOLOGY_TABS: &[&str] = &[MILLING_TAB, TURNING_TAB];
+
+/// The sections every technology tab shares, defined once: setup, simulation, output and tools.
+const fn setup_section(tab: &'static str) -> Section {
+    Section { tab, panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] }
+}
+const fn simulation_section(tab: &'static str) -> Section {
+    Section { tab, panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] }
+}
+const fn output_section(tab: &'static str) -> Section {
+    Section { tab, panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] }
+}
+const fn tools_section(tab: &'static str) -> Section {
+    Section { tab, panel: "TOOLS", promoted: 3, ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"] }
+}
+
 pub struct Section {
     pub tab: &'static str,
     pub panel: &'static str,
@@ -71,39 +93,30 @@ pub const SECTIONS: &[Section] = &[
             "drawing.view.flat_pattern",
         ],
     },
-    Section { tab: "CAM MILLING", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
+    setup_section(MILLING_TAB),
     Section {
-        tab: "CAM MILLING",
+        tab: MILLING_TAB,
         panel: "2D",
         promoted: 6,
         ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.chamfer"],
     },
-    Section { tab: "CAM MILLING", panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
-    Section { tab: "CAM MILLING", panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] },
-    Section { tab: "CAM MILLING", panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] },
+    Section { tab: MILLING_TAB, panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
+    simulation_section(MILLING_TAB),
+    output_section(MILLING_TAB),
+    tools_section(MILLING_TAB),
+    // Every technology tab is built the same way, left to right: setup, operations, simulation, output, tools. Only the
+    // operation sections are listed per technology; the others are the shared ones above.
+    setup_section(TURNING_TAB),
     Section {
-        tab: "CAM MILLING",
-        panel: "TOOLS",
-        promoted: 3,
-        ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
-    },
-    // The turning tab follows the milling tab, left to right: setup, operations, simulation, output, tools.
-    Section { tab: "CAM TURNING", panel: "SETUP", promoted: 1, ids: &["ui.manufacture.setup"] },
-    Section {
-        tab: "CAM TURNING",
+        tab: TURNING_TAB,
         panel: "TURNING",
         promoted: 5,
         ids: &["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_rough", "ui.manufacture.op.turn_finish", "ui.manufacture.op.turn_groove", "ui.manufacture.op.turn_part"],
     },
-    Section { tab: "CAM TURNING", panel: "HOLES", promoted: 3, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread", "ui.manufacture.op.turn_driven"] },
-    Section { tab: "CAM TURNING", panel: "SIMULATION", promoted: 1, ids: &["ui.manufacture.simulate"] },
-    Section { tab: "CAM TURNING", panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] },
-    Section {
-        tab: "CAM TURNING",
-        panel: "TOOLS",
-        promoted: 3,
-        ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"],
-    },
+    Section { tab: TURNING_TAB, panel: "HOLES", promoted: 3, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread", "ui.manufacture.op.turn_driven"] },
+    simulation_section(TURNING_TAB),
+    output_section(TURNING_TAB),
+    tools_section(TURNING_TAB),
     Section {
         tab: "DRAWING LAYOUT",
         panel: "ARRANGE",
@@ -960,7 +973,7 @@ mod tests {
         settings.setups[3].machine = Some("other".into());
         assert!(driven_setup(&settings).is_none(), "a copy of another machine than the setup's own is not its machine");
         assert_eq!(panels(TURNING_TAB), ["SETUP", "TURNING", "HOLES", "SIMULATION", "OUTPUT", "TOOLS"]);
-        assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert_eq!(panels(MILLING_TAB), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
         let mut session = crate::Session::default();
         for id in ["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_part", "ui.manufacture.op.turn_driven"] {
             let spec = crate::find_command(id).expect(id);
@@ -972,6 +985,21 @@ mod tests {
         assert!((crate::find_command("ui.manufacture.op.turn_driven").expect("driven").enabled)(&session).is_err(), "driven tools need a live tool and a C axis");
         session.doc_mut().machining.setups.push(setup("Live", Some(("live", true, true))));
         assert!((crate::find_command("ui.manufacture.op.turn_driven").expect("driven").enabled)(&session).is_ok());
+    }
+
+    #[test]
+    fn the_shared_sections_are_the_same_in_every_technology_tab() {
+        let shared = |tab: &str| -> Vec<(&'static str, usize, &'static [&'static str])> {
+            SECTIONS.iter().filter(|s| s.tab == tab && ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"].contains(&s.panel)).map(|s| (s.panel, s.promoted, s.ids)).collect()
+        };
+        let first = shared(TECHNOLOGY_TABS[0]);
+        assert_eq!(first.iter().map(|s| s.0).collect::<Vec<_>>(), ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"]);
+        for tab in TECHNOLOGY_TABS {
+            assert_eq!(shared(tab), first, "{tab}");
+            let panels = panels(tab);
+            assert_eq!(panels.first(), Some(&"SETUP"), "{tab}");
+            assert_eq!(&panels[panels.len() - 3..], ["SIMULATION", "OUTPUT", "TOOLS"], "{tab}");
+        }
     }
 
     #[test]
