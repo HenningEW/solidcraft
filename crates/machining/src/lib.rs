@@ -47,6 +47,7 @@ mod passes;
 mod path;
 mod piece;
 mod planner;
+pub mod polar;
 mod post;
 mod program;
 mod readback;
