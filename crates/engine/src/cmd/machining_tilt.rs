@@ -450,10 +450,10 @@ mod tests {
         // Nothing before the first turn mentions an angle word: the upright operation is unchanged.
         assert!(!all[..angle_lines[0]].iter().any(|l| l.split_whitespace().any(|w| w.starts_with('A') && w.len() > 1 && w[1..].chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.'))), "{code}");
         assert_eq!(posted["readback"]["within"], json!(true), "{posted}");
-        // The shown toolpath of the tilted operation says how it is tilted and that it is not simulated.
+        // The shown toolpath of the tilted operation says how it is tilted and that its material removal is simulated (with the tilted tool axis).
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
         assert!(shown["operations"][0]["tilt"].is_null() && shown["operations"][2]["tilt"].is_null(), "{shown}");
-        assert_eq!(shown["operations"][1]["tilt"]["simulated"], json!(false), "{shown}");
+        assert_eq!(shown["operations"][1]["tilt"]["simulated"], json!(true), "{shown}");
         assert!((shown["operations"][1]["tilt"]["angles"][0]["degrees"].as_f64().unwrap() + 90.0).abs() < 1e-9, "{shown}");
         // An upright program through the same machine has no angle words at all.
         run(&mut s, "machining.setup", json!({"name": "Flat", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
@@ -472,7 +472,7 @@ mod tests {
         assert!(first["error"].is_null(), "{first}");
         run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1, "orientation": null}));
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
-        assert_eq!(shown["operations"][0]["tilt"]["simulated"], json!(false), "{shown}");
+        assert_eq!(shown["operations"][0]["tilt"]["simulated"], json!(true), "{shown}");
         assert!(shown["operations"][1]["tilt"].is_null(), "{shown}");
         let err = s.execute("machining.op.contour", &json!({"setup": "Top", "name": "Far", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28]], "side": "on", "bottom": -1, "orientation": {"angles": {"A": 150}}})).unwrap_err().to_string();
         assert!(err.contains('A') && (err.contains("travel") || err.contains("limit")), "{err}");

@@ -80,6 +80,9 @@ pub(crate) struct PlanOp {
     pub points: Vec<[f64; 4]>,
     /// Indices of the points that end a program line.
     pub marks: Vec<usize>,
+    /// The tool axis from the tip toward the holder in work coordinates: `(0, 0, 1)` for an upright operation, the
+    /// tilted plane's Z' for a 3+2 operation.
+    pub axis: [f64; 3],
 }
 
 /// Everything the simulation needs: the stock, the operations in program order (hidden ones too: they cut), the part.
@@ -426,7 +429,7 @@ impl Machine {
                 Some(if i < a || p[3] <= 0.0 { Move::Rapid { to } } else { Move::Feed { to, feed: p[3] } })
             })
             .collect();
-        let report = self.grid.apply_path(&Toolpath { moves }, &op.tool);
+        let report = self.grid.apply_path_axis(&Toolpath { moves }, &op.tool, op.axis);
         if !count {
             return;
         }
@@ -492,12 +495,22 @@ impl Machine {
                     let last = ((x1 - min[0]) / cell).round().max(0.0) as usize;
                     let row = ((y0 - min[1]) / cell).round().max(0.0) as usize;
                     // Runs of columns of one class are one quad; a gouge is a patch on the part, column by column.
+                    // Only the top of a column's highest piece is compared with the part: the floor of a groove or pocket under
+                    // material left above it (a side cut of a tilted operation) is not a surface the part's heights speak of.
+                    let class_of = |ix: usize| {
+                        let centre = (min[0] + (ix as f64 + 0.5) * cell, min[1] + (row as f64 + 0.5) * cell);
+                        if self.grid.top_at(centre.0, centre.1).is_some_and(|top| (top - z).abs() < 2e-3) {
+                            heights.classify(ix, row, z, tol)
+                        } else {
+                            (Class::Stock, z)
+                        }
+                    };
                     let mut ix = first;
                     while ix < last {
-                        let (class, shown) = heights.classify(ix, row, z, tol);
+                        let (class, shown) = class_of(ix);
                         let mut end = ix + 1;
                         if class != Class::Gouge {
-                            while end < last && heights.classify(end, row, z, tol).0 == class {
+                            while end < last && class_of(end).0 == class {
                                 end += 1;
                             }
                         }
@@ -801,7 +814,7 @@ mod tests {
     fn plan(points: Vec<[f64; 4]>, cell: f64, model: Vec<[[f64; 3]; 3]>) -> Arc<Plan> {
         let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let marks = (0..points.len()).collect();
-        Arc::new(Plan { frame, stock: ([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]), cell, ops: vec![PlanOp { tool: tool(6.0), points, marks }], model })
+        Arc::new(Plan { frame, stock: ([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]), cell, ops: vec![PlanOp { tool: tool(6.0), points, marks, axis: [0.0, 0.0, 1.0] }], model })
     }
 
     /// The cell: 0.4 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so
@@ -836,6 +849,38 @@ mod tests {
         // The plunge goes down in the air above the stock's top face (z = 10) into the stock, the first move only positions.
         assert!(!mesh.quads.is_empty());
         assert!(mesh.quads.iter().all(|q| q.class == Class::Stock));
+    }
+
+    /// A tool lying along +Y (a 3+2 operation tilted by 90 degrees) moved along x cuts a groove whose section is the circle:
+    /// from its tip at y = -5 it reaches y = 15, so 15 mm of the block are cut: (2 r L + π r²) · 15 = (6 · 12 + 28.274) · 15.
+    #[test]
+    fn manufacture_material_a_tilted_operation_cuts_with_its_tilted_axis() {
+        let points = vec![[4.0, -5.0, 5.0, 0.0], [4.0, -5.0, 5.0, 300.0], [16.0, -5.0, 5.0, 600.0]];
+        let mut p = (*plan(points, 0.1, Vec::new())).clone();
+        p.ops[0].axis = [0.0, 1.0, 0.0];
+        let mut m = Machine::new(Arc::new(p)).expect("machine");
+        let total = m.plan.total();
+        let _ = m.show(total);
+        let expected = (6.0 * 12.0 + std::f64::consts::PI * 9.0) * 15.0;
+        let removed = 20.0 * 20.0 * 10.0 - m.grid.volume();
+        assert!((removed - expected).abs() / expected < 0.02, "removed {removed}, expected {expected}");
+    }
+
+    /// The floor of a groove cut sideways under material that is left above it is not a gouge: the part's height over the
+    /// column is that of the material above (z = 10), the groove's floor lies at z = 2, and only the top of the highest piece
+    /// of a column is compared with the part.
+    #[test]
+    fn manufacture_material_a_side_groove_under_a_roof_is_no_gouge() {
+        let points = vec![[4.0, -5.0, 5.0, 0.0], [4.0, -5.0, 5.0, 300.0], [16.0, -5.0, 5.0, 600.0]];
+        let roof = vec![[[0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0]], [[0.0, 0.0, 10.0], [20.0, 20.0, 10.0], [0.0, 20.0, 10.0]]];
+        let mut p = (*plan(points, 0.1, roof)).clone();
+        p.ops[0].axis = [0.0, 1.0, 0.0];
+        let mut m = Machine::new(Arc::new(p)).expect("machine");
+        let total = m.plan.total();
+        let mesh = m.show(total);
+        assert!(!mesh.quads.is_empty());
+        assert!(mesh.quads.iter().all(|q| q.class != Class::Gouge), "a groove floor under the stock's top is no gouge");
+        assert!(mesh.quads.iter().any(|q| q.class == Class::OnSize), "the stock's top still is compared");
     }
 
     /// Going back to an earlier position through a checkpoint gives the very same material as a run from the start.
@@ -918,7 +963,7 @@ mod tests {
     fn manufacture_material_operations_cut_in_order() {
         let mut p = (*plan(slot_points(6.0), 0.1, Vec::new())).clone();
         let down = vec![[10.0, 10.0, 20.0, 0.0], [10.0, 10.0, 6.0, 0.0], [10.0, 10.0, 20.0, 0.0]];
-        p.ops.push(PlanOp { tool: tool(2.0), marks: (0..3).collect(), points: down.clone() });
+        p.ops.push(PlanOp { tool: tool(2.0), marks: (0..3).collect(), points: down.clone(), axis: [0.0, 0.0, 1.0] });
         let mut with_first = Machine::new(Arc::new(p.clone())).expect("machine");
         while with_first.work(None).is_some() {}
         assert_eq!(with_first.totals().rapid_lines, 0, "{:?}", with_first.totals());

@@ -2776,7 +2776,7 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut done = Done::default();
     let last_rough = setup.operations.iter().rposition(|op| matches!(op, CamOperation::Rough { .. })).unwrap_or(0);
     let want_sim = bool_(p, "sim").unwrap_or(false);
-    let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath, WorkFrame)> = Vec::new();
+    let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath, WorkFrame, Option<solidcraft_machining::Orientation>)> = Vec::new();
     for (i, op) in setup.operations.iter().enumerate() {
         match build_path(s, &setup, op, &done) {
             Ok(built) => {
@@ -2812,17 +2812,24 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                     shown["turn"] = turn;
                 }
                 if let Some(o) = &orientation {
+                    // A lathe setup's material is the body of revolution of `machining.turn.simulate`: milling off the axis is not in it.
+                    let lathe = setup.operations.iter().any(CamOperation::is_turning);
                     shown["tilt"] = json!({
                         "angles": o.axes.iter().map(|a| json!({"axis": a.name, "degrees": a.degrees})).collect::<Vec<_>>(),
                         "tool_axis": o.tool_axis, "pivot": o.pivot,
-                        "simulated": false, "note": "tilted plane: shown in the view, the material removal of this operation is not simulated",
+                        "simulated": !lathe,
+                        "note": if lathe {
+                            "tilted plane: shown in the view, the material removal of this operation is not simulated in a setup that turns"
+                        } else {
+                            "tilted plane: the material removal is simulated with the tool axis `tool_axis` (setup coordinates); the view and the path are in model coordinates"
+                        },
                     });
                 }
                 if let Some(note) = note {
                     shown["thinning"] = json!(note);
                 }
                 if want_sim {
-                    sim_paths.push((operations.len(), path, frame));
+                    sim_paths.push((operations.len(), path, frame, orientation));
                 }
                 operations.push(shown);
             }
@@ -2832,11 +2839,14 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // The simulation follows the program as posted: each operation rises to the next one's clearance first.
     let heights: Vec<Option<f64>> = sim_paths
         .iter()
-        .map(|(at, path, _)| if setup.operations.get(*at).is_some_and(CamOperation::is_turning) { None } else { path.start_height() })
+        .map(|(at, path, _, _)| if setup.operations.get(*at).is_some_and(CamOperation::is_turning) { None } else { path.start_height() })
         .collect();
-    for (k, (at, path, op_frame)) in sim_paths.iter_mut().enumerate() {
+    let planes: Vec<Option<solidcraft_machining::Orientation>> = sim_paths.iter().map(|(_, _, _, o)| o.clone()).collect();
+    for (k, (at, path, op_frame, _)) in sim_paths.iter_mut().enumerate() {
         let turning = setup.operations.get(*at).is_some_and(CamOperation::is_turning);
-        if let (Some(Some(height)), false) = (heights.get(k + 1), turning) {
+        // The rise to the next operation's clearance is along this operation's own axis: only when the next one works in the same plane.
+        let same_plane = planes.get(k) == planes.get(k + 1);
+        if let (Some(Some(height)), false, true) = (heights.get(k + 1), turning, same_plane) {
             path.rise_to(*height);
         }
         let (points, marks, lines) = sim_path(op_frame, path, MAX_SHOWN_POINTS);

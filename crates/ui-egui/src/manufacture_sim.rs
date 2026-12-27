@@ -88,6 +88,8 @@ pub(crate) struct SimOp {
     pub radius: f64,
     /// How long the cutting edge is (mm), as far as the cutter is drawn.
     pub length: f64,
+    /// The cutter's axis from the tip toward the holder in model coordinates: `(0, 0, 1)` upright, tilted for a 3+2 operation.
+    pub axis: [f64; 3],
     /// `[x, y, z, feed]` in model coordinates; feed 0 is a rapid move.
     pub points: Vec<[f64; 4]>,
     /// The time (s) at which each point is reached, from the start of the whole simulation.
@@ -245,6 +247,12 @@ impl Sim {
             let marks: Vec<usize> = serde_json::from_value(op["marks"].clone()).unwrap_or_default();
             let marks: Vec<usize> = marks.into_iter().filter(|&i| i < points.len()).collect();
             let mut at = Vec::with_capacity(points.len());
+            // The cutter's axis in the model: upright unless the operation is tilted (3+2), drawn even when it cannot be simulated.
+            let work_axis = tool_axis(&op["tilt"]["tool_axis"]);
+            let axis = match (op["tilt"].is_null(), material_frame(&reply)) {
+                (false, Some(f)) => [0, 1, 2].map(|i| f.x[i] * work_axis[0] + f.y[i] * work_axis[1] + f.z[i] * work_axis[2]),
+                _ => [0.0, 0.0, 1.0],
+            };
             if is_hidden {
                 // A hidden operation still cuts, in its place in the program, without taking time.
                 at.resize(points.len(), clock);
@@ -279,13 +287,13 @@ impl Sim {
                 } else {
                     incomplete = true;
                 }
-            } else if let (Some((frame, _)), Some(tool), true) = (&inputs, tool, op["tilt"].is_null()) {
-                // A tilted (3+2) operation is drawn but its material removal is not simulated: the material stays incomplete.
+            } else if let (Some((frame, _)), Some(tool)) = (&inputs, tool) {
+                // A tilted (3+2) operation cuts with its tilted tool axis (setup coordinates, as the points are in work coordinates).
                 let work = points.iter().map(|p| {
                     let w = frame.to_work([p[0], p[1], p[2]]);
                     [w[0], w[1], w[2], p[3]]
                 });
-                plan_ops.push(mat::PlanOp { tool, points: work.collect(), marks: marks.clone() });
+                plan_ops.push(mat::PlanOp { tool, points: work.collect(), marks: marks.clone(), axis: work_axis });
                 plan_times.push(at.clone());
             } else {
                 incomplete = true;
@@ -295,7 +303,7 @@ impl Sim {
             }
             let usual = usual_feed(&points);
             let lines = op["lines"].as_u64().map_or(marks.len(), |n| n as usize);
-            ops.push(SimOp { name, radius, length, points, at, usual, marks, lines, outline: None });
+            ops.push(SimOp { name, radius, length, axis, points, at, usual, marks, lines, outline: None });
         }
         if ops.is_empty() {
             return Err("no toolpath".into());
@@ -391,6 +399,14 @@ impl Sim {
         let op = self.ops.iter().rev().find(|op| op.at.first().is_some_and(|t| *t <= self.time)).or(self.ops.first())?;
         self.reached(op).1.map(|p| (op, p))
     }
+}
+
+/// The unit tool axis of an operation's `tilt` (setup coordinates); upright when it has none or it is not a direction.
+fn tool_axis(v: &serde_json::Value) -> [f64; 3] {
+    let up = [0.0, 0.0, 1.0];
+    let Ok(a) = serde_json::from_value::<[f64; 3]>(v.clone()) else { return up };
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    if a.iter().all(|x| x.is_finite()) && l > 1e-9 { a.map(|x| x / l) } else { up }
 }
 
 /// The work frame and the stock box (work coordinates) of a `machining.toolpaths` reply with `sim`.
@@ -872,7 +888,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     if let Some((op, at)) = cutter {
         match &op.outline {
             Some(outline) => paint_turn_cutter(painter, proj, at, outline, &t),
-            None => paint_cutter(painter, proj, at, op.radius, op.length, t.sel_edge),
+            None => paint_cutter(painter, proj, at, op.axis, op.radius, op.length, t.sel_edge),
         }
     }
 }
@@ -969,17 +985,26 @@ fn paint_turn_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: 
     }
 }
 
-/// The cutter as a cylinder of its own size: the end that cuts filled, the flank as lines.
-fn paint_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], radius: f64, length: f64, colour: Color32) {
-    let ring = |z: f64| -> Vec<Pos2> {
+/// The cutter as a cylinder of its own size along `axis` (from the tip toward the holder): the end that cuts filled, the flank as lines.
+fn paint_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64; 3], axis: [f64; 3], radius: f64, length: f64, colour: Color32) {
+    // Two directions across the axis (the plain x and y when it is upright).
+    let flat = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt();
+    let (u, v) = if flat < 1e-9 {
+        ([1.0, 0.0, 0.0], [0.0, axis[2].signum(), 0.0])
+    } else {
+        let u = [-axis[1] / flat, axis[0] / flat, 0.0];
+        (u, [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]])
+    };
+    let ring = |along: f64| -> Vec<Pos2> {
         (0..32)
             .filter_map(|i| {
                 let a = f64::from(i) / 32.0 * std::f64::consts::TAU;
-                proj.on_screen_at([at[0] + radius * a.cos(), at[1] + radius * a.sin(), z])
+                let (c, s) = (radius * a.cos(), radius * a.sin());
+                proj.on_screen_at([0, 1, 2].map(|k| at[k] + c * u[k] + s * v[k] + along * axis[k]))
             })
             .collect()
     };
-    let (foot, head) = (ring(at[2]), ring(at[2] + length));
+    let (foot, head) = (ring(0.0), ring(length));
     if foot.len() < 32 || head.len() < 32 {
         return;
     }
@@ -1149,6 +1174,38 @@ mod tests {
         assert_eq!(FeedClass::of(&up, &[0.0, 0.0, -2.0, 600.0], 600.0), FeedClass::Normal);
     }
 
+    /// A 3+2 operation (the A table turned to -90 degrees on a machine with one rotary axis) is simulated with the tool axis
+    /// the engine reports: the material is complete, the cutter is drawn along that axis (+Y: the tool's +Z turned about +X
+    /// by -90 degrees), and the retract lies farther out along it than the cut; the upright operations keep +Z.
+    #[test]
+    fn manufacture_simulation_cuts_a_tilted_operation_with_its_axis() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10,"body_name":"Block"})).unwrap();
+        h.app.run("machining.tool.define", json!({"number":1,"diameter":6,"flute_length":20,"spindle_rpm":8000,"feed":600,"plunge_feed":200,"stepdown":1})).unwrap();
+        h.app
+            .run("machining.machines.save", json!({"id":"mini","name":"Minimill","post":"linuxcnc","rotary":{"positioned":true,"fourth":true,"axes":[{"name":"A","direction":"x","kind":"table","min":-120,"max":120}]}}))
+            .unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","machine":"mini","work_origin":[0,0,10],"stock":{"min":[0,0,0],"max":[40,30,10]}})).unwrap();
+        h.app
+            .run("machining.op.contour", json!({"setup":"Top","name":"Upright","tool":1,"outer":[[2,2],[38,2],[38,28],[2,28]],"side":"on","bottom":-1,"stepdown":1}))
+            .unwrap();
+        h.app
+            .run("machining.op.contour", json!({"setup":"Top","name":"Side","tool":1,"outer":[[2,2],[38,2],[38,8],[2,8]],"side":"on","top":30,"bottom":29,"clearance":40,"retract":35,"stepdown":1,"orientation":{"angles":{"A":-90}}}))
+            .unwrap();
+        let sim = Sim::build(&mut h.app, "Top").unwrap();
+        let material = sim.material.as_ref().expect("a material");
+        assert!(!material.incomplete, "the tilted operation is simulated too");
+        let side = sim.ops.iter().find(|o| o.name == "Side").expect("the tilted operation");
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-9);
+        assert!(near(side.axis, [0.0, 1.0, 0.0]), "{:?}", side.axis);
+        assert!(sim.ops.iter().filter(|o| o.name != "Side").all(|o| near(o.axis, [0.0, 0.0, 1.0])));
+        // Along the axis the retract lies farther out than the cutting points.
+        let along = |p: &[f64; 4]| p[1];
+        let cut_min = side.points.iter().filter(|p| p[3] > 0.0).map(along).fold(f64::INFINITY, f64::min);
+        let far = side.points.iter().map(along).fold(f64::NEG_INFINITY, f64::max);
+        assert!(far > cut_min + 1.0, "retract {far} vs cut {cut_min}");
+    }
+
     /// The legend lists at most six feeds and counts the rest; the markers are thinned above the limit.
     #[test]
     fn manufacture_simulation_legend_and_marker_limit() {
@@ -1158,6 +1215,7 @@ mod tests {
             name: "R".into(),
             radius: 3.0,
             length: 10.0,
+            axis: [0.0, 0.0, 1.0],
             points,
             at: (0..n).map(|i| i as f64).collect(),
             usual: 600.0,
