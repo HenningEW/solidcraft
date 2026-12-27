@@ -47,7 +47,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec::new("machining.tool.remove", "Remove Tool", tool_remove).icon("delete").params("number"),
     CommandSpec::new("machining.setup", "CAM Setup", setup_cmd).icon("settings").params(
-        "name?: Setup 1, Setup 2, … when omitted; work_offset?: 1…6 (G54…G59, default 1); \
+        "name?: Setup 1, Setup 2, … when omitted; work_offset?: 1…6 (the number of the zero point, default 1); \
          tool_axis?: [x,y,z] (programmed +Z, default [0,0,1]); \
          x_axis?: [x,y,z] (programmed +X, square to the tool axis; omitted, derived); \
          default_orientation?: the tilted plane (3+2) the milling operations without their own `orientation` work in, same shape as an operation's `orientation`; null: none; \
@@ -68,7 +68,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
          lead_in?: none|linear|arc (default none), lead_in_size? (arc radius or line length, default 3 mm), lead_in_extension? (straight run square to \
          the contour ahead of an arc), lead_out? / lead_out_size? / lead_out_extension? (default: as the lead-in), overlap? (past the start of a closed \
-         contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (G41/G42 with D = the tool number, on during the \
+         contour); passes? (side passes, the last one on the contour, default 1), pass_step? (from one to the next; default the tool's stepover, else a quarter of its diameter), finish_allowance? (what the last pass takes; default a full step), connect_passes? (bool: from one closed pass into the next at depth), spring_passes? (the last pass again, default 0), spring_feed? (mm/min); compensation?: tool (default: SolidCraft offsets by the tool radius) | control (the machine applies the tool's offset, on during the \
          lead-in, off during the lead-out; needs a lead of at least the tool radius); edges? + body: picked body edges forming the contour, see \
          `edges: [[x,y,z]]`, with path_side?: left|right|on (the tool's side looking along the chain, default left); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom (required unless cut given); stepdown?; \
          feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through); sections? (contour and chamfer: stretches of the part's contour at another feed: [{from?, to? (mm along the contour) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope in the direction of travel), feed: {mode: absolute|percent, value}}]; the feed changes at the start of a stretch)",
@@ -148,16 +148,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&POST_CONTRACT)
         .output(output_schema_for::<PostResult>)
         .params(
-            "setup; post?: linuxcnc | grbl | mach3 | haas (JavaScript posts) | rs274 | lnc (declarative) | name of a saved post (default linuxcnc); \
+            "setup; post?: the name of a post file in the posts folder (JavaScript posts, see js_posts of `machining.list`) | rs274 (the declarative standard post) | name of a post saved on the design (default: the standard post); \
              source?: JavaScript text of a custom post (wins over `post`); properties?: {name: value} overriding the \
              post's `post.properties` defaults; program?: name (default the setup's) → \
              {format, extension, code, post, operations, work_offset, readback, thinning?: [{operation, before, after, tolerance, max_deviation, warning?}]}. A roughing operation of a setup whose machine has a lookahead or a block rate is thinned (see Machine); the code is always read back \
-             and checked against the toolpaths (the thinned ones). Turning operations are written by a lathe post only (haas-lathe, sinumerik-iso-turn: G18, G96/G97 with a speed limit, feed per revolution, G32 threads, T station and offset; property diameterProgramming, default true); the read-back also checks feed kind, thread lead and spindle state. A milling post refuses them, a lathe post refuses milling; a machine that cannot turn (or has no constant surface speed where an operation uses it) is refused.",
+             and checked against the toolpaths (the thinned ones). Turning operations are written by a lathe post only (a post for lathes, see js_posts of `machining.list`: constant surface speed with a speed limit, feed per revolution, threads, tool station and offset; property diameterProgramming, default true); the read-back also checks feed kind, thread lead and spindle state. A milling post refuses them, a lathe post refuses milling; a machine that cannot turn (or has no constant surface speed where an operation uses it) is refused.",
         ),
     CommandSpec::new("machining.toolpaths", "Show Toolpaths", toolpaths_cmd).icon("cut").noundo().params(
         "setup, sim? → {setup, operations: [{name, tool, error?, rapid: [[[x,y,z],…]], feed: [[[x,y,z],…]], cut_length, rapid_length, total_minutes, thinning?: {before, after, tolerance, max_deviation, warning?}, sim?: [[x,y,z,feed],…]}]} \
          in model coordinates, arcs as short lines, for drawing in the view; with sim the moves in order, feed 0 for a rapid, `sim_truncated` (the points stop short of the path) and the reply's `frame` {o,x,y,z} (the work zero and axes in model coordinates) and `stock` {min,max} (in work coordinates), and `marks`: [indices into `sim` of the points that end a program line \
-         (an arc is one line, its chords are not marked; approximate: counted as the standard post writes it; drilling cycles and other posts are not modelled, points are in model coordinates)], `lines`: the number of program lines of motion (G0/G1/G2/G3) of the whole operation",
+         (an arc is one line, its chords are not marked; approximate: counted as the standard post writes it; drilling cycles and other posts are not modelled, points are in model coordinates)], `lines`: the number of program lines of motion (rapid, line and arc moves) of the whole operation",
     ),
     CommandSpec::new("machining.list", "List CAM", list_cmd).icon("list").noundo().params("→ tools, setups (with operations), saved posts, engine declarative posts and the post files in the posts folder (js_posts)"),
 ];
@@ -2108,7 +2108,7 @@ fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         | CamOperation::Thread { spindle_rpm, .. } => *spindle_rpm,
         // Worked out with its path ([`Built::rpm`]).
         CamOperation::Rough { .. } => None,
-        // Constant surface speed on a lathe: the post writes G96 with the cutting speed.
+        // Constant surface speed on a lathe: the post writes the cutting speed.
         CamOperation::TurnFace { .. }
         | CamOperation::TurnRough { .. }
         | CamOperation::TurnFinish { .. }

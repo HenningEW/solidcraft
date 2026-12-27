@@ -348,7 +348,7 @@ pub(crate) fn encode(
             return Err(CamError::Unsupported(format!("machine `{}` cannot turn: its technologies do not include turning", m.name)));
         }
         if program.operations.iter().any(|op| op.lathe.is_some_and(|l| l.css.is_some())) && !m.lathe.constant_surface_speed {
-            return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed (G96)", m.name)));
+            return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed", m.name)));
         }
     }
     if let (true, Some(m)) = (program.tilts(), machine) {

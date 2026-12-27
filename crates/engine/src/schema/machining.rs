@@ -20,10 +20,10 @@ pub struct ManufactureUiResult {}
 pub struct PostParams {
     /// The setup whose operations are posted.
     pub setup: String,
-    /// A post file: its name in the posts folder (`linuxcnc` reads `linuxcnc.js`) or the
+    /// A post file: its name in the posts folder (a name reads the `.js` file of that name) or the
     /// path of a `.js` file. The file is read again on every call. The name of a post saved
-    /// on the design, or of a declarative engine post (`rs274`, `lnc`, …), also works.
-    /// Default: the post of the setup, else of the setup's machine, else `linuxcnc`.
+    /// on the design, or of a declarative engine post (`rs274`), also works.
+    /// Default: the post of the setup, else of the setup's machine, else the standard post.
     #[serde(default)]
     pub post: Option<String>,
     /// The folder the post is read from. Default: `posts` in the user's settings folder.
@@ -140,7 +140,7 @@ pub struct MachinesSaveParams {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
-    /// The post file's name (`linuxcnc`), used for the machine's G-code.
+    /// The post file's name in the posts folder, used for the machine's program.
     #[serde(default)]
     pub post: Option<String>,
     /// Free text for the controller.
@@ -261,7 +261,7 @@ pub struct LatheParams {
     /// A tailstock.
     #[serde(default)]
     pub tailstock: bool,
-    /// Constant surface speed (G96).
+    /// Constant surface speed.
     #[serde(default)]
     pub constant_surface_speed: bool,
     /// How many turrets (0 to 16).
@@ -273,7 +273,7 @@ pub struct LatheParams {
     /// Highest speed of the counter spindle (rev/min).
     #[serde(default)]
     pub sub_spindle_max_rpm: Option<f64>,
-    /// The speed limit for constant surface speed (G50 or G92 S, rev/min).
+    /// The speed limit for constant surface speed (rev/min).
     #[serde(default)]
     pub css_rpm_limit: Option<f64>,
 }

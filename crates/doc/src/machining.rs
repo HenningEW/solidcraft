@@ -272,7 +272,7 @@ impl CamSetup {
             return Err(DocError::Invalid("a CAM setup name must be 1 to 128 characters".into()));
         }
         if !(1..=6).contains(&self.work_offset) {
-            return Err(DocError::Invalid("the work offset must be 1 to 6 (G54 to G59)".into()));
+            return Err(DocError::Invalid("the zero point must be 1 to 6".into()));
         }
         if self.tool_axis.iter().any(|x| !x.is_finite()) || self.tool_axis == [0.0, 0.0, 0.0] {
             return Err(DocError::Invalid("the tool axis must be a finite non-zero vector".into()));

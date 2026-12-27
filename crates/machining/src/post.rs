@@ -250,7 +250,7 @@ impl LiveCodes {
             let mut chars = code.chars();
             let ok = matches!(chars.next(), Some('G' | 'M')) && code.len() <= 5 && code.len() >= 2 && chars.all(|c| c.is_ascii_digit());
             if !ok {
-                return invalid(format!("the lathe code for {what} must be a G or M word like M133, not `{code}`"));
+                return invalid(format!("the lathe code for {what} must be a G or M word followed by digits, not `{code}`"));
             }
         }
         Ok(())
@@ -283,7 +283,7 @@ impl LathePost {
         ] {
             let digits = code.strip_prefix('G').unwrap_or("");
             if digits.is_empty() || digits.len() > 3 || !digits.chars().all(|c| c.is_ascii_digit()) {
-                return invalid(format!("the lathe code for {what} must be a G word like G99, not `{code}`"));
+                return invalid(format!("the lathe code for {what} must be a G word followed by digits, not `{code}`"));
             }
         }
         if !(1..=5).contains(&self.feed_decimals) {

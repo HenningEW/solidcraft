@@ -1,6 +1,6 @@
 //! The setup window of the Manufacture workspace. It reads left to right over its tabs and top to
 //! bottom on each: 1. Machine (from the machine list; its post writes the G-code), 2. Work zero
-//! (a point on the stock or model box, or a picked point; the work offset G54 to G59), 3. Stock
+//! (a point on the stock or model box, or a picked point; the zero point 1 to 6), 3. Stock
 //! (a box around the model with offsets, a box, a cylinder or a tube of fixed size, or a cylinder
 //! around the model; what it is made of and how hard it is), 4. Workholding (what holds the stock
 //! and where; the same description for a lathe's chuck and a mill's vise), 5. Program (number or
@@ -77,7 +77,7 @@ pub struct Setup {
     pub zero_from: usize,
     /// Per axis X, Y, Z: 0 least, 1 middle, 2 greatest.
     pub point: [usize; 3],
-    /// 0 to 5 for G54 to G59.
+    /// 0 to 5 for zero points 1 to 6.
     pub offset: usize,
     /// 0 box around the model, 1 box of fixed size, 2 cylinder, 3 tube, 4 cylinder around the model.
     pub stock_mode: usize,
@@ -360,7 +360,7 @@ pub(crate) fn frame_of_window(app: &SolveApp, c: &Setup, inputs: &[SelInput]) ->
     Some([o, [a.x.x, a.x.y, a.x.z], [a.y.x, a.y.y, a.y.z], [a.z.x, a.z.y, a.z.z]])
 }
 
-/// The work zero and the G-code work offset (54 for G54) the open window describes, for the 3D
+/// The work zero and the number of its zero point (54 for the first) the open window describes, for the 3D
 /// view; `None` while its values do not give a point (the view then shows the stored zero).
 pub(crate) fn zero_of_window(app: &SolveApp, c: &Setup, inputs: &[SelInput]) -> Option<([f64; 3], u32)> {
     let offset = 54 + u32::try_from(c.offset).ok()?;
@@ -623,7 +623,8 @@ fn machine_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> bool
 fn zero_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[SelInput]) -> bool {
     let modes = [tr!(app, "manufacture.zero_stock"), tr!(app, "manufacture.zero_model"), tr!(app, "manufacture.zero_pick")];
     let places = [tr!(app, "manufacture.box_min"), tr!(app, "manufacture.box_center"), tr!(app, "manufacture.box_max")];
-    let offsets = ["G54", "G55", "G56", "G57", "G58", "G59"];
+    let offset_names: Vec<String> = (1..=6).map(|n| tr!(app, "manufacture.zero_n", n = &n.to_string()).to_string()).collect();
+    let offsets: Vec<&str> = offset_names.iter().map(String::as_str).collect();
     let origin = c.origin(app, inputs).ok().map(|o| format!("X {}  Y {}  Z {}", mm(o[0]).trim_end_matches(" mm"), mm(o[1]).trim_end_matches(" mm"), mm(o[2]).trim_end_matches(" mm")));
     let from_pick = c.zero_from == FROM_PICK;
     let axes = c.axes(app, inputs);

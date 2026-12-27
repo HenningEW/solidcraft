@@ -1,9 +1,9 @@
 {
   "en": {
-    "manufacture.comp_control": "In the controller (G41/G42)",
+    "manufacture.comp_control": "In the controller",
     "manufacture.comp_tool": "In SolidCraft (path calculated)",
     "manufacture.compensation": "Compensation",
-    "manufacture.compensation_help": "In the controller: the program holds the part contour and G41/G42 with the tool number as offset number is on during the lead-in and off during the lead-out. Needs a lead-in and a lead-out of at least the tool radius. GRBL cannot do it.",
+    "manufacture.compensation_help": "In the controller: the program holds the part contour, and the controller applies the tool's offset during the lead-in and cancels it during the lead-out. Needs a lead-in and a lead-out of at least the tool radius. Not every machine can do it.",
     "manufacture.edges": "Edges",
     "manufacture.faces_or_edges": "Pick faces or edges, not both",
     "manufacture.lead_arc": "Quarter arc, tangent",
@@ -28,10 +28,10 @@
     "manufacture.stock_radial": "Stock to leave, sideways"
   },
   "de": {
-    "manufacture.comp_control": "in der Steuerung (G41/G42)",
+    "manufacture.comp_control": "in der Steuerung",
     "manufacture.comp_tool": "in SolidCraft (Bahn berechnet)",
     "manufacture.compensation": "Kompensation",
-    "manufacture.compensation_help": "In der Steuerung: Das Programm enthält die Werkstückkontur, G41/G42 mit der Werkzeugnummer als Korrekturnummer ist während der Anfahrt an und während der Abfahrt aus. Braucht An- und Abfahrt von mindestens dem Werkzeugradius. GRBL kann das nicht.",
+    "manufacture.compensation_help": "In der Steuerung: Das Programm enthält die Werkstückkontur, und die Steuerung wendet die Werkzeugkorrektur während der Anfahrt an und hebt sie bei der Abfahrt auf. Braucht An- und Abfahrt von mindestens dem Werkzeugradius. Nicht jede Maschine kann das.",
     "manufacture.edges": "Kanten",
     "manufacture.faces_or_edges": "Wähle Flächen oder Kanten, nicht beides",
     "manufacture.lead_arc": "Viertelkreis, tangential",
