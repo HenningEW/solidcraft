@@ -987,16 +987,16 @@ mod tests {
             ("sketch.finish", json!({})),
             ("solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"})),
             ("machining.machines.save", json!({"id": "lathe-t", "name": "Lathe T", "post": "haas-lathe", "technologies": {"turning": true},
-                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}, "path": scratch("machines")})),
+                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}})),
         ] {
             h.app.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
-        let machine = h.app.run("machining.machines.list", json!({"path": scratch("machines")})).unwrap()["machines"][0].clone();
+        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"].as_array().and_then(|l| l.iter().find(|m| m["id"] == "lathe-t").cloned()).expect("the saved lathe is listed");
         h.app.manufacture.machines = vec![machine];
         h.app
             .run(
                 "machining.setup",
-                json!({"name": "Turn", "machine": "lathe-t", "machine_path": scratch("machines"), "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
+                json!({"name": "Turn", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0},
                        "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
             )
             .unwrap_or_else(|e| panic!("setup: {e}"));
@@ -1017,10 +1017,6 @@ mod tests {
         ];
     }
 
-    fn scratch(name: &str) -> String {
-        std::env::temp_dir().join(format!("sc-turn-ui-{}-{name}.json", std::process::id())).to_string_lossy().into_owned()
-    }
-
     fn open(h: &Harness, button: &str) -> Turn {
         match start(&h.app, button) {
             Some((Kind::ManufactureTurn(c), _)) => *c,
@@ -1034,10 +1030,6 @@ mod tests {
             last = h.app.run(&id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
         }
         last
-    }
-
-    fn cleanup() {
-        let _ = std::fs::remove_file(scratch("machines"));
     }
 
     /// The window of facing has the defaults of the task: relief follows with a margin of 3 degrees, outside, forward.
@@ -1056,7 +1048,6 @@ mod tests {
         for (id, params) in made {
             h.app.run(&id, params).unwrap();
         }
-        cleanup();
     }
 
     /// Every turning operation made by its window runs its command and opens again on what it stored, with the same parameters.
@@ -1100,7 +1091,6 @@ mod tests {
         let before = h.app.session.doc.machining.setup("Turn").unwrap().operations.clone();
         make(&mut h, &again);
         assert_eq!(h.app.session.doc.machining.setup("Turn").unwrap().operations, before, "no field is lost or changed on the way through the window");
-        cleanup();
     }
 
     /// The other turning windows: inside and outside in the same operation, grooving by walls or by contour pieces, parting,
@@ -1145,7 +1135,6 @@ mod tests {
         t.infeed = 1;
         roundtrip(&mut h, t);
         assert_eq!(stored_ops.len(), 4);
-        cleanup();
     }
 
     /// Wrong input is refused by the window with its reason; nothing is sent.
@@ -1170,7 +1159,6 @@ mod tests {
         t.values.insert("length", "10".into());
         t.values.insert("passes", "2.5".into());
         assert!(commands(&h.app, &t, &[]).is_err(), "passes are a whole number");
-        cleanup();
     }
 
     /// The Turning tab is there only while a setup sits on a machine that turns.
@@ -1194,7 +1182,6 @@ mod tests {
         assert!(crate::dialogs_manufacture::for_operation_in(&h.app, Some("Turn"), &c.name).is_err());
         assert!(for_operation(&h.app, Some("Turn"), &c.name).is_ok());
         assert!(for_operation(&h.app, Some("Turn"), "nothing").is_err());
-        cleanup();
     }
 
     #[test]
