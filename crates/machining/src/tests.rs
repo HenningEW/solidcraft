@@ -1882,7 +1882,7 @@ fn a_post_without_rotary_support_refuses_a_tilted_program() {
 #[test]
 fn readback_catches_a_wrong_missing_or_misplaced_angle() {
     let text = emit(&tilted_program(), &rotary_post()).unwrap();
-    for bad in [text.replacen("A-90", "A-80", 1), text.replacen("G0 A-90\n", "", 1), text.replace("G0 A0\n", "")] {
+    for bad in [text.replacen("G0 A-90", "G0 A-80", 1), text.replacen("G0 A-90\n", "", 1), text.replace("G0 A0\n", "")] {
         let rb = readback(&bad, &tilted_program(), &rotary_post()).unwrap();
         assert!(!rb.within(), "tampered program passed:\n{bad}");
     }

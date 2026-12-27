@@ -1285,9 +1285,9 @@ fn the_shipped_posts_write_the_angle_and_the_readback_checks_it() {
         assert!(lines[set..].iter().any(|l| l.contains('A') && l.contains("G0") && !l.contains("-90")), "{name}: back to 0\n{text}");
         let rb = readback(&text, &program, &post.readback_post()).unwrap();
         assert!(rb.within(), "{name}: {rb:?}");
-        let wrong = text.replace("A-90", "A-80");
+        let wrong = text.lines().map(|l| if l.starts_with("G0") { l.replace("A-90", "A-80") } else { l.to_string() }).collect::<Vec<_>>().join("\n");
         assert!(!readback(&wrong, &program, &post.readback_post()).unwrap().within(), "{name}: a changed angle must not pass");
-        let missing = text.replace("A-90", "(A)");
+        let missing = text.lines().filter(|l| !(l.starts_with("G0") && l.contains("A-90"))).collect::<Vec<_>>().join("\n");
         assert!(!readback(&missing, &program, &post.readback_post()).unwrap().within(), "{name}: a missing angle must not pass");
         // An untilted program is written as before.
         let mut flat = tilted_program();
