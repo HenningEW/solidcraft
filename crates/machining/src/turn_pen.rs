@@ -172,7 +172,7 @@ pub(crate) fn edge_tool(tool: &crate::tool::Tool, kinds: &[crate::tool::ToolKind
 }
 
 /// Cutting data of an operation with a tool that has no wedge: the corner radius only decides the feed limit.
-pub(crate) fn plain_cutting(base: &Base, rho: f64, finishing: bool, speed: Option<f64>, feed: Option<f64>) -> crate::Result<TurnCutting> {
+pub(crate) fn plain_cutting(base: &Base, rho: f64, finishing: bool, speed: Option<f64>, feed: Option<f64>, rpm_limit: Option<f64>) -> crate::Result<TurnCutting> {
     let wedge = crate::turn_tool::Wedge {
         lo: 0.0,
         hi: std::f64::consts::PI,
@@ -184,7 +184,7 @@ pub(crate) fn plain_cutting(base: &Base, rho: f64, finishing: bool, speed: Optio
         tip: (0.0, 0.0),
         kappa_known: false,
     };
-    crate::turn_tool::cutting(base.tool, &wedge, base.material, finishing, &crate::turn_tool::TypedCutting { speed, feed }, base.machine)
+    crate::turn_tool::cutting(base.tool, &wedge, base.material, finishing, &crate::turn_tool::TypedCutting { speed, feed, rpm_limit }, base.machine)
 }
 
 /// The plan of one of these operations, written in the common form of [`crate::turn_plan::TurnPlan`].

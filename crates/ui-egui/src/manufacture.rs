@@ -279,7 +279,10 @@ fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
     let _ = refresh_library(app);
     let _ = crate::manufacture_machines::refresh(app);
     let _ = crate::manufacture_materials::refresh(app);
-    match crate::dialogs_manufacture::for_operation_in(app, Some(setup), name) {
+    // A lathe operation has its own window; it is never loaded into the milling one.
+    let turning = app.session.doc.machining.setup(setup).and_then(|s| s.operations.iter().find(|o| o.name() == name)).is_some_and(|o| o.is_turning());
+    let opened = if turning { crate::dialogs_manufacture_turn::for_operation(app, Some(setup), name) } else { crate::dialogs_manufacture::for_operation_in(app, Some(setup), name) };
+    match opened {
         Ok((kind, inputs)) => {
             app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
             app.view_windows.start_tool_panel(app.docs.current_tab());
@@ -299,7 +302,8 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         "materials" => crate::manufacture_materials::toggle(app),
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
-        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" => {
+        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" | "op.turn_face" | "op.turn_rough" | "op.turn_finish" | "op.turn_groove" | "op.turn_part"
+        | "op.turn_drill" | "op.turn_thread" | "op.turn_driven" => {
             let _ = refresh_library(app);
             let _ = crate::manufacture_machines::refresh(app);
             let _ = crate::manufacture_materials::refresh(app);

@@ -336,6 +336,8 @@ pub struct TurnCutting {
 pub struct TypedCutting {
     pub speed: Option<f64>,
     pub feed: Option<f64>,
+    /// A limit of the spindle speed (rev/min) for this operation; the machine's limits hold besides it.
+    pub rpm_limit: Option<f64>,
 }
 
 /// The cutting data for `tool` in the material `material` (its library key), for roughing
@@ -391,7 +393,7 @@ pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bo
     }
     let lathe = machine.map(|m| &m.lathe);
     let css = lathe.is_some_and(|l| l.constant_surface_speed);
-    let rpm_limit = [machine.and_then(|m| m.max_spindle_rpm), lathe.and_then(|l| l.css_rpm_limit.filter(|_| css))]
+    let rpm_limit = [machine.and_then(|m| m.max_spindle_rpm), lathe.and_then(|l| l.css_rpm_limit.filter(|_| css)), typed.rpm_limit]
         .into_iter()
         .flatten()
         .reduce(f64::min);
@@ -507,10 +509,10 @@ pub(crate) mod tests {
         t.feed_per_tooth = Some(0.3);
         assert_eq!(cutting(&t, &w, None, false, &TypedCutting::default(), None).unwrap().feed, 0.3);
         assert!(cutting(&t, &w, None, true, &TypedCutting::default(), None).unwrap().feed < 0.3);
-        assert_eq!(cutting(&t, &w, None, false, &TypedCutting { feed: Some(0.15), speed: Some(120.0) }, None).unwrap().speed, 120.0);
+        assert_eq!(cutting(&t, &w, None, false, &TypedCutting { feed: Some(0.15), speed: Some(120.0), rpm_limit: None }, None).unwrap().speed, 120.0);
         t.cutting_speed = None;
         assert!(cutting(&t, &w, None, false, &TypedCutting::default(), None).is_err());
-        assert!(cutting(&t, &w, None, false, &TypedCutting { speed: Some(0.0), feed: None }, None).is_err());
+        assert!(cutting(&t, &w, None, false, &TypedCutting { speed: Some(0.0), feed: None, rpm_limit: None }, None).is_err());
     }
 
     #[test]

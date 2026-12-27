@@ -87,6 +87,7 @@ pub(crate) const TOOL_KEYS: &[&str] = &[
     "tip_diameter",
     "pitch",
     "turning",
+    "driven",
     "turret",
     "station",
     "offset_x",
@@ -1436,7 +1437,7 @@ mod tests {
     #[test]
     fn manufacture_library_editor_keeps_every_field() {
         let h = Harness::new();
-        let tool = json!({
+        let mut tool = json!({
             "number": 4, "kind": "thread_mill", "diameter": 6.0, "flute_length": 4.5, "description": "M10", "flutes": 3,
             "thread_teeth": 3, "pitch": 1.5, "neck_diameter": 4.2, "neck_length": 20.0, "spindle_rpm": 4000.0, "feed": 72.0,
             "plunge_feed": 100.0, "stepdown": 1.0, "stepover": 0.5, "cutting_speed": 75.4, "feed_per_tooth": 0.006, "hmax": 0.012_345,
@@ -1445,6 +1446,8 @@ mod tests {
             "turret": 2, "station": 7, "offset_x": -0.25, "offset_z": 1.5,
             "presets": [{"name": "Alu", "material": "aluminium", "trochoidal": false, "feed_per_tooth": 0.01234, "spindle_rpm": 8000.0}],
         });
+        // Added apart: one more key in the macro would pass its recursion limit.
+        tool["driven"] = json!(true);
         // `turning` is only for the turning kinds: their own test saves and reads it back.
         assert_eq!(tool.as_object().unwrap().len() + 1, TOOL_KEYS.len(), "every key of a tool is covered");
         let saved = Draft::of(&tool).params(&h.app).unwrap();
