@@ -40,7 +40,7 @@ pub struct Operation {
 /// One rotary axis of a tilted work plane at its angle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TiltAxis {
-    /// The axis word: `A`, `B` or `C`.
+    /// The axis word (one letter, as the machine names it).
     pub name: String,
     /// Its angle (degrees, ISO 841 sense, see [`crate::kinematics`]).
     pub degrees: f64,
@@ -69,22 +69,20 @@ pub struct Orientation {
 }
 
 impl Orientation {
-    /// The tilted plane the machine's rotary `axes` (in chain order) make at `angles` (degrees, one per axis), turned
-    /// about `pivot` (setup coordinates, mm). The angles are checked against each axis' travel.
-    pub fn build(axes: &[crate::machine::RotaryAxis], angles: &[f64], pivot: [f64; 3]) -> Result<Orientation> {
-        let chain: Vec<crate::kinematics::ChainAxis> = axes.iter().map(|a| crate::kinematics::ChainAxis { direction: a.direction.vector(), min: a.min, max: a.max }).collect();
+    /// The tilted plane the machine's rotary `axes` (in chain order) make at `angles` (degrees, one per axis).
+    /// Each axis turns about its own line (its offset, carried by the axes before it); with `pivot` every axis
+    /// goes through that point (setup coordinates, mm) instead. The angles are checked against each axis' travel.
+    pub fn build(axes: &[crate::machine::RotaryAxis], angles: &[f64], pivot: Option<[f64; 3]>) -> Result<Orientation> {
+        let chain: Vec<crate::kinematics::ChainAxis> = axes.iter().map(crate::machine::RotaryAxis::chain_axis).collect();
         let names: Vec<&str> = axes.iter().map(|a| a.name.as_str()).collect();
-        let m = crate::kinematics::chain_rotation(&chain, angles)?;
+        let (m, origin) = crate::kinematics::chain_pose(&chain, angles, pivot)?;
         crate::kinematics::check_travel(&chain, &names, angles)?;
-        if !pivot.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
-            return crate::invalid("the point the plane turns about must be finite numbers");
-        }
         Ok(Orientation {
             axes: axes.iter().zip(angles).map(|(a, d)| TiltAxis { name: a.name.clone(), degrees: *d, direction: a.direction.vector(), kind: a.kind }).collect(),
             tool_axis: crate::kinematics::column(&m, 2),
             frame: [crate::kinematics::column(&m, 0), crate::kinematics::column(&m, 1), crate::kinematics::column(&m, 2)],
-            origin: crate::kinematics::origin_about(&m, pivot),
-            pivot,
+            origin,
+            pivot: pivot.or_else(|| axes.first().map(|a| a.offset)).unwrap_or([0.0; 3]),
         })
     }
 
@@ -94,7 +92,7 @@ impl Orientation {
     }
 
     /// The axes that change when the machine goes from `prev` to `next` (`None` is every axis at 0),
-    /// each with its new angle, in a stable order (A, B, C). Empty: nothing to write.
+    /// each with its new angle, in the chain's order. Empty: nothing to write.
     pub fn changes(prev: Option<&Orientation>, next: Option<&Orientation>) -> Vec<TiltAxis> {
         let mut out: Vec<TiltAxis> = Vec::new();
         let mut take = |axis: &TiltAxis, new: f64| {
@@ -112,7 +110,6 @@ impl Orientation {
                 take(axis, next.map_or(0.0, |n| n.angle(&axis.name)));
             }
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
 
@@ -121,10 +118,10 @@ impl Orientation {
         let finite = self.axes.iter().all(|a| a.degrees.is_finite() && a.direction.iter().all(|v| v.is_finite()))
             && self.tool_axis.iter().chain(self.origin.iter()).chain(self.pivot.iter()).chain(self.frame.iter().flatten()).all(|v| v.is_finite());
         if !finite || self.axes.is_empty() || self.axes.len() > crate::kinematics::MAX_CHAIN {
-            return Err(crate::CamError::Unsafe("a tilted work plane has 1 or 2 rotary axes and finite numbers".into()));
+            return Err(crate::CamError::Unsafe(format!("a tilted work plane has 1 to {} rotary axes and finite numbers", crate::kinematics::MAX_CHAIN)));
         }
-        if self.axes.iter().any(|a| !crate::machine::ROTARY_AXES.contains(&a.name.as_str())) {
-            return Err(crate::CamError::Unsafe("a rotary axis is A, B or C".into()));
+        if self.axes.iter().any(|a| !crate::machine::valid_axis_name(&a.name)) {
+            return Err(crate::CamError::Unsafe("a rotary axis is named by one letter that is no other address word".into()));
         }
         Ok(())
     }

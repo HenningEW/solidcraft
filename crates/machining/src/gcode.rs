@@ -277,11 +277,8 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                     plain(&op.name)
                 )));
             };
-            let word = |name: &str| changes.iter().find(|a| a.name == name).map(|a| format!("{name}{}", number(a.degrees, rotary.decimals))).unwrap_or_default();
-            values.a = word("A");
-            values.b = word("B");
-            values.c = word("C");
-            values.angles = [&values.a, &values.b, &values.c].iter().filter(|w| !w.is_empty()).map(|w| w.as_str()).collect::<Vec<_>>().join(" ");
+            values.words = changes.iter().filter_map(|a| Some((a.name.chars().next()?, format!("{}{}", a.name, number(a.degrees, rotary.decimals))))).collect();
+            values.angles = values.words.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>().join(" ");
             w.comment(&format!("{}: rotary axes {}", op.name, values.angles));
             w.template(&rotary.retract, &values)?;
             w.template(&rotary.position, &values)?;
@@ -392,11 +389,11 @@ pub fn parse(text: &str) -> Result<Vec<Move>> {
 }
 
 /// Where a block with rotary axis words stands in the program: the number of cutting moves read before it and the
-/// angles it sets (A, B, C; `None` for an axis it does not name).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// angles it sets (axis letter and degrees).
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AngleMark {
     pub moves: usize,
-    pub angles: [Option<f64>; 3],
+    pub angles: Vec<(char, f64)>,
 }
 
 /// [`parse`], and the blocks that set rotary angles (`A`, `B`, `C` words) are noted in `marks`.
@@ -422,9 +419,9 @@ pub(crate) fn parse_marked(text: &str, mut marks: Option<&mut Vec<AngleMark>>) -
             continue;
         }
         if let Some(marks) = marks.as_deref_mut() {
-            let get = |letter: char| ws.iter().find(|(c, _)| *c == letter).map(|(_, v)| *v);
-            let angles = [get('A'), get('B'), get('C')];
-            if angles.iter().any(Option::is_some) {
+            // Every word a rotary axis may be called by: the read-back keeps those the program turns.
+            let angles: Vec<(char, f64)> = ws.iter().filter(|(c, _)| crate::machine::valid_axis_name(&c.to_string())).copied().collect();
+            if !angles.is_empty() {
                 marks.push(AngleMark { moves: moves.iter().filter(|m| matches!(m, Move::Feed { .. } | Move::Arc { .. })).count(), angles });
             }
         }

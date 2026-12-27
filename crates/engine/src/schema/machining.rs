@@ -203,10 +203,13 @@ pub struct RotaryParams {
     /// A 4th axis (one rotary axis).
     #[serde(default)]
     pub fourth: bool,
-    /// Two rotary axes move together with the linear ones (5 axes).
+    /// Rotary axes move together with the linear ones (5 axes).
     #[serde(default)]
     pub simultaneous: bool,
-    /// One or two axes, listed from the workpiece to the tool.
+    /// The control keeps the tool tip in place while the axes turn (TCP / RTCP).
+    #[serde(default)]
+    pub tcp: bool,
+    /// The rotary axes, listed from the workpiece to the tool (table axes first, then head axes).
     #[serde(default)]
     pub axes: Vec<RotaryAxisParams>,
 }
@@ -215,20 +218,23 @@ pub struct RotaryParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct RotaryAxisParams {
-    /// `A`, `B` or `C`.
+    /// The axis word: one capital letter that is no other address word (A, B, C, E, U, V, W).
     pub name: String,
-    /// The direction it turns about, right-handed: `x`, `-x`, `y`, `-y`, `z` or `-z`.
-    pub direction: String,
+    /// The direction it turns about, right-handed: `x`, `-x`, `y`, `-y`, `z`, `-z`, or any vector `[x, y, z]`.
+    pub direction: serde_json::Value,
     /// `table` (turns the workpiece) or `head` (turns the tool). Default `table`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The axis turns without end: its angles have no limit.
+    #[serde(default)]
+    pub endless: bool,
     /// Least angle (degrees, default -360).
     #[serde(default)]
     pub min: Option<f64>,
     /// Greatest angle (degrees, default 360).
     #[serde(default)]
     pub max: Option<f64>,
-    /// Where the axis lies relative to the work zero [x, y, z] (mm); a note for posts.
+    /// A point on the axis relative to the work zero [x, y, z] (mm), all axes at 0: the axes need not meet.
     #[serde(default)]
     pub offset: Option<[f64; 3]>,
 }
@@ -1736,6 +1742,10 @@ pub struct OrientationFromFaceParams {
     /// The face's persistent name (found from `at` when omitted).
     #[serde(default)]
     pub name: Option<String>,
+    /// Axes held at an angle while the others turn to the face, `{"C": 90}` (degrees): needed when the machine has more
+    /// than two rotary axes, as at most two can turn freely.
+    #[serde(default)]
+    pub fixed: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 /// What the rotary axes must do to face the tool along a face's normal.

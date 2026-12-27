@@ -12,8 +12,13 @@ use crate::{Result, invalid};
 pub const MACHINES_FORMAT: u32 = 1;
 /// Most machines one list holds.
 pub const MAX_MACHINES: usize = 256;
-/// The rotary axes a machine can have besides its three linear ones.
-pub const ROTARY_AXES: [&str; 3] = ["A", "B", "C"];
+/// The letters a rotary axis may be called: the address words the post and the read-back do not
+/// use for something else (`G M N O F S T`, the linear `X Y Z`, the arc `I J K R`, `P Q D H L` of
+/// cycles and offsets). Machines name their rotary axes freely among the rest (`A B C E U V W`).
+pub fn valid_axis_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase() && !"GMNOFSTXYZIJKRPQDHL".contains(c))
+}
 
 /// The manufacturing technologies a machine supports. A machine without the field (an older
 /// file) mills only.
@@ -105,56 +110,73 @@ pub enum RotaryKind {
     Head,
 }
 
-/// The signed direction a rotary axis turns about (right-handed, ISO 841 sense; see
-/// [`crate::kinematics`]). `-X` is the axis of a machine whose A turns the other way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AxisDirection {
-    #[default]
-    #[serde(rename = "x")]
-    X,
-    #[serde(rename = "-x")]
-    NegX,
-    #[serde(rename = "y")]
-    Y,
-    #[serde(rename = "-y")]
-    NegY,
-    #[serde(rename = "z")]
-    Z,
-    #[serde(rename = "-z")]
-    NegZ,
-}
+/// The direction a rotary axis turns about (right-handed, ISO 841 sense; see [`crate::kinematics`]):
+/// any non-zero vector in the machine's frame, not only along X, Y or Z (a swivel axis at 45 degrees
+/// is `[0, 0.7071, 0.7071]`). Its sign is the sense of turning: `-X` is the axis of a machine whose A
+/// turns the other way. It is normalised where it is used. In a file it is three numbers, or one of
+/// `x`, `-x`, `y`, `-y`, `z`, `-z`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct AxisDirection(pub [f64; 3]);
 
 impl AxisDirection {
-    pub const ALL: [AxisDirection; 6] = [AxisDirection::X, AxisDirection::NegX, AxisDirection::Y, AxisDirection::NegY, AxisDirection::Z, AxisDirection::NegZ];
+    pub const X: AxisDirection = AxisDirection([1.0, 0.0, 0.0]);
+    pub const NEG_X: AxisDirection = AxisDirection([-1.0, 0.0, 0.0]);
+    pub const Y: AxisDirection = AxisDirection([0.0, 1.0, 0.0]);
+    pub const NEG_Y: AxisDirection = AxisDirection([0.0, -1.0, 0.0]);
+    pub const Z: AxisDirection = AxisDirection([0.0, 0.0, 1.0]);
+    pub const NEG_Z: AxisDirection = AxisDirection([0.0, 0.0, -1.0]);
 
+    /// The direction as a unit vector (the stored vector when it has no length, which a valid
+    /// machine never has).
     pub fn vector(self) -> [f64; 3] {
-        match self {
-            AxisDirection::X => [1.0, 0.0, 0.0],
-            AxisDirection::NegX => [-1.0, 0.0, 0.0],
-            AxisDirection::Y => [0.0, 1.0, 0.0],
-            AxisDirection::NegY => [0.0, -1.0, 0.0],
-            AxisDirection::Z => [0.0, 0.0, 1.0],
-            AxisDirection::NegZ => [0.0, 0.0, -1.0],
-        }
+        let [x, y, z] = self.0;
+        let l = cad_geom::det::sqrt(x * x + y * y + z * z);
+        if l.is_finite() && l > 1.0e-12 { [x / l, y / l, z / l] } else { self.0 }
     }
 
-    /// `X`, `-X`, ...
-    pub fn label(self) -> &'static str {
-        match self {
-            AxisDirection::X => "X",
-            AxisDirection::NegX => "-X",
-            AxisDirection::Y => "Y",
-            AxisDirection::NegY => "-Y",
-            AxisDirection::Z => "Z",
-            AxisDirection::NegZ => "-Z",
-        }
+    /// Whether it is a usable direction: finite, not tiny, not absurdly large.
+    pub fn is_valid(self) -> bool {
+        let [x, y, z] = self.0;
+        self.0.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) && cad_geom::det::sqrt(x * x + y * y + z * z) >= 1.0e-6
     }
 
-    fn line(self) -> u8 {
-        match self {
-            AxisDirection::X | AxisDirection::NegX => 0,
-            AxisDirection::Y | AxisDirection::NegY => 1,
-            AxisDirection::Z | AxisDirection::NegZ => 2,
+    /// `X`, `-X`, `Y`... for the six plain directions, else the vector in numbers.
+    pub fn label(self) -> String {
+        for (d, name) in [(Self::X, "X"), (Self::NEG_X, "-X"), (Self::Y, "Y"), (Self::NEG_Y, "-Y"), (Self::Z, "Z"), (Self::NEG_Z, "-Z")] {
+            if d.0 == self.0 {
+                return name.into();
+            }
+        }
+        let [x, y, z] = self.0;
+        format!("({x:.4}, {y:.4}, {z:.4})")
+    }
+}
+
+impl Default for AxisDirection {
+    fn default() -> Self {
+        AxisDirection::X
+    }
+}
+
+impl<'de> Deserialize<'de> for AxisDirection {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Word(String),
+            Vector([f64; 3]),
+        }
+        match Form::deserialize(d)? {
+            Form::Vector(v) => Ok(AxisDirection(v)),
+            Form::Word(w) => match w.trim().to_ascii_lowercase().as_str() {
+                "x" | "+x" => Ok(Self::X),
+                "-x" => Ok(Self::NEG_X),
+                "y" | "+y" => Ok(Self::Y),
+                "-y" => Ok(Self::NEG_Y),
+                "z" | "+z" => Ok(Self::Z),
+                "-z" => Ok(Self::NEG_Z),
+                other => Err(serde::de::Error::custom(format!("a rotary axis direction is three numbers or x, -x, y, -y, z, -z, not `{other}`"))),
+            },
         }
     }
 }
@@ -173,27 +195,33 @@ fn full_turn_max() -> f64 {
 pub struct RotaryAxis {
     /// The word the control calls it: `A`, `B` or `C`.
     pub name: String,
+    /// What it turns about (any direction, see [`AxisDirection`]).
     pub direction: AxisDirection,
     pub kind: RotaryKind,
+    /// The axis turns without end (a spindle-like C): the travel below does not apply and every
+    /// angle can be reached.
+    pub endless: bool,
     /// Least and greatest angle (degrees).
     #[serde(default = "full_turn_min")]
     pub min: f64,
     #[serde(default = "full_turn_max")]
     pub max: f64,
-    /// Where the axis lies relative to the work zero of the machine's reference (mm, X, Y, Z): a
-    /// note for posts (the plane's rotation point); SolidCraft's own 3+2 turns about the point the
-    /// operation names (default the work zero).
+    /// A point on the axis, relative to the work zero with all axes at 0 (mm, X, Y, Z). The axes need
+    /// not meet: the tilted plane turns about these lines, each carried by the axes before it in the
+    /// chain. An operation that names its own rotation point turns about that point instead (all
+    /// axes through it).
     pub offset: [f64; 3],
 }
 
 impl Default for RotaryAxis {
     fn default() -> Self {
-        RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: full_turn_min(), max: full_turn_max(), offset: [0.0; 3] }
+        RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: full_turn_min(), max: full_turn_max(), offset: [0.0; 3] }
     }
 }
 
-/// Most rotary axes of one machine (5-axis machines have two).
-pub const MAX_ROTARY_AXES: usize = 2;
+/// Most rotary axes one machine is described with: a bound against hostile files, not a design limit
+/// (machines have one to three).
+pub const MAX_ROTARY_AXES: usize = 6;
 
 /// What a mill can do with rotary axes. Everything is off by default, and a machine file without
 /// it reads as a 3-axis machine. The axes are listed **from the workpiece to the tool** (see
@@ -207,6 +235,10 @@ pub struct RotaryCaps {
     pub fourth: bool,
     /// Two rotary axes move together with the linear ones.
     pub simultaneous: bool,
+    /// The control keeps the tool tip where the program says while the axes turn (TCP / RTCP: `G43.4`,
+    /// `G234`, `TRAORI`). A post may then write tool tip coordinates and angles; without it the
+    /// coordinates are those of the machine's axes. SolidCraft's own 3+2 does not need it.
+    pub tcp: bool,
     pub axes: Vec<RotaryAxis>,
 }
 
@@ -222,7 +254,7 @@ impl RotaryCaps {
 
     /// The axes as a kinematic chain.
     pub fn chain(&self) -> Vec<crate::kinematics::ChainAxis> {
-        self.axes.iter().map(|a| crate::kinematics::ChainAxis { direction: a.direction.vector(), min: a.min, max: a.max }).collect()
+        self.axes.iter().map(RotaryAxis::chain_axis).collect()
     }
 
     pub fn names(&self) -> Vec<&str> {
@@ -236,18 +268,21 @@ impl RotaryCaps {
         if !self.axes.is_empty() && !(self.positioned || self.fourth || self.simultaneous) {
             return invalid("rotary axes need at least one of 3+2, 4th axis or 5 axes simultaneous");
         }
-        if self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous) {
-            return invalid("3+2, 4th axis and 5 axes need rotary axes: describe them");
+        if self.axes.is_empty() && (self.positioned || self.fourth || self.simultaneous || self.tcp) {
+            return invalid("3+2, 4th axis, 5 axes and TCP need rotary axes: describe them");
         }
         if self.simultaneous && self.axes.len() < 2 {
             return invalid("5 axes simultaneous needs two rotary axes");
         }
         for (i, axis) in self.axes.iter().enumerate() {
-            if !ROTARY_AXES.contains(&axis.name.as_str()) {
-                return invalid(format!("unknown rotary axis `{}` (A, B, C)", axis.name));
+            if !valid_axis_name(&axis.name) {
+                return invalid(format!("`{}` cannot name a rotary axis: one capital letter that is no other address word (A, B, C, E, U, V, W)", axis.name));
             }
             if self.axes[..i].iter().any(|o| o.name == axis.name) {
                 return invalid(format!("rotary axis {} appears twice", axis.name));
+            }
+            if !axis.direction.is_valid() {
+                return invalid(format!("axis {}: the direction must be three finite numbers that are not all 0", axis.name));
             }
             if !(axis.min.is_finite() && axis.max.is_finite() && axis.min <= axis.max && axis.min >= -3600.0 && axis.max <= 3600.0) {
                 return invalid(format!("axis {}: the travel is a least and a greatest angle in degrees (-3600 to 3600)", axis.name));
@@ -255,13 +290,19 @@ impl RotaryCaps {
             if !axis.offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
                 return invalid(format!("axis {}: the offset must be finite numbers", axis.name));
             }
-        }
-        if let [a, b] = self.axes.as_slice()
-            && a.direction.line() == b.direction.line()
-        {
-            return invalid("the two rotary axes must turn about different directions");
+            // The list runs from the workpiece to the tool: what carries the workpiece comes first.
+            if axis.kind == RotaryKind::Table && self.axes[..i].iter().any(|o| o.kind == RotaryKind::Head) {
+                return invalid(format!("axis {}: table axes come before head axes in the list (it runs from the workpiece to the tool)", axis.name));
+            }
         }
         Ok(())
+    }
+}
+
+impl RotaryAxis {
+    /// This axis as a link of a kinematic chain.
+    pub fn chain_axis(&self) -> crate::kinematics::ChainAxis {
+        crate::kinematics::ChainAxis { direction: self.direction.vector(), min: self.min, max: self.max, endless: self.endless, point: self.offset }
     }
 }
 
@@ -354,8 +395,8 @@ impl Machine {
             return invalid("the machine's post is the name of a post file (letters, digits, `-`, `_`), without folder or `.js`");
         }
         for (i, axis) in self.rotary_axes.iter().enumerate() {
-            if !ROTARY_AXES.contains(&axis.as_str()) {
-                return invalid(format!("unknown rotary axis `{axis}` (A, B, C)"));
+            if !valid_axis_name(axis) {
+                return invalid(format!("`{axis}` cannot name a rotary axis (A, B, C, E, U, V, W)"));
             }
             if self.rotary_axes[..i].contains(axis) {
                 return invalid(format!("rotary axis {axis} appears twice"));

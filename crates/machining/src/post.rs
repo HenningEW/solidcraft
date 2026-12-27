@@ -426,9 +426,8 @@ pub(crate) struct Values {
     pub seconds: String,
     pub milliseconds: String,
     pub angles: String,
-    pub a: String,
-    pub b: String,
-    pub c: String,
+    /// The word of each rotary axis that turns (`A` and `A-90.000`): `{a}`, `{b}`... in a template.
+    pub words: Vec<(char, String)>,
 }
 
 /// `line` with its placeholders replaced.
@@ -440,7 +439,7 @@ pub(crate) fn fill(line: &str, v: &Values) -> Result<String> {
         out.push_str(before);
         let Some(close) = after.find('}') else { return invalid(format!("post template `{line}`: `{{` without `}}`")) };
         let (name, tail) = after.split_at(close);
-        out.push_str(match name.strip_prefix('{').unwrap_or(name) {
+        let text: &str = match name.strip_prefix('{').unwrap_or(name) {
             "program" => &v.program,
             "units" => &v.units,
             "work_offset" => &v.work_offset,
@@ -450,11 +449,19 @@ pub(crate) fn fill(line: &str, v: &Values) -> Result<String> {
             "seconds" => &v.seconds,
             "milliseconds" => &v.milliseconds,
             "angles" => &v.angles,
-            "a" => &v.a,
-            "b" => &v.b,
-            "c" => &v.c,
-            other => return invalid(format!("post template `{line}`: unknown placeholder `{{{other}}}`")),
-        });
+            other => {
+                // `{a}`: the word of the rotary axis called A (empty when it does not turn here).
+                let mut chars = other.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if c.is_ascii_lowercase() && crate::machine::valid_axis_name(&c.to_ascii_uppercase().to_string()) => {
+                        let letter = c.to_ascii_uppercase();
+                        v.words.iter().find(|(l, _)| *l == letter).map_or("", |(_, w)| w.as_str())
+                    }
+                    _ => return invalid(format!("post template `{line}`: unknown placeholder `{{{other}}}`")),
+                }
+            }
+        };
+        out.push_str(text);
         rest = tail.strip_prefix('}').unwrap_or(tail);
     }
     out.push_str(rest);

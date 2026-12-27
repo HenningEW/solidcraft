@@ -33,8 +33,10 @@ use cad_geom::det;
 
 use crate::{Result, invalid};
 
-/// Most rotary axes in a chain (5-axis machines have two).
-pub const MAX_CHAIN: usize = 2;
+/// Most rotary axes in a chain: a bound against hostile input, not a design limit. Any number of
+/// axes run forward; to solve backwards at most two may turn freely (the others are fixed, see
+/// [`solve_fixed`]).
+pub const MAX_CHAIN: usize = 6;
 
 /// A rotation matrix, row-major: `m[row][col]`; its columns are the images of X, Y and Z.
 pub type Mat3 = [[f64; 3]; 3];
@@ -42,12 +44,16 @@ pub type Mat3 = [[f64; 3]; 3];
 /// The identity.
 pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// One rotary axis of a chain: its signed unit direction and its travel in degrees.
+/// One rotary axis of a chain: its signed unit direction, a point on its line (with every axis at
+/// 0; the lines need not meet or be square to each other) and its travel in degrees.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainAxis {
     pub direction: [f64; 3],
     pub min: f64,
     pub max: f64,
+    /// Turns without end: every angle is allowed, `min` and `max` do not count.
+    pub endless: bool,
+    pub point: [f64; 3],
 }
 
 /// One way to reach a tool axis.
@@ -142,6 +148,9 @@ pub fn wrap_degrees(a: f64) -> f64 {
 
 /// `angle` (or the angle a multiple of 360 degrees away) inside `min..=max`, if there is one.
 pub fn fit_to_travel(angle: f64, min: f64, max: f64) -> Option<f64> {
+    if !(min.is_finite() && max.is_finite()) {
+        return Some(wrap_degrees(angle));
+    }
     let base = wrap_degrees(angle);
     [0.0, -360.0, 360.0, -720.0, 720.0].into_iter().map(|k| base + k).find(|a| *a >= min - 1.0e-7 && *a <= max + 1.0e-7).map(|a| a.clamp(min, max))
 }
@@ -155,14 +164,12 @@ fn check_chain(chain: &[ChainAxis]) -> Result<()> {
         if !axis.direction.iter().all(|v| v.is_finite()) || (l - 1.0).abs() > 1.0e-9 {
             return invalid("a rotary axis direction must be a unit vector");
         }
-        if !(axis.min.is_finite() && axis.max.is_finite() && axis.min <= axis.max) {
+        if !(axis.min.is_finite() && axis.max.is_finite() && axis.min <= axis.max) && !axis.endless {
             return invalid("a rotary axis needs a travel with its least angle not above its greatest");
         }
-    }
-    if let [a, b] = chain
-        && len(cross(a.direction, b.direction)) < 1.0e-6
-    {
-        return invalid("the two rotary axes of a chain must not be parallel");
+        if !axis.point.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) {
+            return invalid("a point on a rotary axis must be finite numbers");
+        }
     }
     Ok(())
 }
@@ -187,10 +194,36 @@ pub fn tool_axis(chain: &[ChainAxis], angles: &[f64]) -> Result<[f64; 3]> {
     Ok(apply(&chain_rotation(chain, angles)?, [0.0, 0.0, 1.0]))
 }
 
+/// The pose of the chain at `angles`: the rotation `M` and the translation `t` of the map
+/// `x -> M x + t` that carries the workpiece frame (all axes at 0) to where it stands. Each axis turns
+/// about its own line (`point`, `direction`), and the lines of the axes after it turn with it: the
+/// map is the product of the axes' maps in the chain's order (a 4x4 homogeneous product written as
+/// rotation and translation). `pivot` replaces every axis' point by one point the plane turns about.
+/// The tilted plane's origin is `t`, its axes are the columns of `M`.
+pub fn chain_pose(chain: &[ChainAxis], angles: &[f64], pivot: Option<[f64; 3]>) -> Result<(Mat3, [f64; 3])> {
+    check_chain(chain)?;
+    if angles.len() != chain.len() || angles.iter().any(|a| !a.is_finite() || a.abs() > 1.0e6) {
+        return invalid(format!("the rotary chain has {} axes: give one finite angle for each", chain.len()));
+    }
+    if pivot.is_some_and(|p| !p.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6)) {
+        return invalid("the point the plane turns about must be finite numbers");
+    }
+    let (mut m, mut t) = (IDENTITY, [0.0; 3]);
+    for (axis, angle) in chain.iter().zip(angles) {
+        let r = rotation(axis.direction, *angle);
+        let p = pivot.unwrap_or(axis.point);
+        let tr = sub(p, apply(&r, p));
+        // (m, t) * (r, tr)
+        t = add(apply(&m, tr), t);
+        m = mul(&m, &r);
+    }
+    Ok((m, t))
+}
+
 /// Says which axis' travel an angle leaves, as a message for the user; `Ok` when all are inside.
 pub fn check_travel(chain: &[ChainAxis], names: &[&str], angles: &[f64]) -> Result<()> {
     for (i, (axis, angle)) in chain.iter().zip(angles).enumerate() {
-        if fit_to_travel(*angle, axis.min, axis.max).is_none() || (*angle < axis.min - 1.0e-7 || *angle > axis.max + 1.0e-7) {
+        if !axis.endless && (*angle < axis.min - 1.0e-7 || *angle > axis.max + 1.0e-7) {
             let name = names.get(i).copied().unwrap_or("?");
             return invalid(format!("axis {name}: {angle:.3} degrees is outside its travel ({} to {} degrees)", axis.min, axis.max));
         }
@@ -201,20 +234,44 @@ pub fn check_travel(chain: &[ChainAxis], names: &[&str], angles: &[f64]) -> Resu
 /// The angles that bring the tool axis to `target` (a direction in the workpiece frame, need not
 /// be a unit vector): none when it cannot be reached, one or two otherwise, those inside the
 /// travel first, then by the smaller sum of angles. Every solution is checked by running the
-/// chain forward again.
+/// chain forward again. For a chain of more than two axes see [`solve_fixed`].
 pub fn solve(chain: &[ChainAxis], target: [f64; 3]) -> Result<Vec<Solution>> {
+    solve_fixed(chain, target, &vec![None; chain.len()])
+}
+
+/// [`solve`] where some axes are held at the angle `fixed` gives (`Some`) and at most two turn
+/// freely (`None`): the tool axis depends on the free angles only, the closed form needs two. The
+/// fixed axes are folded away: a rotation `F` ahead of a free rotation `R(d)` is `R(F d) F`, so every
+/// fixed rotation moves to the tool end, where it only changes the vector the free axes carry.
+pub fn solve_fixed(chain: &[ChainAxis], target: [f64; 3], fixed: &[Option<f64>]) -> Result<Vec<Solution>> {
     check_chain(chain)?;
+    if fixed.len() != chain.len() || fixed.iter().flatten().any(|a| !a.is_finite() || a.abs() > 1.0e6) {
+        return invalid(format!("the rotary chain has {} axes: give each a fixed angle or none", chain.len()));
+    }
     let Some(t) = unit(target).filter(|t| t.iter().all(|v| v.is_finite())) else { return invalid("the tool axis is not a direction") };
     let ez = [0.0, 0.0, 1.0];
-    // Each candidate: the angles in the chain's order, and whether an axis was free.
+    let mut acc = IDENTITY;
+    let mut free: Vec<(usize, ChainAxis)> = Vec::new();
+    for (i, (axis, fx)) in chain.iter().zip(fixed).enumerate() {
+        match fx {
+            Some(a) => acc = mul(&acc, &rotation(axis.direction, *a)),
+            None => free.push((i, ChainAxis { direction: apply(&acc, axis.direction), ..*axis })),
+        }
+    }
+    let u0 = apply(&acc, ez);
+    if free.len() > 2 {
+        return invalid("more than two rotary axes would turn freely: fix the angles of the others");
+    }
+    // Each candidate: the angles of the free axes in order, and whether one was left free.
     let mut found: Vec<(Vec<f64>, bool)> = Vec::new();
-    // `outer` = the first axis of the chain (turns the workpiece frame last), `inner` = the one
-    // next to the tool; the tool axis is outer(inner(z)).
-    match chain {
-        [only] => {
+    // `outer` = the first free axis (turns the frame last), `inner` = the one next to the tool; the
+    // tool axis is outer(inner(u0)).
+    match free.as_slice() {
+        [] => found.push((Vec::new(), false)),
+        [(_, only)] => {
             let d = only.direction;
-            let (pz, pt) = (sub(ez, scale(d, dot(ez, d))), sub(t, scale(d, dot(t, d))));
-            if (dot(ez, d) - dot(t, d)).abs() > 1.0e-7 {
+            let (pz, pt) = (sub(u0, scale(d, dot(u0, d))), sub(t, scale(d, dot(t, d))));
+            if (dot(u0, d) - dot(t, d)).abs() > 1.0e-7 {
                 return Ok(Vec::new());
             }
             if len(pz) < 1.0e-7 {
@@ -223,26 +280,28 @@ pub fn solve(chain: &[ChainAxis], target: [f64; 3]) -> Result<Vec<Solution>> {
                 found.push((vec![signed_angle(d, pz, pt)], false));
             }
         }
-        [outer, inner] => {
+        [(_, outer), (_, inner)] => {
             let (d_out, d_in) = (outer.direction, inner.direction);
-            let c = dot(ez, d_in);
+            if len(cross(d_out, d_in)) < 1.0e-6 {
+                return invalid("the two rotary axes that turn must not be parallel");
+            }
+            let c = dot(u0, d_in);
             let k = dot(t, d_out) - c * dot(d_in, d_out);
             let mut phis: Vec<(f64, bool)> = Vec::new();
             let r2 = 1.0 - c * c;
             if r2 < 1.0e-12 {
-                // The tool axis lies along the inner axis: it stays z whatever the inner angle.
-                if (dot(ez, d_out) - dot(t, d_out)).abs() <= 1.0e-7 {
+                // The tool axis lies along the inner axis: it stays put whatever the inner angle.
+                if (dot(u0, d_out) - dot(t, d_out)).abs() <= 1.0e-7 {
                     phis.push((0.0, true));
                 }
             } else {
                 let r = det::sqrt(r2);
-                let Some(e1) = unit(sub(ez, scale(d_in, c))) else { return Ok(Vec::new()) };
+                let Some(e1) = unit(sub(u0, scale(d_in, c))) else { return Ok(Vec::new()) };
                 let e2 = cross(d_in, e1);
                 let (a1, a2) = (dot(e1, d_out), dot(e2, d_out));
                 let amp = r * det::sqrt(a1 * a1 + a2 * a2);
                 if amp < 1.0e-9 {
-                    // The inner axis is parallel to the outer one's direction in effect: no angle of
-                    // it changes the component the outer axis keeps.
+                    // No angle of the inner axis changes the component the outer axis keeps.
                     if k.abs() <= 1.0e-7 {
                         phis.push((0.0, true));
                     }
@@ -259,7 +318,7 @@ pub fn solve(chain: &[ChainAxis], target: [f64; 3]) -> Result<Vec<Solution>> {
                 }
             }
             for (phi, free_inner) in phis {
-                let u = apply(&rotation(d_in, phi), ez);
+                let u = apply(&rotation(d_in, phi), u0);
                 let (pu, pt) = (sub(u, scale(d_out, dot(u, d_out))), sub(t, scale(d_out, dot(t, d_out))));
                 if len(pu) < 1.0e-7 || len(pt) < 1.0e-7 {
                     // The tool axis lies along the outer axis: the outer angle is free.
@@ -269,16 +328,24 @@ pub fn solve(chain: &[ChainAxis], target: [f64; 3]) -> Result<Vec<Solution>> {
                 }
             }
         }
-        _ => return invalid(format!("a rotary chain has 1 to {MAX_CHAIN} axes")),
+        _ => return invalid("more than two rotary axes would turn freely: fix the angles of the others"),
     }
     let mut out: Vec<Solution> = Vec::new();
-    for (angles, singular) in found {
-        let angles: Vec<f64> = angles.into_iter().map(wrap_degrees).collect();
+    for (solved, singular) in found {
+        // The free angles into the chain's order, between the fixed ones.
+        let mut next = solved.into_iter().map(wrap_degrees);
+        let mut angles: Vec<f64> = Vec::with_capacity(chain.len());
+        for fx in fixed {
+            match fx {
+                Some(a) => angles.push(*a),
+                None => angles.push(next.next().unwrap_or(0.0)),
+            }
+        }
         let back = tool_axis(chain, &angles)?;
         if len(sub(back, t)) > 1.0e-6 {
             continue;
         }
-        let fitted: Vec<Option<f64>> = chain.iter().zip(&angles).map(|(a, v)| fit_to_travel(*v, a.min, a.max)).collect();
+        let fitted: Vec<Option<f64>> = chain.iter().zip(&angles).map(|(a, v)| if a.endless { Some(wrap_degrees(*v)) } else { fit_to_travel(*v, a.min, a.max) }).collect();
         let within = fitted.iter().all(Option::is_some);
         let angles = if within { fitted.into_iter().flatten().collect() } else { angles };
         let angles: Vec<f64> = angles.into_iter().map(|a| if a.abs() < 1.0e-9 { 0.0 } else { a }).collect();

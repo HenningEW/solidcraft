@@ -72,19 +72,21 @@ which is where a machine with the rotary axes through the work zero (the default
 `onOrientation(o, op)` is called after the tool change, spindle and coolant and before the first move, when
 `o.changes` is not empty, and once more (with `o.reset == true`) before the next operation that is upright:
 
-- `o.changes`: the axes that turn, `[{ axis: "A", degrees, direction: "x", kind: "table" | "head" }]`; for a reset every axis that was tilted, with `degrees` 0.
+- `o.changes`: the axes that turn, `[{ axis: "A", degrees, direction: [x, y, z], kind: "table" | "head" }]`, in the machine's chain order. The names, the number and the directions come from the machine (any letter that is no other address word, any direction vector, any number of axes), never from the post; for a reset every axis that was tilted, with `degrees` 0.
 - `o.reset`: the plane goes back to the setup's own.
 - `o.axes` (not on a reset): every rotary axis in use with its angle. `o.toolAxis`: where the tool points, `{ x, y, z }`, in setup coordinates.
 - `o.x`, `o.y`, `o.z`: the tilted plane's axes in setup coordinates, `o.origin` the plane's origin and `o.pivot` the rotation point (lengths in the post's units), for a control that takes a plane command (`CYCLE800`, `G68.2`) instead of axis words.
 
-Angles follow ISO 841: the tool turns right-handed about the axis direction (`+X`, `-X`, `+Y`, ...) the machine lists, for a table
-and for a head alike. The axes are listed from the workpiece to the tool. The post is responsible for a safe move before
+Angles follow ISO 841: the tool turns right-handed about the axis direction (any vector, as the machine lists it), for a table
+and for a head alike. The axes are listed from the workpiece to the tool (table axes first). Each axis turns about its own line (its
+`offset` is a point on it, so axes need not meet), carried by the axes before it; an operation that names a rotation point turns about that point instead.
+An endless axis (`endless`) has no angle limit. The post is responsible for a safe move before
 turning: the shipped LinuxCNC and Haas posts retract (`G53 G0 Z0`, property `rotaryRetract`, `"g53z"` or `"none"`) and then write
 `G0 A…` with the angle as an axis word. Axis words let SolidCraft's read-back check every angle (`angleWords: true` in the post, the default);
 a post that writes the angle another way sets `angleWords: false`, and the read-back then checks the moves only.
 
 A post without `onOrientation` refuses a program with a tilted operation, and so does a machine without rotary axes
-(`program.machine.rotary`: `{ positioned, fourth, simultaneous, axes: [{ name, direction, kind, min, max, offset }] }`; `program.machine.rotaryAxes` lists the names).
+(`program.machine.rotary`: `{ positioned, fourth, simultaneous, tcp, axes: [{ name, direction: {x, y, z}, kind, endless, min, max, offset }] }` (`tcp`: the control keeps the tool tip while the axes turn, so a post may write tip coordinates); `program.machine.rotaryAxes` lists the names).
 The program does not reset the angles after its last operation; a post that needs to can read `o.reset` of the last tilted operation or write it in `onProgramEnd`.
 
 Posts are runtime files: a new version of `linuxcnc.js` or `haas.js` in the repository does not replace the one in your posts folder. Copy it there yourself.

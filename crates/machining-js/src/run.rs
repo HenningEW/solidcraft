@@ -135,11 +135,11 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
                         solidcraft_machining::RotaryKind::Table => "table",
                         solidcraft_machining::RotaryKind::Head => "head",
                     },
-                    "min": a.min, "max": a.max, "offset": {"x": a.offset[0] / per, "y": a.offset[1] / per, "z": a.offset[2] / per},
+                    "endless": a.endless, "min": a.min, "max": a.max, "offset": {"x": a.offset[0] / per, "y": a.offset[1] / per, "z": a.offset[2] / per},
                 })
             })
             .collect();
-        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "axes": axes}));
+        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "tcp": m.rotary.tcp, "axes": axes}));
     }
     put("maxSpindleRpm", json!(m.max_spindle_rpm));
     put("toolPositions", json!(m.tool_positions));

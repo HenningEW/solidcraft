@@ -104,12 +104,21 @@ fn degrees(app: &SolveApp, text: &str) -> Option<f64> {
     }
 }
 
+/// The axes a face pick holds at their typed angles: with more than two rotary axes only two can turn the tool to a
+/// face, so the others (the first ones of the chain) keep the angle typed for them.
+fn held(app: &SolveApp, caps: &RotaryCaps, o: &OrientUi) -> Vec<(String, f64)> {
+    let names = caps.names();
+    let keep = names.len().saturating_sub(2);
+    names.iter().take(keep).map(|n| ((*n).to_owned(), o.angles.iter().find(|(a, _)| a == n).and_then(|(_, t)| degrees(app, t)).unwrap_or(0.0))).collect()
+}
+
 /// What the face pick asks of the machine (cached while the design and the pick stay).
 fn face_reply(app: &SolveApp, c: &mut Operation, inputs: &[SelInput]) -> Option<Result<Value, String>> {
     let (body, at) = picked(inputs, input_at(inputs)).into_iter().next()?;
-    let key = format!("{}|{}|{body}|{at:?}", app.session.revision, c.setup);
+    let fixed: serde_json::Map<String, Value> = caps(app, c).map(|k| held(app, &k, &c.orient)).unwrap_or_default().into_iter().map(|(n, d)| (n, json!(d))).collect();
+    let key = format!("{}|{}|{body}|{at:?}|{fixed:?}", app.session.revision, c.setup);
     if c.orient.asked.as_ref().is_none_or(|(k, _)| *k != key) {
-        let reply = solidcraft_engine::cmd::orientation_from_face(&app.session, &json!({"setup": c.setup, "body": body, "at": at}));
+        let reply = solidcraft_engine::cmd::orientation_from_face(&app.session, &json!({"setup": c.setup, "body": body, "at": at, "fixed": fixed}));
         c.orient.asked = Some((key, reply));
     }
     c.orient.asked.as_ref().map(|(_, r)| r.clone())
@@ -156,7 +165,8 @@ pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Resu
         }
         FACE => {
             let (body, at) = picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
-            Ok(Some(json!({"face": {"body": body, "at": at}, "solution": o.solution.min(1)})))
+            let hold: serde_json::Map<String, Value> = held(app, &caps, o).into_iter().map(|(n, d)| (n, json!(d))).collect();
+            Ok(Some(json!({"face": {"body": body, "at": at}, "solution": o.solution.min(1), "angles": hold})))
         }
         _ => Ok(None),
     }
@@ -175,7 +185,7 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
             let labels: Vec<String> = names.iter().map(|n| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
             let mut fields = Vec::new();
             for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
-                fields.push(Field::expr(ANGLE_IDS[i.min(1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")));
+                fields.push(Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")));
             }
             entered |= host.show(fields);
             let typed: Option<Vec<f64>> = c.orient.angles.iter().map(|(_, t)| degrees(app, t)).collect();
@@ -184,7 +194,19 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
                 entered |= host.show([Field::value("manufacture_orient_axis", tr!(app, "manufacture.orient.tool_axis"), &text)]);
             }
         }
-        FACE => match face_reply(app, c, inputs) {
+        FACE => match {
+            // Beyond two rotary axes the first ones are held at the angles typed here.
+            let hold = held(app, &caps, &c.orient);
+            if !hold.is_empty() {
+                let labels: Vec<String> = hold.iter().map(|(n, _)| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
+                let mut fields = Vec::new();
+                for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
+                    fields.push(Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")));
+                }
+                entered |= host.show(fields);
+            }
+            face_reply(app, c, inputs)
+        } {
             None => entered |= host.show([Field::hint("manufacture_orient_pick", tr!(app, "manufacture.orient.pick_face"))]),
             Some(Err(e)) => entered |= host.show([Field::error_status("manufacture_orient_error", &e)]),
             Some(Ok(reply)) => {
@@ -220,5 +242,5 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
     entered
 }
 
-/// A stable id per angle row (a machine has two rotary axes at most).
-const ANGLE_IDS: [&str; 2] = ["manufacture_orient_angle_1", "manufacture_orient_angle_2"];
+/// A stable id per angle row (the last one serves any further axis).
+const ANGLE_IDS: [&str; 6] = ["manufacture_orient_angle_1", "manufacture_orient_angle_2", "manufacture_orient_angle_3", "manufacture_orient_angle_4", "manufacture_orient_angle_5", "manufacture_orient_angle_6"];

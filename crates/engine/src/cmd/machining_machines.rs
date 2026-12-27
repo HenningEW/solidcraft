@@ -137,19 +137,16 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     if let Some(r) = params.rotary {
         let mut axes = Vec::new();
         for a in r.axes {
-            let direction = AxisDirection::ALL
-                .into_iter()
-                .find(|d| d.label().eq_ignore_ascii_case(&a.direction))
-                .ok_or_else(|| bad(cmd, format!("rotary axis {}: `direction` must be x, -x, y, -y, z or -z (not `{}`)", a.name, a.direction)))?;
+            let direction: AxisDirection = serde_json::from_value(a.direction.clone()).map_err(|e| bad(cmd, format!("rotary axis {}: {e}", a.name)))?;
             let kind = match a.kind.as_deref().unwrap_or("table") {
                 "table" => RotaryKind::Table,
                 "head" => RotaryKind::Head,
                 other => return Err(bad(cmd, format!("rotary axis {}: `kind` must be table or head (not `{other}`)", a.name))),
             };
             let d = RotaryAxis::default();
-            axes.push(RotaryAxis { name: a.name, direction, kind, min: a.min.unwrap_or(d.min), max: a.max.unwrap_or(d.max), offset: a.offset.unwrap_or(d.offset) });
+            axes.push(RotaryAxis { name: a.name, direction, kind, endless: a.endless, min: a.min.unwrap_or(d.min), max: a.max.unwrap_or(d.max), offset: a.offset.unwrap_or(d.offset) });
         }
-        machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, axes };
+        machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, tcp: r.tcp, axes };
         if machine.rotary_axes.is_empty() {
             machine.rotary_axes = machine.rotary.names().into_iter().map(str::to_string).collect();
         }

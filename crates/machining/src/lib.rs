@@ -85,7 +85,7 @@ pub use gcode_turn::{Spin, TurnRead, parse_turn};
 pub use limit::{Gate, Limit, ToolPosition, Trimmed, trim as trim_to_limit};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
 pub use coolant::{Coolant, Coolants};
-pub use machine::{AxisDirection, MACHINES_FORMAT, MAX_MACHINES, LatheCaps, MAX_ROTARY_AXES, MAX_STATIONS, MAX_TURRETS, Machine, MachineLibrary, ROTARY_AXES, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key};
+pub use machine::{AxisDirection, MACHINES_FORMAT, MAX_MACHINES, LatheCaps, MAX_ROTARY_AXES, MAX_STATIONS, MAX_TURRETS, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_axis_name, valid_key};
 pub use load::{LoadReport, deepest_engagement, engagement_for, feed_factor, mean_chip, overload};
 pub use material::{CuttingRange, MATERIALS_FORMAT, MAX_MATERIALS, Material, MaterialGroup, MaterialLibrary, Start, valid_material_id};
 pub use offset::offset_regions;

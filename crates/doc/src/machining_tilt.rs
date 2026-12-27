@@ -65,12 +65,13 @@ impl CamOrientation {
         if self.solution > 1 {
             return Err(DocError::Invalid("the rotary solution is 0 or 1".into()));
         }
-        if self.angles.len() > 2 {
-            return Err(DocError::Invalid("a tilted plane has at most 2 rotary angles".into()));
+        if self.angles.len() > 6 {
+            return Err(DocError::Invalid("a tilted plane has at most 6 rotary angles".into()));
         }
         for (i, a) in self.angles.iter().enumerate() {
-            if !["A", "B", "C"].contains(&a.axis.as_str()) {
-                return Err(DocError::Invalid(format!("unknown rotary axis `{}` (A, B, C)", a.axis)));
+            // One capital letter of the machine's own naming; the machine decides which exist.
+            if a.axis.len() != 1 || !a.axis.chars().all(|c| c.is_ascii_uppercase()) {
+                return Err(DocError::Invalid(format!("`{}` cannot be a rotary axis: one capital letter", a.axis)));
             }
             if self.angles[..i].iter().any(|o| o.axis == a.axis) {
                 return Err(DocError::Invalid(format!("rotary axis {} is given twice", a.axis)));

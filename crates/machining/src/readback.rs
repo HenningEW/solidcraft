@@ -51,14 +51,19 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
     if !words {
         return true;
     }
-    let (mut at, mut next): ([f64; 3], usize) = ([0.0; 3], 0);
+    // The axes any operation turns, by their letters.
+    let mut letters: Vec<char> = program.operations.iter().filter_map(|op| op.orientation.as_ref()).flat_map(|o| o.axes.iter().filter_map(|a| a.name.chars().next())).collect();
+    letters.sort_unstable();
+    letters.dedup();
+    let mut at: Vec<f64> = vec![0.0; letters.len()];
+    let mut next = 0usize;
     let mut start = 0usize;
-    // The angles written up to and including the marks at move index `index`.
-    let mut advance = |upto: usize, at: &mut [f64; 3]| {
+    // The angles written up to and including the marks at cut index `upto`.
+    let mut advance = |upto: usize, at: &mut [f64]| {
         while let Some(m) = marks.get(next).filter(|m| m.moves <= upto) {
-            for (slot, v) in at.iter_mut().zip(m.angles) {
-                if let Some(v) = v {
-                    *slot = v;
+            for (letter, v) in &m.angles {
+                if let Some(i) = letters.iter().position(|l| l == letter) {
+                    at[i] = *v;
                 }
             }
             next += 1;
@@ -72,13 +77,13 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
             continue;
         }
         advance(start, &mut at);
-        let wanted: [f64; 3] = ["A", "B", "C"].map(|n| op.orientation.as_ref().map_or(0.0, |o| o.angle(n)));
-        if at.iter().zip(wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
+        let wanted: Vec<f64> = letters.iter().map(|l| op.orientation.as_ref().map_or(0.0, |o| o.angle(&l.to_string()))).collect();
+        if at.iter().zip(&wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
             return false;
         }
         // Nothing changes an angle between the first and the last move of the operation.
         advance(start + count - 1, &mut at);
-        if at.iter().zip(wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
+        if at.iter().zip(&wanted).any(|(a, b)| (a - b).abs() > TOLERANCE) {
             return false;
         }
         start += count;

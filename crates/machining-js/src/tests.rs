@@ -1214,8 +1214,8 @@ fn a_post_without_the_driven_events_refuses_a_driven_operation_and_a_milling_pos
 /// A flat operation, a tilted one (an A table at -90 degrees) and a flat one again.
 fn tilted_program() -> Program {
     use solidcraft_machining::{AxisDirection, Orientation, RotaryAxis, RotaryKind};
-    let axis = RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: -120.0, max: 120.0, offset: [0.0; 3] };
-    let tilt = Orientation::build(&[axis], &[-90.0], [0.0; 3]).unwrap();
+    let axis = RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] };
+    let tilt = Orientation::build(&[axis], &[-90.0], None).unwrap();
     let side = |name: &str, z: f64, orientation: Option<Orientation>| {
         let path = Toolpath {
             moves: vec![
@@ -1238,7 +1238,8 @@ fn a_table_machine() -> solidcraft_machining::Machine {
         positioned: true,
         fourth: true,
         simultaneous: false,
-        axes: vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, min: -120.0, max: 120.0, offset: [0.0; 3] }],
+        tcp: false,
+        axes: vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] }],
     };
     machine
 }

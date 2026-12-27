@@ -31,7 +31,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("machining.orientation.
     .contract(&FROM_FACE)
     .output(output_schema_for::<OrientationFromFaceResult>)
     .params(
-        "setup; body; at: [x, y, z] (a point on a planar face of the body); name? (the face's persistent name) → {face, normal (model coordinates), normal_in_setup, solutions: [{angles: [{axis, degrees}], within_limits, singular}], note?}: the rotary angles of the setup's machine that turn the tool along the face's outward normal (one solution for a 4th axis, up to two with two axes, those inside the travel first). Use a solution as `orientation: {face: {body, at, name?}, solution: 0|1}` of a milling operation, or its angles as `orientation: {angles: {A: …}}`.",
+        "setup; body; at: [x, y, z] (a point on a planar face of the body); name? (the face's persistent name); fixed? ({axis: degrees}: axes held at an angle while the others turn; needed beyond two rotary axes) → {face, normal (model coordinates), normal_in_setup, solutions: [{angles: [{axis, degrees}], within_limits, singular}], note?}: the rotary angles of the setup's machine that turn the tool along the face's outward normal (one solution for a 4th axis, up to two with two axes, those inside the travel first). Use a solution as `orientation: {face: {body, at, name?}, solution: 0|1}` of a milling operation, or its angles as `orientation: {angles: {A: …}}`.",
     )];
 
 fn eval_deg(s: &Session, e: &solidcraft_doc::Expr, key: &str) -> std::result::Result<f64, String> {
@@ -75,7 +75,15 @@ fn angles_of(s: &Session, setup: &CamSetup, machine: &Machine, o: &CamOrientatio
             let frame = work_frame(setup)?;
             let target = to_setup(&frame, normal);
             let chain = machine.rotary.chain();
-            let found = kin::solve(&chain, target).map_err(|e| e.to_string())?;
+            // Axes whose angle is given stay there; the others turn the tool to the face (at most two of them).
+            let mut fixed = Vec::new();
+            for axis in axes {
+                fixed.push(match o.angles.iter().find(|a| a.axis == axis.name) {
+                    Some(a) => Some(eval_deg(s, &a.angle, &format!("angle {}", axis.name))?),
+                    None => None,
+                });
+            }
+            let found = kin::solve_fixed(&chain, target, &fixed).map_err(|e| e.to_string())?;
             let pick = found.get(usize::from(o.solution)).ok_or_else(|| {
                 if found.is_empty() {
                     format!("the rotary axes of `{}` cannot turn the tool to that face (it does not lie in what the axes reach)", machine.name)
@@ -99,9 +107,10 @@ fn angles_of(s: &Session, setup: &CamSetup, machine: &Machine, o: &CamOrientatio
 pub(super) fn resolve(s: &Session, setup: &CamSetup, o: &CamOrientation) -> std::result::Result<(Orientation, Vec<String>), String> {
     let machine = machine_with_axes(setup)?;
     let (angles, notes) = angles_of(s, setup, &machine, o)?;
+    // Without a rotation point of its own the plane turns about the machine's axes (their own points).
     let pivot = match &o.pivot {
-        Some([x, y, z]) => [eval_len(s, x, "pivot x")?, eval_len(s, y, "pivot y")?, eval_len(s, z, "pivot z")?],
-        None => [0.0; 3],
+        Some([x, y, z]) => Some([eval_len(s, x, "pivot x")?, eval_len(s, y, "pivot y")?, eval_len(s, z, "pivot z")?]),
+        None => None,
     };
     let tilt = Orientation::build(&machine.rotary.axes, &angles, pivot).map_err(|e| e.to_string())?;
     Ok((tilt, notes))
@@ -249,8 +258,16 @@ fn face_orientation(s: &Session, p: &Value) -> Result<Value> {
             return Ok(reply);
         }
     };
-    let found = kin::solve(&machine.rotary.chain(), in_setup).map_err(|e| bad(cmd, e.to_string()))?;
     let names: Vec<&str> = machine.rotary.names();
+    let mut fixed: Vec<Option<f64>> = vec![None; names.len()];
+    if let Some(map) = p.get("fixed").filter(|v| !v.is_null()) {
+        let map = map.as_object().ok_or_else(|| bad(cmd, "`fixed` is an object {axis: degrees}"))?;
+        for (axis, v) in map {
+            let i = names.iter().position(|n| n == axis).ok_or_else(|| bad(cmd, format!("the machine has no rotary axis `{axis}`")))?;
+            fixed[i] = Some(v.as_f64().filter(|d| d.is_finite()).ok_or_else(|| bad(cmd, format!("`fixed.{axis}` must be a number of degrees")))?);
+        }
+    }
+    let found = kin::solve_fixed(&machine.rotary.chain(), in_setup, &fixed).map_err(|e| bad(cmd, e.to_string()))?;
     reply["solutions"] = json!(found
         .iter()
         .map(|f| json!({
@@ -323,6 +340,40 @@ mod tests {
         run(&mut s, "machining.setup", json!({"name": "Plain", "machine": null, "work_origin": [0, 0, 10]}));
         let plain = run(&mut s, "machining.orientation.from_face", json!({"setup": "Plain", "body": "Block", "at": [20, 30, 5]}));
         assert!(plain["solutions"].as_array().unwrap().is_empty() && plain["note"].is_string(), "{plain}");
+    }
+
+    /// A machine with three rotary axes (C table about Z, A table about X, B head about Y) and one with a swivel at 45
+    /// degrees: the angles of a face come out per axis name, the third axis is held, and an oblique axis is accepted.
+    /// Derived: with C held at 0, R_A(a) R_B(b) z = (sin b, -cos b sin a, cos b cos a); the +Y face (0, 1, 0) needs
+    /// sin b = 0 and cos b sin a = -1: (a, b) = (-90, 0) or (90, 180).
+    #[test]
+    fn a_machine_with_three_free_axes_holds_one_and_names_its_axes_freely() {
+        let mut s = mill();
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "tri", "name": "Tri", "post": "linuxcnc", "rotary": {"positioned": true, "fourth": true, "simultaneous": true, "tcp": true, "axes": [
+                {"name": "C", "direction": "z", "kind": "table", "endless": true},
+                {"name": "A", "direction": [1, 0, 0], "kind": "table", "offset": [0, 0, -20]},
+                {"name": "B", "direction": "y", "kind": "head"}]}}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Tri", "machine": "tri", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
+        let at = json!({"setup": "Tri", "body": "Block", "at": [20, 30, 5]});
+        assert!(s.execute("machining.orientation.from_face", &at).is_err(), "three free axes cannot be solved");
+        let mut held = at.clone();
+        held["fixed"] = json!({"C": 0});
+        let r = run(&mut s, "machining.orientation.from_face", held);
+        let sols = r["solutions"].as_array().unwrap();
+        assert_eq!(sols.len(), 2, "{r}");
+        let angle = |sol: &Value, axis: &str| sol["angles"].as_array().unwrap().iter().find(|a| a["axis"] == axis).unwrap()["degrees"].as_f64().unwrap();
+        assert!(angle(&sols[0], "C").abs() < 1e-9 && (angle(&sols[0], "A") + 90.0).abs() < 1e-9 && angle(&sols[0], "B").abs() < 1e-9, "{r}");
+        assert!((angle(&sols[1], "A") - 90.0).abs() < 1e-9 && (angle(&sols[1], "B").abs() - 180.0).abs() < 1e-9, "{r}");
+        let mut bad = at.clone();
+        bad["fixed"] = json!({"Q": 1});
+        assert!(s.execute("machining.orientation.from_face", &bad).is_err());
+        // An axis name the post would take for something else is refused when the machine is saved.
+        assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "X", "direction": "x"}]}})).is_err());
+        assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "A", "direction": [0, 0, 0]}]}})).is_err());
     }
 
     /// The decisive run: an upright cut, one in the plane of the +Y face, and an upright one again. The program turns
