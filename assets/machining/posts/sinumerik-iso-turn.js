@@ -201,6 +201,11 @@ function onDrivenStart(d, op) {
   feed.reset();
 }
 
+// A speed change of the live tool inside a driven operation (UNVERIFIED, as the rest of the driven block).
+function onDrivenSpeed(rpm, op) {
+  blk("S" + fmt(rpm, { decimals: 0 }), property("liveToolOn"));
+}
+
 function onDrivenEnd(d, op) {
   if (d.mode === "face") blk(property("faceOff"));
   blk(property("liveToolOff"));

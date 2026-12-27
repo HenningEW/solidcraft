@@ -12,7 +12,7 @@ use crate::dialogs_manufacture::{Operation, picked};
 use crate::selection::{PLANAR_FACES, SelInput};
 use crate::tool_form::Field;
 use serde_json::{Value, json};
-use solidcraft_engine::doc::machining::{CamOrientation, CamOrientationSource, CamOutput};
+use solidcraft_engine::doc::machining::{CamApproach, CamOrientation, CamOrientationSource, CamOutput};
 use solidcraft_machining::{RotaryCaps, kinematics};
 
 /// The face input's label.
@@ -40,6 +40,8 @@ pub(crate) struct OrientUi {
     pub solution: usize,
     /// Polar output (radial and rotary axis) instead of cartesian; only for a machine that can.
     pub polar: bool,
+    /// A lathe with driven tools: 0 the end face, 1 a side plane (the tool along a radius).
+    pub radial: usize,
     /// What `machining.orientation.from_face` last answered, and for which picks.
     asked: Option<(String, Result<Value, String>)>,
 }
@@ -58,6 +60,7 @@ impl OrientUi {
             angles: o.angles.iter().map(|a| (a.axis.clone(), a.angle.as_str().to_owned())).collect(),
             solution: usize::from(o.solution),
             polar: o.output == CamOutput::Polar,
+            radial: usize::from(o.approach == CamApproach::Radial),
             asked: None,
         }
     }
@@ -81,9 +84,27 @@ fn caps(app: &SolveApp, c: &Operation) -> Option<RotaryCaps> {
     serde_json::from_value::<RotaryCaps>(machine["rotary"].clone()).ok().filter(RotaryCaps::can_tilt)
 }
 
-/// Whether the window has the tab: the setup's machine can tilt.
+/// What a lathe with driven tools offers: its C axis' word and whether it can write polar output.
+struct LatheView {
+    spin: String,
+    polar: bool,
+}
+
+/// The setup's machine when it mills with driven tools on a C axis (a lathe): its milling operations work on the end face
+/// or on a side plane of the workpiece instead of in a tilted plane.
+fn lathe(app: &SolveApp, c: &Operation) -> Option<LatheView> {
+    let id = c.setup_machine(app)?;
+    let json = app.manufacture.machines.iter().find(|m| m["id"].as_str() == Some(id.as_str()))?;
+    let machine = serde_json::from_value::<solidcraft_machining::Machine>(json.clone()).ok()?;
+    if !machine.mills_with_driven_tools() {
+        return None;
+    }
+    Some(LatheView { spin: machine.spin_axis()?, polar: machine.can_polar() })
+}
+
+/// Whether the window has the tab: the setup's machine can tilt, or is a lathe with driven tools.
 pub(crate) fn offered(app: &SolveApp, c: &Operation) -> bool {
-    caps(app, c).is_some()
+    caps(app, c).is_some() || lathe(app, c).is_some()
 }
 
 /// The index of the face input among the inputs: just before the heights' points.
@@ -150,6 +171,9 @@ fn solution_labels(app: &SolveApp, reply: &Value) -> Vec<String> {
 /// The `orientation` parameter of the operation's command: `None` leaves it out (the setup's
 /// default counts), `null` is upright, an object is a plane.
 pub(crate) fn params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Option<Value>, String> {
+    if let Some(l) = lathe(app, c) {
+        return lathe_params(app, c, inputs, &l);
+    }
     let base = plane_params(app, c, inputs)?;
     // Polar output belongs to the plane the operation names itself: upright (an explicit one) or tilted.
     let polar = caps(app, c).is_some_and(|k| k.polar) && c.orient.polar && c.orient.mode != SETUP;
@@ -189,8 +213,76 @@ fn plane_params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Op
     }
 }
 
+/// The `orientation` of an operation on a lathe: the plane on the workpiece, `None` leaves it to the setup.
+fn lathe_params(app: &SolveApp, c: &Operation, inputs: &[SelInput], l: &LatheView) -> Result<Option<Value>, String> {
+    let o = &c.orient;
+    let mut plane = match o.mode {
+        ANGLES => {
+            let text = o.angles.iter().find(|(n, _)| *n == l.spin).map_or("0 deg", |(_, t)| t.as_str());
+            if text.trim().is_empty() {
+                let what = tr!(app, "manufacture.orient.angle", axis = l.spin.as_str());
+                return Err(tr!(app, "manufacture.needs_number", what = &what).to_owned());
+            }
+            let mut angles = serde_json::Map::new();
+            angles.insert(l.spin.clone(), angle_value(text));
+            json!({"angles": angles, "approach": if o.radial == 1 { "radial" } else { "axial" }})
+        }
+        FACE => {
+            let (body, at) = picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
+            json!({"face": {"body": body, "at": at}})
+        }
+        _ => return Ok(None),
+    };
+    // Polar output belongs to the end face, where the machine can write it.
+    if l.polar && o.polar && !(o.mode == ANGLES && o.radial == 1) {
+        plane["output"] = json!("polar");
+    }
+    Ok(Some(plane))
+}
+
+/// The rows of the Orientation tab of a lathe's operation.
+fn lathe_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, l: &LatheView) -> bool {
+    c.orient.sync(&[l.spin.clone()]);
+    let modes = [tr!(app, "manufacture.orient.mode_setup"), tr!(app, "manufacture.orient.mode_plane"), tr!(app, "manufacture.orient.mode_face")];
+    let mut shown = match c.orient.mode {
+        SETUP => 0,
+        FACE => 2,
+        _ => 1,
+    };
+    let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut shown, &modes).with_help(tr!(app, "manufacture.orient.lathe_mode_help"))]);
+    c.orient.mode = [SETUP, ANGLES, FACE][shown.min(2)];
+    match c.orient.mode {
+        ANGLES => {
+            let places = [tr!(app, "manufacture.orient.place_end_face"), tr!(app, "manufacture.orient.place_side")];
+            entered |= host.show([Field::choice("manufacture_orient_place", tr!(app, "manufacture.orient.place"), &mut c.orient.radial, &places).with_help(tr!(app, "manufacture.orient.place_help"))]);
+            c.orient.radial = c.orient.radial.min(1);
+            let label = if c.orient.radial == 1 { tr!(app, "manufacture.orient.c_side", axis = l.spin.as_str()) } else { tr!(app, "manufacture.orient.c_index", axis = l.spin.as_str()) };
+            if let Some((_, text)) = c.orient.angles.first_mut() {
+                entered |= host.show([Field::expr(ANGLE_IDS[0], &label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help"))]);
+            }
+        }
+        FACE => entered |= host.show([Field::hint("manufacture_orient_pick", tr!(app, "manufacture.orient.lathe_face_hint"))]),
+        _ => entered |= host.show([Field::hint("manufacture_orient_setup", tr!(app, "manufacture.orient.lathe_setup_hint"))]),
+    }
+    // The end face can be written as a radius and an angle where the machine can; else the reason is said.
+    if c.orient.mode != SETUP && !(c.orient.mode == ANGLES && c.orient.radial == 1) {
+        if l.polar {
+            let options = [tr!(app, "manufacture.orient.output_cartesian"), tr!(app, "manufacture.orient.output_polar")];
+            entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options).with_help(tr!(app, "manufacture.orient.output_help"))]);
+        } else {
+            c.orient.polar = false;
+            entered |= host.show([Field::hint("manufacture_orient_polar_off", tr!(app, "manufacture.orient.polar_off"))]);
+        }
+    }
+    entered |= host.show([Field::hint("manufacture_orient_sim", tr!(app, "manufacture.orient.not_simulated"))]);
+    entered
+}
+
 /// The rows of the Orientation tab.
 pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
+    if let Some(l) = lathe(app, c) {
+        return lathe_rows(app, host, c, &l);
+    }
     let Some(caps) = caps(app, c) else { return false };
     let names: Vec<String> = caps.names().into_iter().map(str::to_owned).collect();
     c.orient.sync(&names);

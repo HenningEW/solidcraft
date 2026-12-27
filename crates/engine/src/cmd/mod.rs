@@ -367,6 +367,7 @@ mod machining_orient;
 mod machining_library;
 mod machining_machines;
 mod machining_materials;
+mod machining_mill_turn;
 mod machining_posts;
 mod machining_rough;
 mod machining_thread;

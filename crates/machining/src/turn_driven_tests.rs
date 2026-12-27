@@ -296,3 +296,56 @@ fn a_radial_drilling_is_written_with_c_and_y_and_reads_back_in_degrees() {
     let rb = readback(&text, &program, &inch).unwrap();
     assert!(rb.within(), "{rb:?}");
 }
+
+/// The oracle for milling with driven tools: the path a milling strategy plans in the plane of a side of the workpiece, written as a
+/// driven tool's, is the path the radial drilling of the driven-tool operations plans for the same hole.
+#[test]
+fn a_drill_path_in_a_side_plane_is_what_the_radial_drilling_plans() {
+    use crate::mill_turn::{Stock, side_to_driven};
+    let (t, m) = (drill(), lathe(true));
+    let lat = LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 90.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 0.0 };
+    let d7 = plan_lateral_drill(&base(&t, Some(&m)), &lat).unwrap();
+    let c = DrivenCommon::default();
+    let params = DrillParams { cycle: CycleKind::Drill, depth: DepthMode::FullDiameter, peck: 0.0, chip_retract: 0.0, dwell: 0.0, rpm: 3000.0, order: false, return_to_r: false, expanded: true };
+    let cut = Cut { heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -5.0 }, feeds: Feeds { cut: 300.0, plunge: 150.0 }, stepdown: 5.0, link: Default::default() };
+    let (local, _) = crate::drill::drill(&[DrillHole { x: 0.0, y: 0.0, top: 0.0, bottom: -5.0, through: false }], &t, &params, &cut).unwrap();
+    // In the side plane the hole is at X' 20 (Z -20), on the centre line (Y' 0), the surface at Z' 20 (the radius).
+    let plane = Toolpath {
+        moves: local
+            .moves
+            .iter()
+            .map(|m| match *m {
+                Move::Rapid { to } => Move::Rapid { to: Vec3::new(20.0, 0.0, 20.0 + to.z) },
+                Move::Feed { to, feed } => Move::Feed { to: Vec3::new(20.0, 0.0, 20.0 + to.z), feed },
+                other => other,
+            })
+            .collect(),
+    };
+    let stock = Stock { r0: 0.0, r1: 20.0, free: (-45.0, 0.0), z_face: 0.0, safe_radius: 25.0, safe_height: 5.0 };
+    let mine = side_to_driven(&plane, 90.0, &stock, 5.0).unwrap();
+    assert_eq!(mine.work.mode, DrivenMode::Lateral);
+    // The first move is the way round the stock; the rest equals the planner's, move for move.
+    assert_eq!(&mine.path.moves[1..], &d7.path.moves[..]);
+}
+
+/// The same for the end face: a drill path in the plane of the face with the control converting is what the face drilling plans.
+#[test]
+fn a_drill_path_in_the_end_face_is_what_the_face_drilling_plans() {
+    use crate::mill_turn::{FaceOutput, Stock, face_frame, face_to_driven};
+    let (t, m) = (drill(), lathe(false));
+    let holes = vec![[10.0, 0.0], [0.0, 12.0]];
+    let d7 = plan_face_drill(&base(&t, Some(&m)), &face_drill(holes.clone())).unwrap();
+    let c = DrivenCommon::default();
+    let params = DrillParams { cycle: CycleKind::Drill, depth: DepthMode::FullDiameter, peck: 0.0, chip_retract: 0.0, dwell: 0.0, rpm: 3000.0, order: false, return_to_r: false, expanded: true };
+    let cut = Cut { heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -8.0 }, feeds: Feeds { cut: 300.0, plunge: 150.0 }, stepdown: 8.0, link: Default::default() };
+    let hs: Vec<DrillHole> = holes.iter().map(|h| DrillHole { x: h[0], y: h[1], top: 0.0, bottom: -8.0, through: false }).collect();
+    let (plane, _) = crate::drill::drill(&hs, &t, &params, &cut).unwrap();
+    let stock = Stock { r0: 0.0, r1: 20.0, free: (-45.0, 0.0), z_face: 0.0, safe_radius: 25.0, safe_height: 5.0 };
+    let mine = face_to_driven(&plane, &face_frame(0.0, 1.0, 0.0), FaceOutput::Cartesian, &stock, None, 0.01).unwrap();
+    assert_eq!(mine.work.mode, DrivenMode::Face);
+    assert_eq!(&mine.path.moves[1..], &d7.path.moves[..]);
+    // Converted here the same path is a radius and an angle: the second hole (0, 12) is at r 12, C 90.
+    let polar = face_to_driven(&plane, &face_frame(0.0, 1.0, 0.0), FaceOutput::Polar, &stock, None, 0.01).unwrap();
+    assert_eq!(polar.work.mode, DrivenMode::Polar);
+    assert!(polar.path.moves.iter().filter_map(Move::target).any(|p| (p.x - 12.0).abs() < 1e-9 && (p.y - 90.0).abs() < 1e-9));
+}

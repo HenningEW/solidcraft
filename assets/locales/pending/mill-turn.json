@@ -1,0 +1,32 @@
+{
+  "en": {
+    "manufacture.machines.lathe_driven_rpm": "Speed limit of the driven tools",
+    "manufacture.machines.lathe_polar": "Polar output (X/C interpolation on the end face)",
+    "manufacture.orient.c_index": "Index of the plane about the axis ({axis})",
+    "manufacture.orient.c_side": "Angle of the side ({axis})",
+    "manufacture.orient.lathe_face_hint": "The plane follows the picked face: a face square to the turning axis is the end face, a face along it a side plane at its angle.",
+    "manufacture.orient.lathe_mode_help": "As the setup: the setup's default (the end face if it has none). Plane: the end face, or a side plane at a C angle. Face of the part: click a flat face.",
+    "manufacture.orient.lathe_setup_hint": "The operation works in the plane the setup names, or on the end face when it names none.",
+    "manufacture.orient.mode_plane": "Plane on the workpiece",
+    "manufacture.orient.place": "Plane",
+    "manufacture.orient.place_end_face": "End face",
+    "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+    "manufacture.orient.place_side": "Side (tool along a radius)",
+    "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft."
+  },
+  "de": {
+    "manufacture.machines.lathe_driven_rpm": "Drehzahlgrenze der angetriebenen Werkzeuge",
+    "manufacture.machines.lathe_polar": "Polar-Ausgabe (X/C-Interpolation an der Stirnseite)",
+    "manufacture.orient.c_index": "Teilung der Ebene um die Achse ({axis})",
+    "manufacture.orient.c_side": "Winkel der Mantelseite ({axis})",
+    "manufacture.orient.lathe_face_hint": "Die Ebene folgt der gewählten Fläche: eine Fläche quer zur Drehachse ist die Stirnseite, eine Fläche längs dazu eine Mantelebene bei ihrem Winkel.",
+    "manufacture.orient.lathe_mode_help": "Wie die Aufspannung: deren Vorgabe (die Stirnseite, wenn sie keine hat). Ebene: die Stirnseite oder eine Mantelebene bei einem C-Winkel. Fläche des Teils: eine ebene Fläche anklicken.",
+    "manufacture.orient.lathe_setup_hint": "Die Operation arbeitet in der Ebene der Aufspannung, oder an der Stirnseite, wenn diese keine nennt.",
+    "manufacture.orient.mode_plane": "Ebene am Werkstück",
+    "manufacture.orient.place": "Ebene",
+    "manufacture.orient.place_end_face": "Stirnseite",
+    "manufacture.orient.place_help": "Stirnseite: quer zur Drehachse am freien Ende; der C-Winkel dreht die Ebene um die Achse. Mantel: eine Ebene, die die Oberfläche beim C-Winkel berührt; Bohrungen und Nuten auf ihrer Mittellinie längs Z.",
+    "manufacture.orient.place_side": "Mantel (Werkzeug entlang eines Radius)",
+    "manufacture.orient.polar_off": "Diese Maschine kann keine Polar-Ausgabe schreiben: SolidCraft schreibt die Stirnseite als Radius und C-Winkel."
+  }
+}

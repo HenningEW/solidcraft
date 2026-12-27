@@ -2394,6 +2394,43 @@ mod tests {
         assert!(commands(&h.app, &c, &inputs).is_err(), "a face tilt needs the face picked");
     }
 
+    /// On a lathe with driven tools the Orientation tab is the plane on the workpiece: the end face (the C angle indexes it) or a side
+    /// plane at a C angle; polar output is sent only where the machine can write it.
+    #[test]
+    fn manufacture_orientation_tab_of_a_lathe_names_the_plane_on_the_workpiece() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
+        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"live"})).unwrap();
+        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
+        let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
+        for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
+            inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
+        }
+        let mut m = solidcraft_machining::Machine::new("live", "Live");
+        m.technologies = solidcraft_machining::Technologies { milling: false, turning: true, ..solidcraft_machining::Technologies::default() };
+        m.lathe.driven_tools = true;
+        h.app.manufacture.machines = vec![serde_json::to_value(&m).unwrap()];
+        assert!(!orient::offered(&h.app, &c), "driven tools without a C axis: nothing to index or position with");
+        m.lathe.c_axis = true;
+        h.app.manufacture.machines = vec![serde_json::to_value(&m).unwrap()];
+        assert!(orient::offered(&h.app, &c), "driven tools and a C axis: the tab is there");
+        let order = |c: &Operation| commands(&h.app, c, &inputs).unwrap().last().unwrap().1.clone();
+        assert!(order(&c).get("orientation").is_none(), "as the setup: nothing is sent");
+        c.orient.mode = 2;
+        c.orient.angles = vec![("C".into(), "90".into())];
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"C": 90.0}, "approach": "axial"}));
+        c.orient.radial = 1;
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"C": 90.0}, "approach": "radial"}));
+        // The machine cannot write polar output: asking for it sends nothing.
+        c.orient.polar = true;
+        assert_eq!(order(&c)["orientation"], json!({"angles": {"C": 90.0}, "approach": "radial"}));
+        c.orient.mode = 3;
+        assert!(commands(&h.app, &c, &inputs).is_err(), "a plane from a face needs the face picked");
+        let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "C", "angle": "90 deg"}], "approach": "radial"})).unwrap();
+        assert_eq!(orient::OrientUi::of(Some(&saved)).radial, 1, "an edited operation shows its side plane again");
+    }
+
     /// A typed roughness sets the feed per tooth, a typed feed per tooth shows its roughness.
     #[test]
     fn manufacture_roughness_and_feed_per_tooth_follow_each_other() {

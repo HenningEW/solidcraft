@@ -179,6 +179,7 @@ function onDrivenStart(d, op) {
   blk(d.mode === "face" ? "G17" : d.yOffset !== 0 ? "G19" : "G18");
   if (property("cAxisEngage")) blk(property("cAxisEngage"));
   blk("P" + fmt(op.spindleRpm, { decimals: 0 }), "M133");
+  if (d.mode === "polar") comment("polar path: X and C are interpolated together as written (the path is already cut into short lines)");
   if (d.mode === "face") {
     blk("G00", "X" + fmt(x(d.diameter / 2 + 10)), "C0", "Z" + fmt(d.firstZ));
     blk("G112");
@@ -186,6 +187,11 @@ function onDrivenStart(d, op) {
   ["x", "y", "z", "c"].forEach(function (k) { axis[k].reset(); });
   motion.reset();
   feed.reset();
+}
+
+// A speed change of the live tool inside a driven operation (a mixed program: the main spindle is never touched here).
+function onDrivenSpeed(rpm, op) {
+  blk("P" + fmt(rpm, { decimals: 0 }), "M133");
 }
 
 function onDrivenEnd(d, op) {

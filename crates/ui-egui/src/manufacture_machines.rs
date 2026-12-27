@@ -48,6 +48,10 @@ struct LatheDraft {
     stations: String,
     sub_spindle_rpm: String,
     css_limit: String,
+    /// The highest speed of the driven tools (rev/min), with driven tools.
+    driven_rpm: String,
+    /// The control can run a path as a radius and a C angle (polar output): with driven tools and a C axis.
+    polar: bool,
 }
 
 /// The lathe flags in the order of [`LatheDraft::flags`]: the keys of the machine file and the
@@ -70,6 +74,8 @@ impl LatheDraft {
             stations: count("stations_per_turret"),
             sub_spindle_rpm: text(lathe, "sub_spindle_max_rpm"),
             css_limit: text(lathe, "css_rpm_limit"),
+            driven_rpm: text(lathe, "driven_max_rpm"),
+            polar: false,
         }
     }
 
@@ -84,9 +90,10 @@ impl LatheDraft {
             ("stations_per_turret", &self.stations, "manufacture.machines.lathe_stations"),
             ("sub_spindle_max_rpm", &self.sub_spindle_rpm, "manufacture.machines.lathe_sub_spindle_rpm"),
             ("css_rpm_limit", &self.css_limit, "manufacture.machines.lathe_css_limit"),
+            ("driven_max_rpm", &self.driven_rpm, "manufacture.machines.lathe_driven_rpm"),
         ] {
             // The two speeds are shown, and so written, only with the ability they belong to.
-            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3]) || (key == "css_rpm_limit" && !self.flags[5]);
+            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3]) || (key == "css_rpm_limit" && !self.flags[5]) || (key == "driven_max_rpm" && !self.flags[0]);
             if value.trim().is_empty() || hidden {
                 continue;
             }
@@ -269,7 +276,7 @@ impl Draft {
             // Absent means milling only.
             technologies: serde_json::from_value(machine["technologies"].clone()).unwrap_or_default(),
             // Absent means none of it.
-            lathe: LatheDraft::of(&machine["lathe"]),
+            lathe: LatheDraft { polar: machine["rotary"]["polar"].as_bool().unwrap_or(false), ..LatheDraft::of(&machine["lathe"]) },
             tilt: TiltDraft::of(&machine["rotary"]),
         }
     }
@@ -288,6 +295,10 @@ impl Draft {
         // The lathe's capabilities belong to a machine that turns; without the technology none are saved.
         if self.technologies.turning {
             params["lathe"] = self.lathe.params(app)?;
+            // Polar output of a lathe needs its C axis described as a rotary axis (about Z, without end).
+            if self.lathe.polar && self.lathe.flags[0] && self.lathe.flags[1] && !self.technologies.milling {
+                params["rotary"] = json!({"polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360.0, "max": 360.0, "offset": [0.0, 0.0, 0.0]}]});
+            }
         }
         // The rotary axes belong to a mill. The old list of axis names follows the described axes.
         if self.technologies.milling && self.tilt.any() {
@@ -696,6 +707,13 @@ fn lathe_rows(app: &SolveApp, ui: &mut egui::Ui, l: &mut LatheDraft) {
     }
     if l.flags[5] {
         ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_css_limit"), &mut l.css_limit, "rpm");
+    }
+    // Driven tools: their own speed limit, and (with the C axis) polar output.
+    if l.flags[0] {
+        ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_driven_rpm"), &mut l.driven_rpm, "rpm");
+        if l.flags[1] {
+            ui_kit::checkbox(ui, tr!(app, "manufacture.machines.lathe_polar"), &mut l.polar);
+        }
     }
 }
 
