@@ -1,4 +1,5 @@
 use super::*;
+use cad_geom::det::DetMath;
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
@@ -264,7 +265,7 @@ fn an_axis_along_the_tool_cannot_be_read_back_from_the_tool_axis() {
     let (p1, p2) = ([10.0, -20.0, 30.0], [0.0, 5.0, -15.0]);
     let chain = [ChainAxis { point: p1, ..axis(X) }, ChainAxis { point: p2, ..axis(Z) }];
     let (m, t) = chain_pose(&chain, &[25.0, 42.0], None).unwrap();
-    let (sin_a, cos_a) = 25.0f64.to_radians().sin_cos();
+    let (sin_a, cos_a) = 25.0f64.to_radians().det_sin_cos();
     assert!(near(column(&m, 2), [0.0, -sin_a, cos_a]));
     let s = solve(&chain, column(&m, 2)).unwrap();
     assert_eq!(s.len(), 1, "{s:?}");
@@ -275,7 +276,7 @@ fn an_axis_along_the_tool_cannot_be_read_back_from_the_tool_axis() {
     // The two poses are not the same one: T_A T_C q = T_A (R_Z(42) (q - p2) + p2), so pose (25, 42) at q is pose (25, 0) at q
     // turned by 42 about the C line. A caller must run the code and the plane with the SAME angles, those of the solution.
     let q = [3.0, -4.0, 5.0];
-    let (sin_c, cos_c) = 42.0f64.to_radians().sin_cos();
+    let (sin_c, cos_c) = 42.0f64.to_radians().det_sin_cos();
     let d = [q[0] - p2[0], q[1] - p2[1]];
     let turned = [cos_c * d[0] - sin_c * d[1] + p2[0], sin_c * d[0] + cos_c * d[1] + p2[1], q[2]];
     let tip = from_tilted(&m, t, q);

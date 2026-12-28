@@ -5,6 +5,7 @@ use solidcraft_geom::prelude::*;
 
 use super::*;
 use crate::offset::Shape;
+use cad_geom::det::DetMath;
 
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2::new(x, y)
@@ -139,16 +140,16 @@ fn polygon_with_many_shallow_corners_offsets_to_one_loop() {
     // A regular 720-gon: neighbouring sides turn by half a degree.
     let (n, radius) = (720usize, 25.0);
     let pts: Vec<(f64, f64)> =
-        (0..n).map(|i| (radius * (i as f64 * 2.0 * PI / n as f64).cos(), radius * (i as f64 * 2.0 * PI / n as f64).sin())).collect();
+        (0..n).map(|i| (radius * (i as f64 * 2.0 * PI / n as f64).det_cos(), radius * (i as f64 * 2.0 * PI / n as f64).det_sin())).collect();
     let gon = [polygon(&pts)];
     let half = PI / n as f64;
-    let (apothem, perimeter) = (radius * half.cos(), 2.0 * n as f64 * radius * half.sin());
+    let (apothem, perimeter) = (radius * half.det_cos(), 2.0 * n as f64 * radius * half.det_sin());
     let inner = offset_regions(&gon, 4.0, 0.01).unwrap();
     assert_eq!(inner.len(), 1);
-    close(area(&inner), n as f64 * (apothem - 4.0).powi(2) * half.tan(), 1e-3);
+    close(area(&inner), n as f64 * (apothem - 4.0).det_powi(2) * half.det_tan(), 1e-3);
     let outer = offset_regions(&gon, -4.0, 0.01).unwrap();
     assert_eq!(outer.len(), 1);
-    close(area(&outer), n as f64 * apothem.powi(2) * half.tan() + perimeter * 4.0 + PI * 16.0, 1e-3);
+    close(area(&outer), n as f64 * apothem.det_powi(2) * half.det_tan() + perimeter * 4.0 + PI * 16.0, 1e-3);
 }
 
 #[test]
@@ -250,7 +251,7 @@ fn contour_runs_round_the_part_with_the_wall_on_the_chosen_side() {
     assert!(turns(&climb) < 0.0);
     assert!(turns(&run(false)) > 0.0);
     for p in cutting_points(&climb, 0.0) {
-        let outside = (p.x.clamp(0.0, 40.0) - p.x).hypot(p.y.clamp(0.0, 30.0) - p.y);
+        let outside = (p.x.clamp(0.0, 40.0) - p.x).det_hypot(p.y.clamp(0.0, 30.0) - p.y);
         close(outside, 3.0, 1e-6);
     }
     // Inside an opening the tool must fit.
@@ -280,9 +281,9 @@ fn steepest(path: &Toolpath, top: f64) -> (f64, bool) {
         if !w[1].1 || b.z >= a.z - 1e-9 || a.z > top + 1e-9 {
             continue;
         }
-        let run = (b.x - a.x).hypot(b.y - a.y);
+        let run = (b.x - a.x).det_hypot(b.y - a.y);
         plunges |= run < 1e-9;
-        angle = angle.max((a.z - b.z).atan2(run));
+        angle = angle.max((a.z - b.z).det_atan2(run));
     }
     (angle, plunges)
 }
@@ -313,7 +314,7 @@ fn ramps_replace_plunges_into_material() {
     let down: Vec<Vec3> = path
         .points(0.002)
         .windows(2)
-        .filter(|w| w[1].1 && w[1].0.z < w[0].0.z - 1e-9 && (w[0].0.x - w[1].0.x).hypot(w[0].0.y - w[1].0.y) < 1e-9)
+        .filter(|w| w[1].1 && w[1].0.z < w[0].0.z - 1e-9 && (w[0].0.x - w[1].0.x).det_hypot(w[0].0.y - w[1].0.y) < 1e-9)
         .map(|w| w[1].0)
         .collect();
     assert!(!down.is_empty());
@@ -336,11 +337,11 @@ fn ramps_replace_plunges_into_material() {
         if !w[1].1 || b.z >= a.z - 1e-9 || a.z > 0.0 + 1e-9 {
             continue;
         }
-        let run = (b.x - a.x).hypot(b.y - a.y);
+        let run = (b.x - a.x).det_hypot(b.y - a.y);
         if run < 1e-9 {
             plunges = true;
         } else if a.z - b.z > 0.5 + 1e-9 {
-            angle = angle.max((a.z - b.z).atan2(run));
+            angle = angle.max((a.z - b.z).det_atan2(run));
         }
     }
     assert!(!plunges && angle <= ramp + 1e-6 && angle > 0.01, "{angle} {plunges}");
@@ -1288,7 +1289,7 @@ fn drilling_visits_the_nearest_hole_first_and_feeds_only_inside_the_holes() {
 fn drilling_depth_modes_account_for_the_tip_and_breakthrough() {
     let t = drill_tool();
     let tip = tip_length(&t);
-    close(tip, 3.0 / (59.0f64.to_radians()).tan(), 1e-9);
+    close(tip, 3.0 / (59.0f64.to_radians()).det_tan(), 1e-9);
     let h = DrillHole { through: true, ..hole(0.0, 0.0) };
     close(hole_depth(&h, &t, DepthMode::Bottom), -10.0, 1e-12);
     close(hole_depth(&h, &t, DepthMode::FullDiameter), -10.0 - tip, 1e-9);
@@ -1437,8 +1438,8 @@ fn leads_are_tangent_arcs_on_the_tool_side_with_the_plunge_at_their_start() {
                 assert!(d > 3.0 + 1.0, "plunge on the wall: {d}");
             }
             if let (Move::Arc { to, center, ccw, .. }, Some(from)) = (*m, at)
-                && (center.x - to.x).hypot(center.y - to.y) < 4.0 + 1e-6
-                && ((center.x - to.x).hypot(center.y - to.y) - 4.0).abs() < 1e-6
+                && (center.x - to.x).det_hypot(center.y - to.y) < 4.0 + 1e-6
+                && ((center.x - to.x).det_hypot(center.y - to.y) - 4.0).abs() < 1e-6
             {
                 // A lead arc (radius 4, a quarter turn): every point keeps the tool's distance
                 // from the part or more, on the correct side.
@@ -1497,7 +1498,7 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     for m in &p.path.moves {
         match *m {
             Move::Compensate { mode, .. } => on = mode != CompMode::Off,
-            Move::Feed { to, .. } if on && at.is_some_and(|a| (a.x - to.x).hypot(a.y - to.y) > 1e-9) => {
+            Move::Feed { to, .. } if on && at.is_some_and(|a| (a.x - to.x).det_hypot(a.y - to.y) > 1e-9) => {
                 if shape.dist(Vec2::new(to.x, to.y)) < 1e-6 {
                     on_wall += 1;
                 }
@@ -1579,7 +1580,7 @@ fn edge_chains_are_followed_on_the_chosen_side() {
     // Tool on the right of a counter-clockwise circle: outside, 13 mm from the centre.
     for (q, cutting) in path.path.points(0.005) {
         if cutting && q.z < -1.9 {
-            assert!((q.x.hypot(q.y) - 13.0).abs() < 1e-3 || q.x.hypot(q.y) > 13.0 - 1e-3);
+            assert!((q.x.det_hypot(q.y) - 13.0).abs() < 1e-3 || q.x.det_hypot(q.y) > 13.0 - 1e-3);
         }
     }
 }
@@ -1591,7 +1592,7 @@ fn boss_in_stock() -> (Region2, Region2) {
 
 fn dist_to_rect(p: Vec2, r: (f64, f64, f64, f64)) -> f64 {
     let (dx, dy) = ((r.0 - p.x).max(0.0).max(p.x - r.2), (r.1 - p.y).max(0.0).max(p.y - r.3));
-    dx.hypot(dy)
+    dx.det_hypot(dy)
 }
 
 /// Every cutting move keeps the tool a radius from the boss, the whole ring between boss and

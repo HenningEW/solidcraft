@@ -31,6 +31,7 @@ use crate::params::{bad, bool_, expr, num, req_expr, str_, string_list, vec2, ve
 use crate::schema::machining::{PostParams, PostReadback, PostResult, ThreadOpParams, ThreadOpResult};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
+use cad_geom::det::DetMath;
 
 const POST_CONTRACT: TypedContract<PostParams> = TypedContract::new();
 const THREAD_CONTRACT: TypedContract<ThreadOpParams> = TypedContract::new();
@@ -1705,7 +1706,7 @@ fn to_setup(plane: &Plane, frame: &WorkFrame, regions: &[Region2]) -> std::resul
     }
     let mirrored = facing < 0.0;
     let x_axis = plane.dir_to_world(Vec2::new(1.0, 0.0));
-    let turn = x_axis.dot(frame.y).atan2(x_axis.dot(frame.x));
+    let turn = x_axis.dot(frame.y).det_atan2(x_axis.dot(frame.x));
     let point = |p: Vec2| {
         let w = frame.local(plane.to_world(p));
         Vec2::new(w.x, w.y)
@@ -2692,27 +2693,27 @@ fn shown_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: 
         let first_new = run.len();
         if let solidcraft_machining::Move::Arc { center, ccw, .. } = *mv {
             let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
-            let radius = (from.x - center.x).hypot(from.y - center.y);
-            let start = (from.y - center.y).atan2(from.x - center.x);
+            let radius = (from.x - center.x).det_hypot(from.y - center.y);
+            let start = (from.y - center.y).det_atan2(from.x - center.x);
             let by_angle = (sweep.abs() / 2f64.to_radians()).ceil();
             let by_length = (sweep.abs() * radius / 0.5).ceil();
             let steps = by_angle.max(by_length).clamp(1.0, 720.0) as usize;
             for i in 1..=steps {
                 let t = i as f64 / steps as f64;
                 let a = start + sweep * t;
-                let p = Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t);
+                let p = Vec3::new(center.x + radius * a.det_cos(), center.y + radius * a.det_sin(), from.z + (to.z - from.z) * t);
                 run.push(world(p));
             }
             *budget = budget.saturating_sub(steps);
         } else if let solidcraft_machining::Move::ArcXz { center, ccw, .. } = *mv {
             // A turning arc in the (X, Z) plane, as many points as the arc needs for 0.5 mm / 2 degrees.
             let sweep = solidcraft_machining::arc_sweep_xz(from, to, center, ccw);
-            let radius = (from.x - center.x).hypot(from.z - center.y);
-            let start = (from.z - center.y).atan2(from.x - center.x);
+            let radius = (from.x - center.x).det_hypot(from.z - center.y);
+            let start = (from.z - center.y).det_atan2(from.x - center.x);
             let steps = (sweep.abs() / 2f64.to_radians()).ceil().max((sweep.abs() * radius / 0.5).ceil()).clamp(1.0, 720.0) as usize;
             for i in 1..=steps {
                 let a = start + sweep * (i as f64 / steps as f64);
-                run.push(world(Vec3::new(center.x + radius * a.cos(), 0.0, center.y + radius * a.sin())));
+                run.push(world(Vec3::new(center.x + radius * a.det_cos(), 0.0, center.y + radius * a.det_sin())));
             }
             *budget = budget.saturating_sub(steps);
         } else {
@@ -2850,13 +2851,13 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
                 let wrote = moved || word(to.x) != word(from.x) || word(to.y) != word(from.y);
                 if drawing {
                     let sweep = solidcraft_machining::arc_sweep(from, to, center, ccw);
-                    let radius = (from.x - center.x).hypot(from.y - center.y);
-                    let start = (from.y - center.y).atan2(from.x - center.x);
+                    let radius = (from.x - center.x).det_hypot(from.y - center.y);
+                    let start = (from.y - center.y).det_atan2(from.x - center.x);
                     let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
                     for i in 1..=steps {
                         let t = i as f64 / steps as f64;
                         let a = start + sweep * t;
-                        out.push(world(Vec3::new(center.x + radius * a.cos(), center.y + radius * a.sin(), from.z + (to.z - from.z) * t), feed));
+                        out.push(world(Vec3::new(center.x + radius * a.det_cos(), center.y + radius * a.det_sin(), from.z + (to.z - from.z) * t), feed));
                     }
                 }
                 line(wrote, &out, &mut marks);
@@ -2866,12 +2867,12 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
                 let wrote = written.write(to, true, true);
                 if drawing {
                     let sweep = solidcraft_machining::arc_sweep_xz(from, to, center, ccw);
-                    let radius = (from.x - center.x).hypot(from.z - center.y);
-                    let start = (from.z - center.y).atan2(from.x - center.x);
+                    let radius = (from.x - center.x).det_hypot(from.z - center.y);
+                    let start = (from.z - center.y).det_atan2(from.x - center.x);
                     let steps = ((sweep.abs() / 4f64.to_radians()).ceil().max((sweep.abs() * radius / 1.0).ceil())).clamp(1.0, 360.0) as usize;
                     for i in 1..=steps {
                         let a = start + sweep * (i as f64 / steps as f64);
-                        out.push(world(Vec3::new(center.x + radius * a.cos(), 0.0, center.y + radius * a.sin()), feed));
+                        out.push(world(Vec3::new(center.x + radius * a.det_cos(), 0.0, center.y + radius * a.det_sin()), feed));
                     }
                 }
                 line(wrote, &out, &mut marks);

@@ -16,6 +16,7 @@ use crate::params::bad;
 use crate::schema::machining::{HoleInfo, HolesFindParams, HolesFindResult};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
+use cad_geom::det::DetMath;
 
 const CONTRACT: TypedContract<HolesFindParams> = TypedContract::new();
 
@@ -159,7 +160,7 @@ fn items_of(body: &solidcraft_kernel::Body) -> Vec<Item> {
             out.push(Item { face, o, a, t0: c.start, t1: c.end, r0: c.radius, r1: c.radius, cone: false, turn: turn_of(body, face, o, a) });
         } else if let Some((c, half)) = cone_face(body, face).filter(|(c, _)| c.internal) {
             let (o, a) = (c.axis_point, *c.axis);
-            let k = half.tan();
+            let k = half.det_tan();
             out.push(Item { face, o, a, t0: c.start, t1: c.end, r0: c.start * k, r1: c.end * k, cone: true, turn: turn_of(body, face, o, a) });
         }
     }
@@ -345,7 +346,7 @@ fn blocked(bodies: &[ModelBody], frame: &WorkFrame, hole: &Hole) -> bool {
     let ring = hole.entry_radius * 0.9;
     for k in 0..8 {
         let a = std::f64::consts::TAU * f64::from(k) / 8.0;
-        origins.push(start + side * (ring * a.cos()) + side2 * (ring * a.sin()));
+        origins.push(start + side * (ring * a.det_cos()) + side2 * (ring * a.det_sin()));
     }
     origins.iter().any(|o| bodies.iter().any(|b| b.body.ray_meeting(*o, up).is_ok_and(|hit| hit.is_some())))
 }

@@ -14,6 +14,7 @@ use super::machining::{WorkFrame, eval_len, holes_geometry, picked_holes, work_f
 use super::machining_holes::{FULL_TURN, turn_of};
 use crate::params::{bad, bool_, expr, num, str_, vec3};
 use crate::{Result, Session};
+use cad_geom::det::DetMath;
 
 /// The picks of the operation: `bosses` for external threads, else holes as drilling picks them.
 pub(super) fn geometry(s: &Session, cmd: &str, p: &Value, setup: &CamSetup) -> Result<CamGeometry> {
@@ -147,7 +148,7 @@ fn check_room(s: &Session, frame: &WorkFrame, places: &[Place], tool: &Tool, cle
             let count = (std::f64::consts::TAU * ring / step).ceil().max(24.0) as u32;
             for k in 0..count {
                 let angle = std::f64::consts::TAU * f64::from(k) / f64::from(count);
-                let from = frame.o + frame.x * (p.x + ring * angle.cos()) + frame.y * (p.y + ring * angle.sin()) + frame.z * (p.bottom + 0.05);
+                let from = frame.o + frame.x * (p.x + ring * angle.det_cos()) + frame.y * (p.y + ring * angle.det_sin()) + frame.z * (p.bottom + 0.05);
                 if state.bodies.iter().any(|b| b.body.ray_meeting(from, frame.z).is_ok_and(|hit| hit.is_some())) {
                     return Err(format!("something stands beside the boss at X{:.3} Y{:.3}: the thread mill has no room to come down", p.x, p.y));
                 }

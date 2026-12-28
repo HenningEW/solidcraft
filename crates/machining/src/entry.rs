@@ -171,7 +171,7 @@ mod tests {
         let mut moves = vec![Move::Feed { to: way.start(&entry).extend(way.from), feed: 100.0 }];
         let end = way.wind(&entry, &mut moves).unwrap();
         assert!((end.dist(way.c) - 4.0).abs() < 1e-9, "{end:?}");
-        assert!((way.start(&entry).dist(way.c) - (4.0 + 20.2 * 3.0_f64.to_radians().tan())).abs() < 1e-9);
+        assert!((way.start(&entry).dist(way.c) - (4.0 + 20.2 * 3.0_f64.to_radians().det_tan())).abs() < 1e-9);
         let mut pos: Option<Vec3> = None;
         for m in &moves {
             let to = m.target().unwrap();
@@ -179,7 +179,7 @@ mod tests {
                 let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
                 assert!((a.dist(*center) - b.dist(*center)).abs() < 1e-9, "a round arc");
                 let length = a.dist(*center) * crate::path::arc_sweep(from, to, *center, *ccw).abs();
-                let steep = ((from.z - to.z) / length).atan();
+                let steep = ((from.z - to.z) / length).det_atan();
                 assert!(steep > 0.0 && steep <= entry.angle * 1.02, "{}", steep.to_degrees());
             }
             pos = Some(to);

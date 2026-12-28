@@ -1160,7 +1160,7 @@ mod tests {
         for (cx, cy, a0) in [(x1 - k, y1 - k, 0.0), (x0 + k, y1 - k, 90.0), (x0 + k, y0 + k, 180.0), (x1 - k, y0 + k, 270.0)] {
             for i in 0..=12 {
                 let a = (a0 + 7.5 * f64::from(i)).to_radians();
-                pts.push((cx + k * a.cos(), cy + k * a.sin()));
+                pts.push((cx + k * a.det_cos(), cy + k * a.det_sin()));
             }
         }
         Region2 { outer: poly(&pts), holes: vec![] }
@@ -1168,7 +1168,7 @@ mod tests {
 
     fn disc(cx: f64, cy: f64, r: f64) -> Region2 {
         let pts: Vec<(f64, f64)> =
-            (0..120).map(|i| (cx + r * (f64::from(i) * 3.0_f64).to_radians().cos(), cy + r * (f64::from(i) * 3.0_f64).to_radians().sin())).collect();
+            (0..120).map(|i| (cx + r * (f64::from(i) * 3.0_f64).to_radians().det_cos(), cy + r * (f64::from(i) * 3.0_f64).to_radians().det_sin())).collect();
         Region2 { outer: poly(&pts), holes: vec![] }
     }
 

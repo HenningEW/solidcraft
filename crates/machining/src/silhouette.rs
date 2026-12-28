@@ -1,4 +1,5 @@
 //! The side-view outline of a cutting tool, drawn from its numbers: what the tool library shows
+use cad_geom::det::DetMath;
 //! beside a tool so its type, diameter, flute length, corner radius and tip angle can be seen.
 //!
 //! The outline is in the tool's own coordinates: millimetres, the axis at `x = 0`, the tip at
@@ -154,7 +155,7 @@ mod tests {
         // The lowest points are on the axis: no flat of the cutting diameter remains.
         assert!(outline.points.iter().filter(|p| p[1] < 1e-9).all(|p| p[0].abs() < 1e-9));
         // A point on the arc is on the circle round (0, 3).
-        assert!(outline.points.iter().any(|p| (p[1] > 0.5 && p[1] < 2.9) && ((p[0] * p[0] + (p[1] - 3.0).powi(2)).sqrt() - 3.0).abs() < 1e-9));
+        assert!(outline.points.iter().any(|p| (p[1] > 0.5 && p[1] < 2.9) && ((p[0] * p[0] + (p[1] - 3.0).det_powi(2)).sqrt() - 3.0).abs() < 1e-9));
     }
 
     #[test]
