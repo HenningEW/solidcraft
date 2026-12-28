@@ -2010,8 +2010,9 @@ fn a_driven_tool_changes_its_own_speed_and_never_starts_the_main_spindle() {
     let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 }).unwrap();
     let mut program = driven_program(&face, &t);
     program.operations[0].path.moves.insert(1, Move::Spindle { rpm: 2000.0 });
-    // The lathe post has no `onDrivenSpeed`: refused, and not by writing `G97 S2000 M3` (which starts the main spindle).
-    let e = bundled("haas-lathe").encode(&program).unwrap_err().to_string();
+    // A lathe post without `onDrivenSpeed` refuses, and does not write `G97 S2000 M3` (which starts the main spindle).
+    let without = bundled_source("haas-lathe").replace("function onDrivenSpeed(", "function notDrivenSpeed(");
+    let e = JsPost::load(&without).unwrap().encode(&program).unwrap_err().to_string();
     assert!(e.contains("onDrivenSpeed"), "{e}");
     // A post that has it: the change is its line, between the live tool's start and stop, and `onSpindle` is not called.
     let text = JsPost::load_with(MIXED_POST, small()).unwrap().encode(&program).unwrap().text;

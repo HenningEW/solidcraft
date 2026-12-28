@@ -242,7 +242,7 @@ fn lathe_params(app: &SolveApp, c: &Operation, inputs: &[SelInput], l: &LatheVie
 
 /// The rows of the Orientation tab of a lathe's operation.
 fn lathe_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, l: &LatheView) -> bool {
-    c.orient.sync(&[l.spin.clone()]);
+    c.orient.sync(std::slice::from_ref(&l.spin));
     let modes = [tr!(app, "manufacture.orient.mode_setup"), tr!(app, "manufacture.orient.mode_plane"), tr!(app, "manufacture.orient.mode_face")];
     let mut shown = match c.orient.mode {
         SETUP => 0,

@@ -297,7 +297,7 @@ impl Draft {
             params["lathe"] = self.lathe.params(app)?;
             // Polar output of a lathe needs its C axis described as a rotary axis (about Z, without end).
             if self.lathe.polar && self.lathe.flags[0] && self.lathe.flags[1] && !self.technologies.milling {
-                params["rotary"] = json!({"polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360.0, "max": 360.0, "offset": [0.0, 0.0, 0.0]}]});
+                params["rotary"] = json!({"positioned": true, "polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360.0, "max": 360.0, "offset": [0.0, 0.0, 0.0]}]});
             }
         }
         // The rotary axes belong to a mill. The old list of axis names follows the described axes.

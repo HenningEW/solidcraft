@@ -222,7 +222,7 @@ mod tests {
         run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"}));
         let mut machine = json!({"id": "live", "name": "Live", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"driven_tools": driven, "c_axis": true, "constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}});
         if polar {
-            machine["rotary"] = json!({"polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360, "max": 360}]});
+            machine["rotary"] = json!({"positioned": true, "polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360, "max": 360}]});
         }
         run(&mut s, "machining.machines.save", machine);
         run(

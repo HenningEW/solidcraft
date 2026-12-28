@@ -213,7 +213,6 @@ impl TurnWriter<'_> {
 
     /// The moves of a driven operation as blocks, in the plane its mode names.
     fn driven_moves(&mut self, op: &crate::program::Operation, work: &crate::DrivenWork, values: &mut Values) -> Result<()> {
-        use crate::DrivenMode;
         let side = work.mode.unrolled();
         let name = plain(&op.name);
         let mut at: Option<Vec3> = None;
