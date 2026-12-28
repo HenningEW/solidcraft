@@ -205,7 +205,7 @@ fn ring(frame: &Frame, proj: &crate::viewport::Proj, r: f64, z: f64) -> Option<V
 fn paint_rect(painter: &egui::Painter, proj: &crate::viewport::Proj, frame: &Frame, r: [f64; 2], z: [f64; 2], colour: Color32, fill: u8, rings: bool) {
     let corners = [(r[0], z[0]), (r[1], z[0]), (r[1], z[1]), (r[0], z[1])].map(|(r, z)| proj.on_screen_at(frame.to_model([r, 0.0, z])));
     if let [Some(a), Some(b), Some(c), Some(d)] = corners {
-        let tint = Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), fill);
+        let tint = colour.gamma_multiply(f32::from(fill) / 255.0);
         painter.add(Shape::convex_polygon(vec![a, b, c, d], tint, Stroke::new(1.2, colour)));
     }
     if rings {
@@ -233,7 +233,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         let edge = t.origin_plane_hover;
         let corners = [(r0, z0), (r1, z0), (r1, z1), (r0, z1)].map(|(r, z)| proj.on_screen_at(frame.to_model([r, 0.0, z])));
         if let [Some(a), Some(b), Some(c), Some(d)] = corners {
-            painter.add(Shape::convex_polygon(vec![a, b, c, d], Color32::from_rgba_unmultiplied(edge.r(), edge.g(), edge.b(), 28), Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![a, b, c, d], edge.gamma_multiply(28.0 / 255.0), Stroke::NONE));
             painter.extend(Shape::dashed_line(&[a, b, c, d, a], Stroke::new(1.4, edge), 6.0, 4.0));
         }
         for at in [z0, z1] {

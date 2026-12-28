@@ -2,7 +2,7 @@
 //! toolpaths drawn over the view, and machine code out. Everything it changes goes through the
 //! `machining.*` commands, so a script or an agent does exactly what its buttons do.
 
-use egui::{Color32, Stroke, vec2};
+use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::SolveApp;
@@ -437,8 +437,8 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
     let (lo, hi) = (lo.map(|v| v - grow), hi.map(|v| v + grow));
     let t = solidcraft_theme::Tokens::get();
     let base = t.origin_plane_hover;
-    let fill = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 46)));
-    let edge = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 220)));
+    let fill = sc.color(crate::viewport::c4(base.gamma_multiply(46.0 / 255.0)));
+    let edge = sc.color(crate::viewport::c4(base.gamma_multiply(220.0 / 255.0)));
     let frame = frame_preview(app);
     let corner = |i: usize| in_model(frame, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]).map(|v| v as f32);
     // Each face as its four corners (bit 0 is X, 1 is Y, 2 is Z).
@@ -474,7 +474,7 @@ pub(crate) fn draw_heights(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
         let edge = sc.color(crate::viewport::c4(base));
         let corners = level.corners.map(|p| p.map(|v| v as f32));
         if level.cuts {
-            let fill = sc.color(crate::viewport::c4(Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 40)));
+            let fill = sc.color(crate::viewport::c4(base.gamma_multiply(40.0 / 255.0)));
             for k in [0, 1, 2, 0, 2, 3] {
                 sc.guide_tri(corners[k], fill);
             }

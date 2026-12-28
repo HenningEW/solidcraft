@@ -1019,8 +1019,7 @@ fn paint_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64;
 }
 
 fn lerp(a: Color32, b: Color32, f: f32) -> Color32 {
-    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f).round() as u8;
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+    a.lerp_to_gamma(b, f)
 }
 
 #[cfg(test)]
