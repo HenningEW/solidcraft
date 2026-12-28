@@ -43,7 +43,7 @@ pub(crate) fn toggle(app: &mut SolveApp) {
     if app.manufacture.posts_window.take().is_some() {
         return;
     }
-    let mut window = Window::default();
+    let mut window = Window { folder: String::new(), selected: None, message: None, editor: None };
     match crate::manufacture_output::refresh_posts(app) {
         Ok(folder) => window.folder = folder,
         Err(error) => window.message = Some((error, true)),
@@ -147,10 +147,11 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
     let t = solidcraft_theme::Tokens::get();
-    let titles: Vec<String> = ["manufacture.posts.col_name", "manufacture.posts.col_title", "manufacture.posts.col_extension", "manufacture.posts.col_description"]
-        .iter()
-        .map(|id| app.tr_by_id(id).to_owned())
-        .collect();
+    let titles: Vec<String> =
+        ["manufacture.posts.col_name", "manufacture.posts.col_title", "manufacture.posts.col_extension", "manufacture.posts.col_description"]
+            .iter()
+            .map(|id| app.tr_by_id(id).to_owned())
+            .collect();
     let weights = [1.4, 1.6, 0.6, 2.8];
     let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let selected = window.selected.clone();

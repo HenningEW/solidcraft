@@ -233,7 +233,17 @@ mod tests {
     use super::*;
 
     fn hold() -> Workholding {
-        Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length: 20.0, diameter: 100.0, depth: 0.0, jaws: 0, jaw_width: 0.0, jaw_height: 0.0, body_length: 30.0 }
+        Workholding {
+            kind: HoldKind::Chuck,
+            end: HoldEnd::Min,
+            length: 20.0,
+            diameter: 100.0,
+            depth: 0.0,
+            jaws: 0,
+            jaw_width: 0.0,
+            jaw_height: 0.0,
+            body_length: 30.0,
+        }
     }
 
     #[test]

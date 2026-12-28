@@ -479,8 +479,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sc-post-lib-{}", std::process::id()));
         let at = dir.display().to_string();
         let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p);
-        let shipped = run(&mut s, "machining.posts.read", json!({"name": "linuxcnc", "posts_dir": concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts")}))
-            .expect("the shipped post reads");
+        let shipped = run(
+            &mut s,
+            "machining.posts.read",
+            json!({"name": "linuxcnc", "posts_dir": concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts")}),
+        )
+        .expect("the shipped post reads");
         let source = shipped["source"].as_str().unwrap_or_default().to_owned();
         assert!(!source.is_empty());
         let saved = run(&mut s, "machining.posts.save", json!({"name": "my-copy", "source": source, "posts_dir": at})).expect("saves");
@@ -493,7 +497,10 @@ mod tests {
         assert_eq!(back["source"].as_str(), Some(changed.as_str()));
         assert!(run(&mut s, "machining.posts.save", json!({"name": "broken", "source": "this is not a post {", "posts_dir": at})).is_err());
         assert!(run(&mut s, "machining.posts.save", json!({"name": "../evil", "source": source, "posts_dir": at})).is_err());
-        assert!(run(&mut s, "machining.posts.read", json!({"name": "broken", "posts_dir": at})).is_err(), "nothing was written for the refused script");
+        assert!(
+            run(&mut s, "machining.posts.read", json!({"name": "broken", "posts_dir": at})).is_err(),
+            "nothing was written for the refused script"
+        );
         run(&mut s, "machining.posts.remove", json!({"name": "my-copy", "posts_dir": at})).expect("deletes");
         assert!(run(&mut s, "machining.posts.remove", json!({"name": "my-copy", "posts_dir": at})).is_err());
         let _ = std::fs::remove_dir_all(&dir);

@@ -1317,7 +1317,17 @@ mod tests {
         let setup = store(&mut h, &c, &inputs);
         assert_eq!(
             setup.workholding,
-            Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, depth: 0.0, jaws: 0, jaw_width: 0.0, jaw_height: 0.0, body_length: 0.0 })
+            Some(Workholding {
+                kind: HoldKind::Collet,
+                end: HoldEnd::Max,
+                length: 15.0,
+                diameter: 60.0,
+                depth: 0.0,
+                jaws: 0,
+                jaw_width: 0.0,
+                jaw_height: 0.0,
+                body_length: 0.0
+            })
         );
         let reopened = setup_window(open(&h.app).unwrap().0);
         assert_eq!((reopened.hold, reopened.hold_kind, reopened.hold_end), (true, 1, 1));

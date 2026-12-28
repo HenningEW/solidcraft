@@ -438,7 +438,15 @@ impl CamStock {
     pub fn validate(&self) -> Result<()> {
         let ok = |n: f64| n.is_finite() && (0.0..=1.0e6).contains(&n);
         match self {
-            CamStock::Box { width, depth, height, offset } if offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6) && ok(*width) && *width > 0.0 && ok(*depth) && *depth > 0.0 && ok(*height) && *height > 0.0 => {
+            CamStock::Box { width, depth, height, offset }
+                if offset.iter().all(|v| v.is_finite() && v.abs() <= 1.0e6)
+                    && ok(*width)
+                    && *width > 0.0
+                    && ok(*depth)
+                    && *depth > 0.0
+                    && ok(*height)
+                    && *height > 0.0 =>
+            {
                 Ok(())
             }
             CamStock::RelativeBox { side_offset, top_offset, bottom_offset, round_up, .. }

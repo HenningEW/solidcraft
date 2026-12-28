@@ -85,10 +85,15 @@ impl Editor {
     /// The `machining.holders.save` parameters, or what is wrong with a value.
     fn params(&self, app: &SolveApp) -> Result<Value, String> {
         let number = |text: &str, key: &str| {
-            crate::dialogs_manufacture::number(text).filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(key)).to_owned())
+            crate::dialogs_manufacture::number(text)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(key)).to_owned())
         };
         let jaws = if self.kind == CHUCK && !self.jaws.trim().is_empty() {
-            self.jaws.trim().parse::<u8>().map_err(|_| tr!(app, "manufacture.needs_number", what = app.tr_by_id("manufacture.hold_jaws")).to_owned())?
+            self.jaws
+                .trim()
+                .parse::<u8>()
+                .map_err(|_| tr!(app, "manufacture.needs_number", what = app.tr_by_id("manufacture.hold_jaws")).to_owned())?
         } else {
             0
         };
@@ -136,7 +141,7 @@ pub(crate) fn toggle(app: &mut SolveApp) {
     if app.manufacture.holders_window.take().is_some() {
         return;
     }
-    let mut window = Window::default();
+    let mut window = Window { path: String::new(), selected: None, message: None, editor: None };
     match refresh(app) {
         Ok(path) => window.path = path,
         Err(error) => window.message = Some((error, true)),
@@ -199,7 +204,9 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         window.selected = asked.pick.clone();
         window.message = None;
     }
-    let find = |app: &SolveApp, id: &Option<String>| id.as_deref().and_then(|id| app.manufacture.holders.iter().find(|h| h["id"].as_str() == Some(id))).cloned();
+    let find = |app: &SolveApp, id: &Option<String>| {
+        id.as_deref().and_then(|id| app.manufacture.holders.iter().find(|h| h["id"].as_str() == Some(id))).cloned()
+    };
     if asked.new {
         window.editor = Some(Editor::default());
     }
@@ -238,10 +245,11 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
     let t = solidcraft_theme::Tokens::get();
-    let titles: Vec<String> = ["manufacture.machines.name", "manufacture.holders.col_kind", "manufacture.holders.col_size", "manufacture.machines.description"]
-        .iter()
-        .map(|id| app.tr_by_id(id).to_owned())
-        .collect();
+    let titles: Vec<String> =
+        ["manufacture.machines.name", "manufacture.holders.col_kind", "manufacture.holders.col_size", "manufacture.machines.description"]
+            .iter()
+            .map(|id| app.tr_by_id(id).to_owned())
+            .collect();
     let weights = [1.8, 1.0, 1.4, 2.4];
     let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let selected = window.selected.clone();
@@ -282,7 +290,12 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
                                 (_, Some(d)) => format!("Ø{d} mm"),
                                 _ => String::new(),
                             };
-                            let cells = [holder["name"].as_str().unwrap_or_default().to_owned(), kind_names[kind].to_owned(), size, holder["notes"].as_str().unwrap_or_default().to_owned()];
+                            let cells = [
+                                holder["name"].as_str().unwrap_or_default().to_owned(),
+                                kind_names[kind].to_owned(),
+                                size,
+                                holder["notes"].as_str().unwrap_or_default().to_owned(),
+                            ];
                             // A cell's text covers the row and takes the click before the row's own response sees it.
                             let (mut clicked, mut double_clicked) = (false, false);
                             let response = table.row(ui, &format!("holder:{id}"), selected.as_deref() == Some(id), |row| {
@@ -347,26 +360,30 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
     let kinds = kind_labels(app);
     let ends = [tr!(app, "manufacture.hold_end_min"), tr!(app, "manufacture.hold_end_max")];
     let error = editor.error.clone();
-    ui_kit::Window::new(egui::Id::unique("sc_manufacture_holder_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(ctx, true, |ui| {
-        ui_kit::text_row(ui, tr!(app, "manufacture.machines.name"), &mut editor.name, "");
-        ui_kit::text_row(ui, tr!(app, "manufacture.machines.description"), &mut editor.notes, "");
-        ui_kit::choice_row(ui, tr!(app, "manufacture.hold_kind"), "manufacture_holder_kind", &mut editor.kind, &kinds);
-        ui_kit::choice_row(ui, tr!(app, "manufacture.hold_end"), "manufacture_holder_end", &mut editor.end, &ends);
-        ui_kit::text_row(ui, tr!(app, "manufacture.hold_length"), &mut editor.length, "mm");
-        if editor.kind == VISE {
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_width"), &mut editor.diameter, "mm");
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_depth"), &mut editor.depth, "mm");
-        } else {
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_diameter"), &mut editor.diameter, "mm");
-        }
-        if editor.kind == CHUCK {
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaws"), &mut editor.jaws, "");
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaw_width"), &mut editor.jaw_width, "mm");
-            ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaw_height"), &mut editor.jaw_height, "mm");
-        }
-        ui_kit::text_row(ui, tr!(app, "manufacture.hold_body"), &mut editor.body, "mm");
-        if let Some(error) = &error {
-            ui.colored_label(t.error, error);
-        }
-    })
+    ui_kit::Window::new(egui::Id::unique("sc_manufacture_holder_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(
+        ctx,
+        true,
+        |ui| {
+            ui_kit::text_row(ui, tr!(app, "manufacture.machines.name"), &mut editor.name, "");
+            ui_kit::text_row(ui, tr!(app, "manufacture.machines.description"), &mut editor.notes, "");
+            ui_kit::choice_row(ui, tr!(app, "manufacture.hold_kind"), "manufacture_holder_kind", &mut editor.kind, &kinds);
+            ui_kit::choice_row(ui, tr!(app, "manufacture.hold_end"), "manufacture_holder_end", &mut editor.end, &ends);
+            ui_kit::text_row(ui, tr!(app, "manufacture.hold_length"), &mut editor.length, "mm");
+            if editor.kind == VISE {
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_width"), &mut editor.diameter, "mm");
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_depth"), &mut editor.depth, "mm");
+            } else {
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_diameter"), &mut editor.diameter, "mm");
+            }
+            if editor.kind == CHUCK {
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaws"), &mut editor.jaws, "");
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaw_width"), &mut editor.jaw_width, "mm");
+                ui_kit::text_row(ui, tr!(app, "manufacture.hold_jaw_height"), &mut editor.jaw_height, "mm");
+            }
+            ui_kit::text_row(ui, tr!(app, "manufacture.hold_body"), &mut editor.body, "mm");
+            if let Some(error) = &error {
+                ui.colored_label(t.error, error);
+            }
+        },
+    )
 }

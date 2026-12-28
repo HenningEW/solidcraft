@@ -62,7 +62,18 @@ const fn output_section(tab: &'static str) -> Section {
     Section { tab, panel: "OUTPUT", promoted: 1, ids: &["ui.manufacture.post"] }
 }
 const fn tools_section(tab: &'static str) -> Section {
-    Section { tab, panel: "TOOLS", promoted: 3, ids: &["ui.manufacture.tool_library", "ui.manufacture.machines", "ui.manufacture.materials"] }
+    Section {
+        tab,
+        panel: "TOOLS",
+        promoted: 3,
+        ids: &[
+            "ui.manufacture.tool_library",
+            "ui.manufacture.machines",
+            "ui.manufacture.materials",
+            "ui.manufacture.holders",
+            "ui.manufacture.posts",
+        ],
+    }
 }
 
 pub struct Section {
