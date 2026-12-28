@@ -30,7 +30,7 @@
 
 This fork does not ship installers for every platform. What exists:
 
-- **Linux (x86_64):** the tarball with the CAM build on this fork's [Releases](https://github.com/HenningEW/solidcraft/releases) page. Unpack it and run `bin/solidcraft`.
+- **Linux (x86_64):** the tarball on this fork's [Releases](https://github.com/HenningEW/solidcraft/releases) page (build 4, milling only; turning and the rotary axis work come with the next build). Unpack it and run `bin/solidcraft`.
 - **Windows, macOS, web:** no CAM build yet. Build from source with `cargo run --release -p solidcraft`, see [docs/building.md](docs/building.md).
 
 The installers and the web app of the original project (without the CAM work of this fork) are on [solidcraft.io/download](https://solidcraft.io/download).
