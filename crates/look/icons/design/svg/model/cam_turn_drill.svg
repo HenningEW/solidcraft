@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn drill</title>
+  <path d="M9 17L34 17L34 51L9 51A6.5 17 0 0 1 9 17Z" fill="#b8c3cf"/>
+  <path d="M2.99 40.46L34 40.46L34 51L9 51A6.5 17 0 0 1 2.99 40.46Z" fill="#8e9faf"/>
+  <path d="M9 17L34 17L34 51L9 51A6.5 17 0 0 1 9 17Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27.5 34A6.5 17 0 1 0 40.5 34A6.5 17 0 1 0 27.5 34Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31.4 34A2.6 6 0 1 0 36.6 34A2.6 6 0 1 0 31.4 34Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 34L23 34" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M19 34L14 34" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44 28L59 28A2.6 6 0 0 1 59 40L44 40Z" fill="#328bd3"/>
+  <path d="M44 35.5L59 35.5A2.6 6 0 0 1 59 40L44 40Z" fill="#236ead"/>
+  <path d="M44 28L59 28A2.6 6 0 0 1 59 40L44 40Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M56.4 34A2.6 6 0 1 0 61.6 34A2.6 6 0 1 0 56.4 34Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M49 29.3L46 38.7" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53 29.3L50 38.7" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M57 29.3L54 38.7" fill="none" stroke="#e2e8ef" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44 28L44 40L35 34Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

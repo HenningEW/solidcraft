@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn face</title>
+  <path d="M9 18L53 18L53 46L9 46A3.6 14 0 0 1 9 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="f1"><path d="M9 18L53 18L53 46L9 46A3.6 14 0 0 1 9 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#f1)">
+  <path d="M4.4 37.32L54 37.32L54 48L4.4 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M9 18L53 18M9 46L53 46M9 46A3.6 14 0 0 1 9 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M49.4 32A3.6 14 0 1 0 56.6 32A3.6 14 0 1 0 49.4 32Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53 5L53 24" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M53 33L47.5 23.5L58.5 23.5Z" fill="#236ead" stroke="#236ead" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

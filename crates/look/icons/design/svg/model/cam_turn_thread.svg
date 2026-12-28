@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn thread</title>
+  <path d="M9 16L48 16L48 48L9 48A7 16 0 0 1 9 16Z" fill="#b8c3cf"/>
+  <path d="M2.53 38.08L48 38.08L48 48L9 48A7 16 0 0 1 2.53 38.08Z" fill="#8e9faf"/>
+  <path d="M9 16L48 16L48 48L9 48A7 16 0 0 1 9 16Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14 16C14.1 16.2 14.42 16.44 14.62 17.22C14.83 18 15.04 19.24 15.25 20.69C15.46 22.13 15.67 23.99 15.88 25.88C16.08 27.76 16.29 29.96 16.5 32C16.71 34.04 16.92 36.24 17.12 38.12C17.33 40.01 17.54 41.87 17.75 43.31C17.96 44.76 18.17 46 18.38 46.78C18.58 47.56 18.9 47.8 19 48" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.5 16C22.6 16.2 22.92 16.44 23.12 17.22C23.33 18 23.54 19.24 23.75 20.69C23.96 22.13 24.17 23.99 24.38 25.88C24.58 27.76 24.79 29.96 25 32C25.21 34.04 25.42 36.24 25.62 38.12C25.83 40.01 26.04 41.87 26.25 43.31C26.46 44.76 26.67 46 26.88 46.78C27.08 47.56 27.4 47.8 27.5 48" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 16C31.1 16.2 31.42 16.44 31.62 17.22C31.83 18 32.04 19.24 32.25 20.69C32.46 22.13 32.67 23.99 32.88 25.88C33.08 27.76 33.29 29.96 33.5 32C33.71 34.04 33.92 36.24 34.12 38.12C34.33 40.01 34.54 41.87 34.75 43.31C34.96 44.76 35.17 46 35.38 46.78C35.58 47.56 35.9 47.8 36 48" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.5 16C39.6 16.2 39.92 16.44 40.12 17.22C40.33 18 40.54 19.24 40.75 20.69C40.96 22.13 41.17 23.99 41.38 25.88C41.58 27.76 41.79 29.96 42 32C42.21 34.04 42.42 36.24 42.62 38.12C42.83 40.01 43.04 41.87 43.25 43.31C43.46 44.76 43.67 46 43.88 46.78C44.08 47.56 44.4 47.8 44.5 48" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M41 32A7 16 0 1 0 55 32A7 16 0 1 0 41 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

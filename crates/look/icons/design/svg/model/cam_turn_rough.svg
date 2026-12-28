@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn rough</title>
+  <path d="M8 18L30 18L30 46L8 46A3.6 14 0 0 1 8 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="r1"><path d="M8 18L30 18L30 46L8 46A3.6 14 0 0 1 8 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#r1)">
+  <path d="M3.4000000000000004 37.32L31 37.32L31 48L3.4000000000000004 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M8 18L30 18M8 46L30 46M8 46A3.6 14 0 0 1 8 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M26.4 32A3.6 14 0 1 0 33.6 32A3.6 14 0 1 0 26.4 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M30 26.5L56 26.5L56 37.5L30 37.5A1.6 5.5 0 0 1 30 26.5Z" fill="#b8c3cf"/>
+  <defs><clipPath id="r2"><path d="M30 26.5L56 26.5L56 37.5L30 37.5A1.6 5.5 0 0 1 30 26.5Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#r2)">
+  <path d="M27.4 34.09L57 34.09L57 39.5L27.4 39.5Z" fill="#8e9faf"/>
+  </g>
+  <path d="M30 26.5L56 26.5M30 37.5L56 37.5M30 37.5A1.6 5.5 0 0 1 30 26.5" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M54.4 32A1.6 5.5 0 1 0 57.6 32A1.6 5.5 0 1 0 54.4 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36 19.5L56 19.5" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36 23L48 23" fill="none" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

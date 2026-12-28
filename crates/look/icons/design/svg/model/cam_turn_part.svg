@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn part</title>
+  <path d="M8 18L38 18L38 46L8 46A3.6 14 0 0 1 8 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="p1"><path d="M8 18L38 18L38 46L8 46A3.6 14 0 0 1 8 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#p1)">
+  <path d="M3.4 37.32L39 37.32L39 48L3.4 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M8 18L38 18M8 46L38 46M8 46A3.6 14 0 0 1 8 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.4 32A3.6 14 0 1 0 41.6 32A3.6 14 0 1 0 34.4 32Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 18L56 18L56 46L47 46A3.6 14 0 0 1 47 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="p2"><path d="M47 18L56 18L56 46L47 46A3.6 14 0 0 1 47 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#p2)">
+  <path d="M42.4 37.32L57 37.32L57 48L42.4 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M47 18L56 18M47 46L56 46M47 46A3.6 14 0 0 1 47 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M52.4 32A3.6 14 0 1 0 59.6 32A3.6 14 0 1 0 52.4 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

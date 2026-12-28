@@ -143,7 +143,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Face",
         "CAM TURNING",
         "TURNING",
-        "cam_face",
+        "cam_turn_face",
         "Open the turning facing window in the app: the end face turned flat, tool and cutting data (constant surface speed, spindle limit, feed per revolution), outside or inside, travel direction, relief, leads and contour sections. Headless callers use machining.turn.face"
     )
     .enabled(needs_turning_setup),
@@ -152,7 +152,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Rough",
         "CAM TURNING",
         "TURNING",
-        "cam_rough",
+        "cam_turn_rough",
         "Open the turning roughing window in the app: longitudinal or contour-parallel passes along the part's profile, outside or inside, travel direction, relief, leads, contour sections and cutting data. Headless callers use machining.turn.rough"
     )
     .enabled(needs_turning_setup),
@@ -161,7 +161,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Finish",
         "CAM TURNING",
         "TURNING",
-        "cam_contour",
+        "cam_turn_finish",
         "Open the turning finishing window in the app: one pass along the part's profile, outside or inside, travel direction, relief, leads, contour sections and cutting data. Headless callers use machining.turn.finish"
     )
     .enabled(needs_turning_setup),
@@ -170,7 +170,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Groove",
         "CAM TURNING",
         "TURNING",
-        "cam_pocket",
+        "cam_turn_groove",
         "Open the grooving window in the app: a radial or axial groove, outside or in a bore, by its walls and floor or by contour pieces. Headless callers use machining.turn.groove"
     )
     .enabled(needs_turning_setup),
@@ -179,7 +179,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Part Off",
         "CAM TURNING",
         "TURNING",
-        "cam_chamfer",
+        "cam_turn_part",
         "Open the parting-off window in the app: the cut that takes the part off the bar, with chamfer, slower feed near the centre and an optional pin. Headless callers use machining.turn.part"
     )
     .enabled(needs_turning_setup),
@@ -188,7 +188,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Drill",
         "CAM TURNING",
         "HOLES",
-        "cam_drill",
+        "cam_turn_drill",
         "Open the window for drilling along the turning axis in the app: centre drilling, drilling or deep hole drilling from the front face. Headless callers use machining.turn.drill"
     )
     .enabled(needs_turning_setup),
@@ -197,7 +197,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Turn Thread",
         "CAM TURNING",
         "HOLES",
-        "cam_tap",
+        "cam_turn_thread",
         "Open the thread turning window in the app: an outside or inside thread by diameter, pitch, length, starts and passes. Headless callers use machining.turn.thread"
     )
     .enabled(needs_turning_setup),

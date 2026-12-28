@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam turn groove</title>
+  <path d="M8 18L27 18L27 46L8 46A3.6 14 0 0 1 8 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="g1"><path d="M8 18L27 18L27 46L8 46A3.6 14 0 0 1 8 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#g1)">
+  <path d="M3.4 37.32L28 37.32L28 48L3.4 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M8 18L27 18M8 46L27 46M8 46A3.6 14 0 0 1 8 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23.4 32A3.6 14 0 1 0 30.6 32A3.6 14 0 1 0 23.4 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27 24L39 24L39 40L27 40A2.06 8 0 0 1 27 24Z" fill="#328bd3"/>
+  <defs><clipPath id="g2"><path d="M27 24L39 24L39 40L27 40A2.06 8 0 0 1 27 24Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#g2)">
+  <path d="M23.94 35.04L40 35.04L40 42L23.94 42Z" fill="#236ead"/>
+  </g>
+  <path d="M27 24L39 24M27 40L39 40M27 40A2.06 8 0 0 1 27 24" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39 18L56 18L56 46L39 46A3.6 14 0 0 1 39 18Z" fill="#b8c3cf"/>
+  <defs><clipPath id="g3"><path d="M39 18L56 18L56 46L39 46A3.6 14 0 0 1 39 18Z" fill="none"/></clipPath></defs>
+  <g clip-path="url(#g3)">
+  <path d="M34.4 37.32L57 37.32L57 48L34.4 48Z" fill="#8e9faf"/>
+  </g>
+  <path d="M39 18L56 18M39 46L56 46M39 46A3.6 14 0 0 1 39 18" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M52.4 32A3.6 14 0 1 0 59.6 32A3.6 14 0 1 0 52.4 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
