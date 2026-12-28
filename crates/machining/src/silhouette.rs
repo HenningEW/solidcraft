@@ -4,8 +4,6 @@
 //! The outline is in the tool's own coordinates: millimetres, the axis at `x = 0`, the tip at
 //! `y = 0` and the shank upwards. It is for display only; the cutting paths never read it.
 
-use cad_geom::det::DetMath;
-
 /// How the lower end of a tool is shaped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Profile {
@@ -133,6 +131,7 @@ pub fn outline(profile: Profile, shape: &Shape) -> Option<Outline> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath;
 
     fn shape() -> Shape {
         Shape { diameter: 6.0, flute_length: 20.0, overall_length: Some(60.0), shank_diameter: Some(6.0), ..Shape::default() }

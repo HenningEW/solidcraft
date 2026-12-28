@@ -1382,7 +1382,7 @@ fn chamfer_mill_reaches_the_wanted_width_at_the_edge() {
 
 fn contour_with(side: Side, options: ContourOptions, stock: f64, axial: f64, region: &Region2, tl: &Tool) -> Result<Planned> {
     let params = ContourParams { side, climb: true, stock_to_leave: stock, stock_to_leave_axial: axial, tolerance: 0.01, ramp_angle: 0.0, options };
-    contour_notes(std::slice::from_ref(&region), tl, &params, &cut(0.0, -4.0, 2.0))
+    contour_notes(std::slice::from_ref(region), tl, &params, &cut(0.0, -4.0, 2.0))
 }
 
 #[test]
