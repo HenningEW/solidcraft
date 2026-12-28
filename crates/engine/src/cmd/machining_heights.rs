@@ -5,9 +5,7 @@
 use cad_values::{Vec2, Vec3};
 use serde_json::Value;
 use solidcraft_doc::Expr;
-use solidcraft_doc::machining::{
-    CamCut, CamEdgeRef, CamFaceRef, CamGeometry, CamHeightFrom, CamHeightPick, CamHeightsFrom, CamSetup, default_cut,
-};
+use solidcraft_doc::machining::{CamCut, CamEdgeRef, CamFaceRef, CamGeometry, CamHeightFrom, CamHeightPick, CamHeightsFrom, CamSetup, default_cut};
 use solidcraft_geom::prelude::*;
 use solidcraft_machining::Heights;
 
@@ -34,7 +32,8 @@ const NAMES: [(&str, CamHeightFrom); 9] = [
 fn edge_points(s: &Session, edge: &CamEdgeRef) -> Found<[Vec3; 3]> {
     let state = s.model.state();
     let body = state.body(&edge.body).ok_or_else(|| format!("body `{}` is gone", edge.body))?;
-    let hit = solidcraft_doc::naming::locate_edge(body, &edge.name, edge.at_vec()).map_err(|err| format!("an edge of `{}` is gone: {err}", edge.body))?;
+    let hit =
+        solidcraft_doc::naming::locate_edge(body, &edge.name, edge.at_vec()).map_err(|err| format!("an edge of `{}` is gone: {err}", edge.body))?;
     let curve = body.body.edge_curve(hit.edge).ok_or("a picked edge has no exact curve")?;
     let [t0, t1] = curve.interval();
     let at = |t: f64| curve.point(t).ok_or("a picked edge does not evaluate");
@@ -48,8 +47,8 @@ fn pick_height(s: &Session, frame: &WorkFrame, pick: &CamHeightPick) -> Found<f6
         CamHeightPick::Face(face) => {
             let state = s.model.state();
             let body = state.body(&face.body).ok_or_else(|| format!("body `{}` is gone", face.body))?;
-            let (_, point) =
-                solidcraft_doc::naming::face_on_body(body, &face.name, face.at_vec()).ok_or_else(|| format!("its face on `{}` is gone", face.body))?;
+            let (_, point) = solidcraft_doc::naming::face_on_body(body, &face.name, face.at_vec())
+                .ok_or_else(|| format!("its face on `{}` is gone", face.body))?;
             Ok(frame.local(point).z)
         }
         CamHeightPick::Edge { edge, along } => {
@@ -77,9 +76,7 @@ fn geometry_span(s: &Session, setup: &CamSetup, frame: &WorkFrame, geometry: &Ca
             let sketch = state.sketch(*sketch).ok_or("its sketch is not built (deleted, rolled back, suppressed or failed)")?;
             vec![frame.local(sketch.plane.to_world(Vec2::new(0.0, 0.0))).z]
         }
-        CamGeometry::Faces { faces } => {
-            faces.iter().map(|face| pick_height(s, frame, &CamHeightPick::Face(face.clone()))).collect::<Found<_>>()?
-        }
+        CamGeometry::Faces { faces } => faces.iter().map(|face| pick_height(s, frame, &CamHeightPick::Face(face.clone()))).collect::<Found<_>>()?,
         CamGeometry::Edges { edges } => {
             let mut out = Vec::new();
             for edge in edges {
@@ -216,7 +213,8 @@ fn from_param(s: &Session, cmd: &str, key: &str, v: &Value) -> Result<CamHeightF
 /// `clearance_from`, `retract_from`, `top_from` and `bottom_from`; a missing one is the work zero.
 pub(super) fn params(s: &Session, cmd: &str, src: &Value) -> Result<CamHeightsFrom> {
     let read = |key: &str| src.get(key).filter(|v| !v.is_null()).map_or(Ok(CamHeightFrom::Zero), |v| from_param(s, cmd, key, v));
-    let from = CamHeightsFrom { clearance: read("clearance_from")?, retract: read("retract_from")?, top: read("top_from")?, bottom: read("bottom_from")? };
+    let from =
+        CamHeightsFrom { clearance: read("clearance_from")?, retract: read("retract_from")?, top: read("top_from")?, bottom: read("bottom_from")? };
     from.validate().map_err(|e| bad(cmd, e.to_string()))?;
     Ok(from)
 }

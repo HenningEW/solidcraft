@@ -14,8 +14,8 @@ use solidcraft_doc::machining::{CamClearRegion, CamCut, CamEntryKind, CamGeometr
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::{BoolOp, FaceSurface};
 use solidcraft_machining::{
-    AutoData, AutoNote, ClearParams, Cut, Entry, EntryKind, Feeds, Field, Heights, Linking, MachineLimits, RoughLevel, Roughed, Tool, ToolKind, Toolpath, Typed,
-    rough, rough_data, rough_stepdown,
+    AutoData, AutoNote, ClearParams, Cut, Entry, EntryKind, Feeds, Field, Heights, Linking, MachineLimits, RoughLevel, Roughed, Tool, ToolKind,
+    Toolpath, Typed, rough, rough_data, rough_stepdown,
 };
 
 use super::machining::{WorkFrame, eval_len, resolve_geometry, setup_material, stock_local, stock_outline, work_frame};
@@ -62,7 +62,12 @@ pub(super) fn params(cmd: &str, p: &Value, model: bool) -> Result<CamRoughParams
     if let Some(v) = bool_(p, "climb") {
         out.climb = v;
     }
-    for (key, slot) in [("stock_to_leave", &mut out.stock_to_leave), ("stock_to_leave_axial", &mut out.stock_to_leave_axial), ("tolerance", &mut out.tolerance), ("taper", &mut out.taper)] {
+    for (key, slot) in [
+        ("stock_to_leave", &mut out.stock_to_leave),
+        ("stock_to_leave_axial", &mut out.stock_to_leave_axial),
+        ("tolerance", &mut out.tolerance),
+        ("taper", &mut out.taper),
+    ] {
         if let Some(v) = expr(p, key) {
             *slot = v;
         }
@@ -182,7 +187,15 @@ pub(super) struct Made {
 }
 
 /// Plans a roughing operation in what `done` has left of the stock.
-pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &CamRoughParams, cut: &CamCut, tool: &Tool, done: &Done) -> Found<Made> {
+pub(super) fn build(
+    s: &Session,
+    setup: &CamSetup,
+    geometry: &CamGeometry,
+    p: &CamRoughParams,
+    cut: &CamCut,
+    tool: &Tool,
+    done: &Done,
+) -> Found<Made> {
     let text = |e: solidcraft_machining::CamError| e.to_string();
     let heights = super::machining_heights::resolve(s, setup, geometry, cut)?;
     heights.validate().map_err(text)?;
@@ -289,7 +302,10 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
     }
     if made.dives > 0 {
         // A defect of the planner, never a path to run.
-        return Err(format!("the cutter would go straight down into material in {} places: no path is made (check the stock's top and what earlier operations left)", made.dives));
+        return Err(format!(
+            "the cutter would go straight down into material in {} places: no path is made (check the stock's top and what earlier operations left)",
+            made.dives
+        ));
     }
     if made.missed > 0.0 {
         warnings.push(format!("material is left standing that this tool could reach ({:.0} mm² over all depths): check the path, or rough the rest with another operation", made.missed.max(1.0)));
@@ -298,7 +314,15 @@ pub(super) fn build(s: &Session, setup: &CamSetup, geometry: &CamGeometry, p: &C
 }
 
 /// [`rough`], with the last plans kept.
-fn planned(levels: &[RoughLevel], outline: Option<&Region2>, mut field: Field, tool: &Tool, clear: &ClearParams, entry: &Entry, cut: &Cut) -> Found<Roughed> {
+fn planned(
+    levels: &[RoughLevel],
+    outline: Option<&Region2>,
+    mut field: Field,
+    tool: &Tool,
+    clear: &ClearParams,
+    entry: &Entry,
+    cut: &Cut,
+) -> Found<Roughed> {
     static PLANS: Mutex<VecDeque<(u64, Roughed)>> = Mutex::new(VecDeque::new());
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{levels:?}{outline:?}{tool:?}{clear:?}{entry:?}{cut:?}").hash(&mut h);
@@ -422,7 +446,8 @@ impl Shadow<'_, '_> {
         for c in cuts {
             let plane = Plane { origin: self.frame.o + self.frame.z * c, x: self.frame.x, y: self.frame.y };
             for (body, last) in self.shape.bodies.iter().zip(&mut self.last) {
-                let slice = solidcraft_kernel::plane_section_regions(body, &plane, JOIN).map_err(|e| format!("the part cannot be sliced at Z {c:.3}: {e}"))?;
+                let slice = solidcraft_kernel::plane_section_regions(body, &plane, JOIN)
+                    .map_err(|e| format!("the part cannot be sliced at Z {c:.3}: {e}"))?;
                 if slice.is_empty() || same(&slice, last) {
                     continue;
                 }
@@ -471,7 +496,8 @@ fn nested(shadow: &[Region2]) -> (Vec<Region2>, Vec<Region2>) {
     let mut pockets = Vec::new();
     for (i, part) in shadow.iter().enumerate() {
         for hole in &part.holes {
-            let in_hole: Vec<&Region2> = shadow.iter().enumerate().filter(|(k, other)| *k != i && held(other, hole)).map(|(_, other)| other).collect();
+            let in_hole: Vec<&Region2> =
+                shadow.iter().enumerate().filter(|(k, other)| *k != i && held(other, hole)).map(|(_, other)| other).collect();
             // A part inside a pocket of another island belongs to that one.
             let direct = in_hole.iter().filter(|a| !in_hole.iter().any(|b| b.holes.iter().any(|h| held(a, h))));
             pockets.push(Region2 { outer: hole.clone(), holes: direct.map(|r| r.outer.clone()).collect() });
@@ -499,7 +525,11 @@ mod tests {
     }
 
     fn rough_part(s: &mut Session) {
-        run(s, "machining.op.rough", json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": "5 mm", "stock_to_leave_axial": "0.2 mm", "stock_to_leave": "0.3 mm"}));
+        run(
+            s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": "5 mm", "stock_to_leave_axial": "0.2 mm", "stock_to_leave": "0.3 mm"}),
+        );
     }
 
     fn cut_lines(code: &str) -> usize {
@@ -527,7 +557,11 @@ mod tests {
         FORCED.with(|f| f.set(Some(Some((0, 0.0, 1000.0)))));
         let rated = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}));
         FORCED.with(|f| f.set(None));
-        assert!(cut_lines(rated["code"].as_str().unwrap_or_default()) < cut_lines(plain["code"].as_str().unwrap_or_default()), "{}", rated["thinning"]);
+        assert!(
+            cut_lines(rated["code"].as_str().unwrap_or_default()) < cut_lines(plain["code"].as_str().unwrap_or_default()),
+            "{}",
+            rated["thinning"]
+        );
         assert_eq!(rated["readback"]["within"], true);
         assert!(rated["thinning"][0].get("warning").is_none());
         let (before, after) = (cut_lines(plain["code"].as_str().unwrap_or_default()), cut_lines(thin["code"].as_str().unwrap_or_default()));
@@ -565,9 +599,21 @@ mod tests {
         run(&mut s, "solid.box", json!({"corner": [30, 8, 14], "length": 22, "width": 24, "height": 20, "operation": "cut"}));
         let preset = json!([{"name": "C45", "material": "c45", "cutting_speed": 120, "feed_per_tooth": 0.05}]);
         run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 10, "flute_length": 30, "flutes": 4, "presets": preset}));
-        run(&mut s, "machining.tool.define", json!({"number": 2, "diameter": 4, "flute_length": 12, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.02}));
-        run(&mut s, "machining.tool.define", json!({"number": 3, "kind": "drill", "diameter": 12, "flute_length": 40, "spindle_rpm": 2000, "feed": 200}));
-        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [-2, -2, 0], "max": [62, 42, 21]}, "material": "C45"}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 2, "diameter": 4, "flute_length": 12, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.02}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 3, "kind": "drill", "diameter": 12, "flute_length": 40, "spindle_rpm": 2000, "feed": 200}),
+        );
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [-2, -2, 0], "max": [62, 42, 21]}, "material": "C45"}),
+        );
         s
     }
 
@@ -635,13 +681,25 @@ mod tests {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Teil"}));
         for (number, diameter) in [(1, 10), (2, 6)] {
-            run(&mut s, "machining.tool.define", json!({"number": number, "diameter": diameter, "flute_length": 20, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+            run(
+                &mut s,
+                "machining.tool.define",
+                json!({"number": number, "diameter": diameter, "flute_length": 20, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}),
+            );
         }
         run(&mut s, "machining.setup", json!({"name": "Oben", "stock": {"min": [-3, -3, 0], "max": [43, 33, 11]}, "material": "C45"}));
         let rough = |clearance: f64, tool: u32, name: &str| json!({"setup": "Oben", "name": name, "tool": tool, "top_from": "stock_top", "retract_from": "stock_top", "retract": 2, "clearance_from": "stock_top", "clearance": clearance, "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20});
         run(&mut s, "machining.op.rough", rough(5.0, 1, "Grob"));
-        run(&mut s, "machining.op.contour", json!({"setup": "Oben", "name": "Kontur", "tool": 2, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 31, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}));
-        run(&mut s, "machining.op.contour", json!({"setup": "Oben", "name": "Schlichten", "tool": 1, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 16, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Oben", "name": "Kontur", "tool": 2, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 31, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}),
+        );
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Oben", "name": "Schlichten", "tool": 1, "faces": [{"body": "Teil", "at": [20, 15, 10]}], "side": "outside", "clearance": 16, "retract": 13, "top": 11, "bottom": 0, "stepdown": 20}),
+        );
         let code = run(&mut s, "machining.post", json!({"setup": "Oben", "post": "linuxcnc"}))["code"].as_str().unwrap().to_string();
         let (mut z, mut stops) = (f64::NAN, Vec::new());
         for line in code.lines().filter(|l| !l.starts_with('(')) {
@@ -662,10 +720,18 @@ mod tests {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 60, "width": 50, "height": 10, "body_name": "Teil"}));
         run(&mut s, "solid.cylinder", json!({"base": [10, 25, 10], "axis": [1, 0, 0], "radius": 12, "height": 40, "operation": "join"}));
-        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 10, "flute_length": 30, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 10, "flute_length": 30, "flutes": 4, "cutting_speed": 120, "feed_per_tooth": 0.05}),
+        );
         run(&mut s, "machining.setup", json!({"name": "Oben", "stock": {"min": [-1, -1, -3], "max": [61, 51, 23]}, "material": "C45"}));
         let started = std::time::Instant::now();
-        let reply = run(&mut s, "machining.op.rough", json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20, "pace": 0.5, "step_up": "1 mm"}));
+        let reply = run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Grob", "tool": 1, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top", "bottom_from": "model_bottom", "bottom": 0, "stepdown": 20, "pace": 0.5, "step_up": "1 mm"}),
+        );
         println!("rund {:?} {reply}", started.elapsed());
         assert_eq!(reply["warnings"].as_array().unwrap().len(), 0, "a tool with only general cutting data gives no warning: {reply}");
         let after = field(&s, 1);
@@ -716,7 +782,11 @@ mod tests {
         assert!(s.execute("machining.op.rough", &op("open")).is_err());
         run(&mut s, "machining.op.remove", json!({"setup": "Oben", "name": "Tasche"}));
         s.execute("machining.op.rough", &op("sideways")).unwrap_err();
-        let data = planned_rough(&s, &json!({"setup": "Oben", "pace": 0.5, "stepdown": "20 mm", "tool": serde_json::to_value(s.doc.machining.tool(1)).unwrap()})).unwrap();
+        let data = planned_rough(
+            &s,
+            &json!({"setup": "Oben", "pace": 0.5, "stepdown": "20 mm", "tool": serde_json::to_value(s.doc.machining.tool(1)).unwrap()}),
+        )
+        .unwrap();
         assert!(data.catalogue_speed == Some(120.0) && data.speed > 120.0 && data.entry_speed < data.speed, "{data:?}");
         // 20 mm deep with a 10 mm cutter reaching 30 mm: the force acts 10 mm above the tip, so it bends over 20 mm,
         // k = 3·600000·64π/20³ = 45 239 N/mm, 452 N for 0.01 mm. If that is not enough the engagement and then the

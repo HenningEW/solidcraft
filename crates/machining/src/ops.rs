@@ -78,7 +78,11 @@ pub fn contour_notes(regions: &[Region2], tool: &Tool, params: &ContourParams, c
         planner::contour_region(region, params, tool, cut, &mut moves, &mut pos, &mut warnings, all.as_ref())?;
     }
     // Where a link may go: on the tool's side of the part, the tool radius and the stock to leave away from it.
-    let link_shape = if cut.link.active() && params.options.compensation == crate::params::Compensation::Tool && params.side != Side::On { Shape::from_regions(&regions, params.tolerance).ok() } else { None };
+    let link_shape = if cut.link.active() && params.options.compensation == crate::params::Compensation::Tool && params.side != Side::On {
+        Shape::from_regions(&regions, params.tolerance).ok()
+    } else {
+        None
+    };
     let d_min = tool.radius() + params.stock_to_leave - 2.0 * params.tolerance - 1e-6;
     let want_inside = params.side == Side::Inside;
     let allowed = |q: cad_values::Vec2| link_shape.as_ref().is_none_or(|s| s.dist(q) >= d_min && s.inside(q, s.dist(q).max(1e-6)) == want_inside);
@@ -126,13 +130,17 @@ fn pocket_in(regions: &[Region2], stock: Option<&Region2>, tool: &Tool, params: 
     // The stock to leave comes off the walls before the planner saw the
     // pocket (the crate's own offsetting, as preparer); a region that
     // vanishes was too narrow for the tool and the stock.
-    with_margins(stock.is_some(), |margin| {
-        let prepared = prepare(regions, stock, tool, margin, params.stock_to_leave, params.tolerance)?;
-        clear_prepared(&prepared, stock, tool, params.stepover, params.ramp_angle, true, params.climb, params.tolerance, cut)
-    }, || match stock {
-        Some(stock) => ring_roughing(regions, stock, tool, params.stepover, params.stock_to_leave, params.climb, params.tolerance, cut),
-        None => invalid("not outside roughing"),
-    })
+    with_margins(
+        stock.is_some(),
+        |margin| {
+            let prepared = prepare(regions, stock, tool, margin, params.stock_to_leave, params.tolerance)?;
+            clear_prepared(&prepared, stock, tool, params.stepover, params.ramp_angle, true, params.climb, params.tolerance, cut)
+        },
+        || match stock {
+            Some(stock) => ring_roughing(regions, stock, tool, params.stepover, params.stock_to_leave, params.climb, params.tolerance, cut),
+            None => invalid("not outside roughing"),
+        },
+    )
 }
 
 /// Clears each region (holes are islands) with constant-engagement passes,
@@ -173,14 +181,18 @@ fn adaptive_in(regions: &[Region2], stock: Option<&Region2>, tool: &Tool, params
     // pocket (the crate's own offsetting, as preparer). A region that
     // vanishes was too narrow for the tool and the stock; an island grows
     // by the same amount.
-    with_margins(stock.is_some(), |margin| {
-        let prepared = prepare(regions, stock, tool, margin, params.stock_to_leave, params.tolerance)?;
-        // Roughing keeps the planner's own entries; only the pocket operation exposes a ramp angle today.
-        clear_prepared(&prepared, stock, tool, params.stepover, 0.0, false, params.climb, params.tolerance, cut)
-    }, || match stock {
-        Some(stock) => ring_roughing(regions, stock, tool, params.stepover, params.stock_to_leave, params.climb, params.tolerance, cut),
-        None => invalid("not outside roughing"),
-    })
+    with_margins(
+        stock.is_some(),
+        |margin| {
+            let prepared = prepare(regions, stock, tool, margin, params.stock_to_leave, params.tolerance)?;
+            // Roughing keeps the planner's own entries; only the pocket operation exposes a ramp angle today.
+            clear_prepared(&prepared, stock, tool, params.stepover, 0.0, false, params.climb, params.tolerance, cut)
+        },
+        || match stock {
+            Some(stock) => ring_roughing(regions, stock, tool, params.stepover, params.stock_to_leave, params.climb, params.tolerance, cut),
+            None => invalid("not outside roughing"),
+        },
+    )
 }
 
 /// How far outside roughing grows the stock outline, in tool radii, in the order tried: the clearing
@@ -210,7 +222,16 @@ fn with_margins(outside: bool, mut plan: impl FnMut(f64) -> Result<Toolpath>, ri
 /// the stock reaches; the innermost one is the wall pass. Entries come from the open side (see
 /// [`crate::link::apply`]).
 #[allow(clippy::too_many_arguments)]
-fn ring_roughing(parts: &[Region2], stock: &Region2, tool: &Tool, stepover: f64, leave: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Toolpath> {
+fn ring_roughing(
+    parts: &[Region2],
+    stock: &Region2,
+    tool: &Tool,
+    stepover: f64,
+    leave: f64,
+    climb: bool,
+    tolerance: f64,
+    cut: &Cut,
+) -> Result<Toolpath> {
     let r = tool.radius();
     let outlines: Vec<Region2> = fit_arcs(parts, tolerance).into_iter().map(|p| Region2 { outer: p.outer, holes: Vec::new() }).collect();
     let part = Shape::from_regions(&outlines, tolerance)?;
@@ -272,7 +293,11 @@ fn prepare(regions: &[Region2], stock: Option<&Region2>, tool: &Tool, margin: f6
         Some(stock) => outside_ring(&regions, stock, tool, margin, leave, tolerance)?,
     };
     if prepared.is_empty() {
-        return invalid(if stock.is_some() { "the tool does not fit around the part" } else { "the tool does not fit the pocket with that stock to leave" });
+        return invalid(if stock.is_some() {
+            "the tool does not fit around the part"
+        } else {
+            "the tool does not fit the pocket with that stock to leave"
+        });
     }
     Ok(prepared)
 }
@@ -320,7 +345,19 @@ fn clear_prepared(
         // the stock to leave baked in, so the tool center stays a radius
         // from it.
         let shape = Shape::from_regions(std::slice::from_ref(region), tolerance)?;
-        planner::clearing_region(region, tool, stepover, ramp_angle, finishing, climb, tolerance, cut, &Clamp::Region { shape, keep_out: r }, &mut moves, &mut pos)?;
+        planner::clearing_region(
+            region,
+            tool,
+            stepover,
+            ramp_angle,
+            finishing,
+            climb,
+            tolerance,
+            cut,
+            &Clamp::Region { shape, keep_out: r },
+            &mut moves,
+            &mut pos,
+        )?;
     }
     // Links may go anywhere in the regions the tool works in.
     let link_shape = if cut.link.active() || stock.is_some() { Shape::from_regions(prepared, tolerance).ok() } else { None };

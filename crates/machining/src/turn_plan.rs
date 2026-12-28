@@ -29,7 +29,7 @@ use cad_geom::det;
 use cad_values::Vec2;
 use solidcraft_geom::prelude::*;
 
-use crate::lead::{fit_lead, lead_in_shape, lead_out_shape, Step};
+use crate::lead::{Step, fit_lead, lead_in_shape, lead_out_shape};
 use crate::machine::Machine;
 use crate::offset::Shape;
 use crate::params::{Lead, LeadKind};
@@ -39,7 +39,7 @@ use crate::tool::Tool;
 use crate::turn_geom::{EPS, El, Frame, PartPlane, offset_runs, signed_dist};
 use crate::turn_profile::{ProfileSeg, Rect};
 use crate::turn_relief::{Relief, ReliefNote, relieve};
-use crate::turn_tool::{TurnCutting, TurnSide, TurnTool, TypedCutting, SAFETY, cutting, max_depth, turn_tool};
+use crate::turn_tool::{SAFETY, TurnCutting, TurnSide, TurnTool, TypedCutting, cutting, max_depth, turn_tool};
 use crate::{CamError, Result, invalid};
 
 /// What an operation does.
@@ -377,11 +377,7 @@ impl Ctx<'_> {
         if entry != Entry::Vertical || start.y >= top - 1e-6 || start.x > self.sx.1 + self.rho {
             return entry;
         }
-        if start.x <= self.sx.0 + 3.0 * self.rho {
-            Entry::FrontCut { feed: 0.5 * f }
-        } else {
-            Entry::Plunge { y: top, feed: 0.5 * f }
-        }
+        if start.x <= self.sx.0 + 3.0 * self.rho { Entry::FrontCut { feed: 0.5 * f } } else { Entry::Plunge { y: top, feed: 0.5 * f } }
     }
 
     /// Up to the safe radius.
@@ -603,7 +599,12 @@ fn resolve_sections(chain: &crate::turn_geom::Chain, sections: &[Section]) -> Re
             }
             SectionRange::Pieces { from, to } => {
                 if from > to || to >= chain.pieces.len() {
-                    return invalid(format!("section {}: the contour has {} pieces (0 to {})", i + 1, chain.pieces.len(), chain.pieces.len().saturating_sub(1)));
+                    return invalid(format!(
+                        "section {}: the contour has {} pieces (0 to {})",
+                        i + 1,
+                        chain.pieces.len(),
+                        chain.pieces.len().saturating_sub(1)
+                    ));
                 }
                 spans.push((chain.cum[from], chain.cum[to + 1], i));
             }
@@ -650,7 +651,13 @@ fn resolve_sections(chain: &crate::turn_geom::Chain, sections: &[Section]) -> Re
                     if let Some((prev, j)) = feed
                         && prev != f
                     {
-                        return invalid(format!("sections {} and {} overlap at {:.3} to {:.3} mm and give the feed differently", j + 1, i + 1, w[0], w[1]));
+                        return invalid(format!(
+                            "sections {} and {} overlap at {:.3} to {:.3} mm and give the feed differently",
+                            j + 1,
+                            i + 1,
+                            w[0],
+                            w[1]
+                        ));
                     }
                     feed = Some((f, *i));
                 }
@@ -666,12 +673,10 @@ fn resolve_sections(chain: &crate::turn_geom::Chain, sections: &[Section]) -> Re
 }
 
 fn setting_at(set: &[Piece1], s: f64) -> Piece1 {
-    set.iter().find(|p| s >= p.s0 - 1e-9 && s <= p.s1 + 1e-9 && (s < p.s1 - 1e-9 || p.s1 >= set.last().map_or(0.0, |l| l.s1) - 1e-9)).copied().unwrap_or(Piece1 {
-        s0: s,
-        s1: s,
-        dir: None,
-        feed: None,
-    })
+    set.iter()
+        .find(|p| s >= p.s0 - 1e-9 && s <= p.s1 + 1e-9 && (s < p.s1 - 1e-9 || p.s1 >= set.last().map_or(0.0, |l| l.s1) - 1e-9))
+        .copied()
+        .unwrap_or(Piece1 { s0: s, s1: s, dir: None, feed: None })
 }
 
 /// Splits the elements of a run where the settings change, with the setting of each.
@@ -898,7 +903,14 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
     }
     let tt = turn_tool(req.tool, params.side)?;
     let finishing = params.kind != TurnKind::Rough;
-    let cut = cutting(req.tool, &tt.wedge, req.material, finishing, &TypedCutting { speed: params.speed, feed: params.feed, rpm_limit: params.rpm_limit }, req.machine)?;
+    let cut = cutting(
+        req.tool,
+        &tt.wedge,
+        req.material,
+        finishing,
+        &TypedCutting { speed: params.speed, feed: params.feed, rpm_limit: params.rpm_limit },
+        req.machine,
+    )?;
     let frame = Frame::new(params.side, req.chuck_at_max_z);
     let part = PartPlane::new(&frame, req.part);
     let shape = part.shape()?;
@@ -935,7 +947,13 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
         y_top,
         y_low,
         win,
-        x_end: if req.free_z.is_some() && win.1 < sx.1 - 1e-9 { win.1 - tt.wedge.forward_extent() - HELD_GAP } else if req.free_z.is_some() { win.1 } else { win.1 + 20.0 },
+        x_end: if req.free_z.is_some() && win.1 < sx.1 - 1e-9 {
+            win.1 - tt.wedge.forward_extent() - HELD_GAP
+        } else if req.free_z.is_some() {
+            win.1
+        } else {
+            win.1 + 20.0
+        },
         y_safe,
         moves: Vec::new(),
         pos: None,
@@ -982,7 +1000,13 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
     let depth = match (params.depth, auto_depth) {
         (Some(d), Some(a)) => {
             if d > a / SAFETY + 1e-9 {
-                push_note(&mut ctx.warnings, format!("the depth {d:.3} mm is more than the insert's estimated deepest cut {:.3} mm (a rule of thumb: check the maker's value)", a / SAFETY));
+                push_note(
+                    &mut ctx.warnings,
+                    format!(
+                        "the depth {d:.3} mm is more than the insert's estimated deepest cut {:.3} mm (a rule of thumb: check the maker's value)",
+                        a / SAFETY
+                    ),
+                );
             }
             d
         }
@@ -1035,7 +1059,11 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
                     runs = clip(runs, Vec2::new(x_end, 0.0), Vec2::new(x_end, 1.0), &|p| x_end - p.x);
                     push_note(
                         &mut ctx.warnings,
-                        format!("the last {:.2} mm of the contour before the held end are not cut: the insert reaches {:.2} mm towards the chuck and keeps {HELD_GAP} mm from it", reach - x_end, tt.wedge.forward_extent()),
+                        format!(
+                            "the last {:.2} mm of the contour before the held end are not cut: the insert reaches {:.2} mm towards the chuck and keeps {HELD_GAP} mm from it",
+                            reach - x_end,
+                            tt.wedge.forward_extent()
+                        ),
                     );
                 }
             }
@@ -1043,7 +1071,10 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
                 return invalid("the contour has no path: it may be narrower than the tool's corner radius");
             }
             if runs.len() > 1 {
-                push_note(&mut ctx.warnings, format!("the path of the contour breaks into {} parts: a feature of it is narrower than the corner radius allows", runs.len()));
+                push_note(
+                    &mut ctx.warnings,
+                    format!("the path of the contour breaks into {} parts: a feature of it is narrower than the corner radius allows", runs.len()),
+                );
             }
             for n in &ctx.relief_notes {
                 let what = match n.kind {
@@ -1053,9 +1084,15 @@ pub fn plan(req: &TurnRequest) -> Result<TurnPlan> {
                 push_note(
                     &mut ctx.warnings,
                     if params.relief == Relief::Ignore {
-                        format!("the insert violates the contour {:.1}° beyond its limit at {:.2} to {:.2} mm along the contour: it {what}", n.amount, n.s0, n.s1)
+                        format!(
+                            "the insert violates the contour {:.1}° beyond its limit at {:.2} to {:.2} mm along the contour: it {what}",
+                            n.amount, n.s0, n.s1
+                        )
                     } else {
-                        format!("rest material at {:.2} to {:.2} mm along the contour: the contour {what} ({:.1}° beyond); the path follows the insert's limit for {:.2} mm", n.s0, n.s1, n.amount, n.line)
+                        format!(
+                            "rest material at {:.2} to {:.2} mm along the contour: the contour {what} ({:.1}° beyond); the path follows the insert's limit for {:.2} mm",
+                            n.s0, n.s1, n.amount, n.line
+                        )
                     },
                 );
             }
@@ -1095,7 +1132,15 @@ fn finishing_pass(ctx: &mut Ctx, runs: &[Vec<El>], set: &[Piece1], base: f64, le
     Ok(())
 }
 
-fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: &[Piece1], base: f64, depth: f64, levels: &mut Vec<f64>) -> Result<()> {
+fn rough(
+    ctx: &mut Ctx,
+    chain: &crate::turn_geom::Chain,
+    runs: &[Vec<El>],
+    set: &[Piece1],
+    base: f64,
+    depth: f64,
+    levels: &mut Vec<f64>,
+) -> Result<()> {
     let forward = ctx.params.direction == Dir::Forward;
     let all: Vec<El> = runs.iter().flatten().copied().collect();
     let rho = ctx.rho;
@@ -1138,7 +1183,10 @@ fn rough(ctx: &mut Ctx, chain: &crate::turn_geom::Chain, runs: &[Vec<El>], set: 
                 // and the holder would stand over the uncut stock next to the part while the nose is there.
                 if chain_end.is_finite() && stretches.iter().any(|(a, _)| *a >= chain_end - 1e-6) {
                     stretches.retain(|(a, _)| *a < chain_end - 1e-6);
-                    push_note(&mut ctx.warnings, "stock beyond the end of the part (towards the chuck) is left for parting off: roughing stops at the part's end".to_owned());
+                    push_note(
+                        &mut ctx.warnings,
+                        "stock beyond the end of the part (towards the chuck) is left for parting off: roughing stops at the part's end".to_owned(),
+                    );
                 }
                 if !forward {
                     stretches.reverse();
@@ -1247,7 +1295,8 @@ fn face(ctx: &mut Ctx, part: &PartPlane, depth: f64, levels: &mut Vec<f64>) -> R
     // The levels of the roughing passes in the face's x: the last leaves `allow` on the face, the face itself is the last pass.
     let travel = x_f - x0;
     let rough_travel = if allow > 1e-9 { travel - allow } else { travel };
-    let n_rough = if allow > 1e-9 { (rough_travel / depth - 1e-9).ceil().max(0.0) as usize } else { ((travel / depth - 1e-9).ceil().max(1.0) as usize) - 1 };
+    let n_rough =
+        if allow > 1e-9 { (rough_travel / depth - 1e-9).ceil().max(0.0) as usize } else { ((travel / depth - 1e-9).ceil().max(1.0) as usize) - 1 };
     let m = if allow > 1e-9 { n_rough.max(1) } else { n_rough + 1 };
     let mut x_prev = x0;
     for k in 1..=n_rough {
@@ -1268,7 +1317,10 @@ fn face(ctx: &mut Ctx, part: &PartPlane, depth: f64, levels: &mut Vec<f64>) -> R
             if params.relief == Relief::Ignore {
                 format!("the insert violates the face {:.1}° beyond its limit: the leading edge leans less than the wall", n.amount)
             } else {
-                format!("rest material on the face: the leading edge leans {:.1}° less than the face; the path tilts by that, {:.2} mm of rest at the centre", n.amount, n.line)
+                format!(
+                    "rest material on the face: the leading edge leans {:.1}° less than the face; the path tilts by that, {:.2} mm of rest at the centre",
+                    n.amount, n.line
+                )
             },
         );
     }
@@ -1343,7 +1395,7 @@ fn finish_plan(ctx: Ctx, depth: f64, levels: Vec<f64>, chain_length: f64) -> Res
                             return Err(CamError::Unsafe("a cut reaches into the held end of the stock".into()));
                         }
                         if check && signed_dist(&shape, q) < keep.min(rho) - 1e-4 && params.kind != TurnKind::Face {
-                            return Err(CamError::Unsafe(format!("a cut at x {:.3}, y {:.3} goes into the part", q.x, q.y)))
+                            return Err(CamError::Unsafe(format!("a cut at x {:.3}, y {:.3} goes into the part", q.x, q.y)));
                         }
                     }
                 }
@@ -1430,7 +1482,10 @@ fn finish_plan(ctx: Ctx, depth: f64, levels: Vec<f64>, chain_length: f64) -> Res
     if let (Some(&high), Some(limit)) = (feeds.last(), cut.feed_limit)
         && high > limit + 1e-9
     {
-        push_note(&mut warnings, format!("a feed of {high:.3} mm/rev is above {limit:.3} mm/rev, what the corner radius allows (0.8 x the radius, a rule of thumb)"));
+        push_note(
+            &mut warnings,
+            format!("a feed of {high:.3} mm/rev is above {limit:.3} mm/rev, what the corner radius allows (0.8 x the radius, a rule of thumb)"),
+        );
     }
     Ok(TurnPlan {
         path: Toolpath { moves: out },
@@ -1462,7 +1517,10 @@ impl TurnPlan {
         let d = if self.min_diameter > 0.0 { self.min_diameter } else { 1.0 };
         let per_min = high * self.cutting.rpm_at(d);
         if per_min > max_feed + 1e-9 {
-            self.warnings.push(format!("a feed of {high:.3} mm/rev at up to {:.0} rev/min is {per_min:.0} mm/min, above the machine's {max_feed:.0} mm/min", self.cutting.rpm_at(d)));
+            self.warnings.push(format!(
+                "a feed of {high:.3} mm/rev at up to {:.0} rev/min is {per_min:.0} mm/min, above the machine's {max_feed:.0} mm/min",
+                self.cutting.rpm_at(d)
+            ));
         }
     }
 }

@@ -122,7 +122,15 @@ pub fn rough_stepdown(tool: &Tool, material: Option<&str>) -> f64 {
 
 /// Cutting data for `tool` in `material` (of `hardness` HB, where measured), `depth` mm per pass, from a
 /// gentle (`pace` 0: a weak clamping, a fragile part) to a fast way (1).
-pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64>, pace: f64, depth: f64, typed: &Typed, limits: &MachineLimits) -> Result<AutoData> {
+pub fn rough_data(
+    tool: &Tool,
+    material: Option<&Material>,
+    hardness: Option<f64>,
+    pace: f64,
+    depth: f64,
+    typed: &Typed,
+    limits: &MachineLimits,
+) -> Result<AutoData> {
     tool.validate()?;
     if !(0.0..=1.0).contains(&pace) || !(depth > 0.0) || !depth.is_finite() {
         return invalid("the pace is between 0 (gentle) and 1 (fast), and the depth above 0");
@@ -155,7 +163,8 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
 
     // The maker's data: what the preset says, then the tool's general data.
     let by_speed = |n: Option<f64>| n.and_then(|n| crate::cutting::cutting_speed(n, d));
-    let catalogue = preset.and_then(|p| p.cutting_speed.or_else(|| by_speed(p.spindle_rpm))).or(tool.cutting_speed).or_else(|| by_speed(tool.spindle_rpm));
+    let catalogue =
+        preset.and_then(|p| p.cutting_speed.or_else(|| by_speed(p.spindle_rpm))).or(tool.cutting_speed).or_else(|| by_speed(tool.spindle_rpm));
     let special = preset.is_some_and(|p| p.trochoidal);
     let speed = match (typed.speed, catalogue) {
         (Some(v), _) => v,
@@ -163,19 +172,26 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
         (None, Some(v)) if special => v * factor,
         (None, Some(v)) => (v + (fastest.unwrap_or(v).max(v) - v) * pace) * factor,
         (None, None) => {
-            let start = start.ok_or_else(|| CamError::Invalid("the tool has no cutting speed: enter one in the tool library, or choose a material in the setup".into()))?;
+            let start = start.ok_or_else(|| {
+                CamError::Invalid("the tool has no cutting speed: enter one in the tool library, or choose a material in the setup".into())
+            })?;
             notes.push(AutoNote::FromMaterial);
             start.speed * factor
         }
     };
     let turning = |n: Option<f64>| n.or_else(|| catalogue.and_then(|v| spindle_speed(v, d)));
     let tooth = |feed: Option<f64>, n: Option<f64>| feed.zip(turning(n)).and_then(|(f, n)| crate::cutting::feed_per_tooth(f, tool.flutes, n));
-    let listed = preset.and_then(|p| p.feed_per_tooth.or_else(|| tooth(p.feed, p.spindle_rpm))).or(tool.feed_per_tooth).or_else(|| tooth(tool.feed, tool.spindle_rpm));
+    let listed = preset
+        .and_then(|p| p.feed_per_tooth.or_else(|| tooth(p.feed, p.spindle_rpm)))
+        .or(tool.feed_per_tooth)
+        .or_else(|| tooth(tool.feed, tool.spindle_rpm));
     let at_half = mean_chip(1.0, FRAC_PI_2);
     let mut feed_per_tooth = match (typed.feed_per_tooth, listed) {
         (Some(v), _) | (None, Some(v)) => v,
         (None, None) => {
-            let start = start.ok_or_else(|| CamError::Invalid("the tool has no feed per tooth: enter one in the tool library, or choose a material in the setup".into()))?;
+            let start = start.ok_or_else(|| {
+                CamError::Invalid("the tool has no feed per tooth: enter one in the tool library, or choose a material in the setup".into())
+            })?;
             if !notes.contains(&AutoNote::FromMaterial) {
                 notes.push(AutoNote::FromMaterial);
             }
@@ -270,16 +286,23 @@ pub fn rough_data(tool: &Tool, material: Option<&Material>, hardness: Option<f64
     let tough = !matches!(material.map(|m| m.group), Some(MaterialGroup::UnalloyedSteel | MaterialGroup::LowAlloySteel));
     let given = |of: fn(&CuttingPreset) -> Option<f64>, general: Option<f64>| preset.and_then(of).or(general);
     let base = turned(rpm).min(catalogue.map_or(f64::INFINITY, |v| v * factor));
-    let entry_speed = typed.entry_speed.or(given(|p| p.entry_speed, tool.entry_speed)).unwrap_or_else(|| base * between(if tough { [0.4, 0.5, 0.65] } else { [0.7, 0.85, 1.0] }));
-    let entry_feed_per_tooth =
-        typed.entry_feed_per_tooth.or(given(|p| p.entry_feed_per_tooth, tool.entry_feed_per_tooth)).unwrap_or_else(|| (feed_per_tooth * between([0.4, 0.55, 0.8])).max(LEAST_FEED * d));
+    let entry_speed = typed
+        .entry_speed
+        .or(given(|p| p.entry_speed, tool.entry_speed))
+        .unwrap_or_else(|| base * between(if tough { [0.4, 0.5, 0.65] } else { [0.7, 0.85, 1.0] }));
+    let entry_feed_per_tooth = typed
+        .entry_feed_per_tooth
+        .or(given(|p| p.entry_feed_per_tooth, tool.entry_feed_per_tooth))
+        .unwrap_or_else(|| (feed_per_tooth * between([0.4, 0.55, 0.8])).max(LEAST_FEED * d));
     let mut entry_rpm = spindle_speed(entry_speed, d).ok_or_else(|| CamError::Invalid("the entry's cutting speed must be above 0".into()))?;
     if let Some(most) = limits.max_rpm {
         entry_rpm = entry_rpm.min(most);
     }
     // The feed per tooth counts at the cutter's edge; its centre runs on a smaller circle (0.8 and
     // 1.8 cutter radii in a bore of 1.8 diameters).
-    let entry_feed = feed_rate(entry_feed_per_tooth, tool.flutes, entry_rpm).ok_or_else(|| CamError::Invalid("the entry's feed must be above 0".into()))? * 0.8 / 1.8;
+    let entry_feed =
+        feed_rate(entry_feed_per_tooth, tool.flutes, entry_rpm).ok_or_else(|| CamError::Invalid("the entry's feed must be above 0".into()))? * 0.8
+            / 1.8;
     let found = asks(chip, angle, rpm);
     Ok(AutoData {
         speed: turned(rpm),
@@ -307,16 +330,35 @@ mod tests {
     use super::*;
     use crate::material::MaterialLibrary;
     use crate::stiffness::ToolMaterial;
-    use cad_geom::det;
     use crate::tool::ToolKind;
+    use cad_geom::det;
 
     fn tool() -> Tool {
         let mut tool = Tool::new(1, ToolKind::FlatEndmill, 10.0, 30.0);
         tool.flutes = 4;
         tool.presets = vec![
-            CuttingPreset { name: "C45".into(), material: Some("c45".into()), cutting_speed: Some(150.0), feed_per_tooth: Some(0.05), ..Default::default() },
-            CuttingPreset { name: "V2A".into(), material: Some("1.4301".into()), cutting_speed: Some(80.0), feed_per_tooth: Some(0.04), ..Default::default() },
-            CuttingPreset { name: "V2A tro".into(), material: Some("1.4301".into()), trochoidal: true, cutting_speed: Some(140.0), feed_per_tooth: Some(0.06), ..Default::default() },
+            CuttingPreset {
+                name: "C45".into(),
+                material: Some("c45".into()),
+                cutting_speed: Some(150.0),
+                feed_per_tooth: Some(0.05),
+                ..Default::default()
+            },
+            CuttingPreset {
+                name: "V2A".into(),
+                material: Some("1.4301".into()),
+                cutting_speed: Some(80.0),
+                feed_per_tooth: Some(0.04),
+                ..Default::default()
+            },
+            CuttingPreset {
+                name: "V2A tro".into(),
+                material: Some("1.4301".into()),
+                trochoidal: true,
+                cutting_speed: Some(140.0),
+                feed_per_tooth: Some(0.06),
+                ..Default::default()
+            },
         ];
         tool
     }
@@ -388,7 +430,10 @@ mod tests {
         // 5 mm deep: even the thinnest chip (0.01 mm, the rubbing limit) at the smallest engagement asks for
         // 29.70 N, which bends it 29.70·57.5³/3.619115e8 = 0.0156 mm over 57.5 mm: it says so.
         let thin = run(&long, 5.0, &Typed::default());
-        assert!((thin.deflection.unwrap() - 29.70 * det::powi(57.5, 3) / 3.619115e8).abs() < 1e-4 && thin.notes.contains(&AutoNote::DeflectionExceeded), "{thin:?}");
+        assert!(
+            (thin.deflection.unwrap() - 29.70 * det::powi(57.5, 3) / 3.619115e8).abs() < 1e-4 && thin.notes.contains(&AutoNote::DeflectionExceeded),
+            "{thin:?}"
+        );
         // A deep pass with a 40 mm reach: 105.43 N; the smallest engagement still asks for more, so the chip gets thinner.
         let mut reach = tool();
         reach.overhang = Some(40.0);

@@ -4,8 +4,8 @@
 //! followed as line chains within the operation's tolerance, as everywhere
 //! else in the crate.
 
-use raygeo::geo::types::{Point, Polygon};
 use cad_values::{Loop2, Region2, Vec2};
+use raygeo::geo::types::{Point, Polygon};
 use solidcraft_geom::prelude::*;
 
 /// Appends one closed loop to `g` at Z 0 (the engine lifts every move to

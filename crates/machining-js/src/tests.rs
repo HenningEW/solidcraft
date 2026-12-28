@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
+use serde_json::{Map, Value, json};
 use solidcraft_machining::{
-    ContourParams, Coolant, Cut, Feeds, Heights, LatheSpindle, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units, contour, pocket, readback,
+    ContourParams, Coolant, Cut, Feeds, Heights, LatheSpindle, Move, Operation, PocketParams, Program, Side, Tool, ToolKind, Toolpath, Units,
+    contour, pocket, readback,
 };
 
 use super::*;
@@ -35,23 +36,46 @@ fn tool(number: u32, d: f64) -> Tool {
 }
 
 fn cut(bottom: f64, stepdown: f64) -> Cut {
-    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown, link: Default::default() }
+    Cut {
+        heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom },
+        feeds: Feeds { cut: 600.0, plunge: 200.0 },
+        stepdown,
+        link: Default::default(),
+    }
 }
 
 fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
-    Operation { name: name.into(), tool, spindle_rpm: 12000.0, coolant: if coolant { Coolant::Water } else { Coolant::Off }, path, cycles: Vec::new(), lathe: None, orientation: None }
+    Operation {
+        name: name.into(),
+        tool,
+        spindle_rpm: 12000.0,
+        coolant: if coolant { Coolant::Water } else { Coolant::Off },
+        path,
+        cycles: Vec::new(),
+        lathe: None,
+        orientation: None,
+    }
 }
 
 /// A contour round a plate with a round island (true arcs) and a pocket, two tools.
 fn machining_program() -> Program {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let plate = Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] };
-    let c = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+    let c = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     let contour_path = contour(&[plate], &tool(1, 6.0), &c, &cut(-4.0, 2.0)).unwrap();
     let p = PocketParams { stepover: 2.5, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let pocket_path = pocket(&[rect(10.0, 10.0, 40.0, 30.0)], &tool(2, 4.0), &p, &cut(-3.0, 1.5)).unwrap();
     Program {
-        comment: String::new(), name: "Plate (rev 2)".into(),
+        comment: String::new(),
+        name: "Plate (rev 2)".into(),
         work_offset: Some(2),
         operations: vec![op("Contour", tool(1, 6.0), true, contour_path), op("Pocket", tool(2, 4.0), false, pocket_path)],
     }
@@ -375,10 +399,12 @@ fn comments_are_made_safe() {
     assert_eq!(lines[2], format!("({})", "a".repeat(120)));
     assert_eq!(lines[3], "(42)");
     // A semicolon style, and a post with no comments at all.
-    let semi = script("function onProgramStart() { comment('a ; b\\n(c)'); }").replace("{ open: \"(\", close: \")\" }", "{ open: \"; \", close: \"\" }");
+    let semi =
+        script("function onProgramStart() { comment('a ; b\\n(c)'); }").replace("{ open: \"(\", close: \")\" }", "{ open: \"; \", close: \"\" }");
     let text = text_of(&JsPost::load_with(&semi, small()).unwrap(), &arc_program());
     assert_eq!(text.lines().next(), Some("; a  b?(c)"));
-    let none = script("function onProgramStart() { comment('gone'); block('M0'); }").replace("comment: { open: \"(\", close: \")\" }", "comment: null");
+    let none =
+        script("function onProgramStart() { comment('gone'); block('M0'); }").replace("comment: { open: \"(\", close: \")\" }", "comment: null");
     let text = text_of(&JsPost::load_with(&none, small()).unwrap(), &arc_program());
     assert_eq!(text.lines().next(), Some("M0"));
 }
@@ -431,7 +457,8 @@ fn the_host_gives_the_events_what_the_docs_say() {
         function onProgramEnd(p) { write("END " + p.name); }"#,
     );
     let text = text_of(&post, &machining_program());
-    let events: Vec<&str> = text.lines().filter(|l| l.split(' ').next().is_some_and(|w| ["P", "O", "T", "S", "C", "E", "END"].contains(&w))).collect();
+    let events: Vec<&str> =
+        text.lines().filter(|l| l.split(' ').next().is_some_and(|w| ["P", "O", "T", "S", "C", "E", "END"].contains(&w))).collect();
     assert_eq!(
         events,
         [
@@ -454,7 +481,8 @@ fn the_host_gives_the_events_what_the_docs_say() {
 
 #[test]
 fn units_are_converted_before_the_events() {
-    let source = script("function onProgramStart() { block('G20'); }").replace("units: \"mm\"", "units: \"inch\"").replace("decimals: 3", "decimals: 4");
+    let source =
+        script("function onProgramStart() { block('G20'); }").replace("units: \"mm\"", "units: \"inch\"").replace("decimals: 3", "decimals: 4");
     let post = JsPost::load_with(&source, small()).unwrap();
     assert_eq!(post.info().units, Units::Inch);
     let text = text_of(&post, &arc_program());
@@ -852,7 +880,15 @@ fn a_post_reads_the_capabilities_of_the_machine() {
     let mut machine = Machine::new("sprint", "Sprint");
     machine.technologies.turning = true;
     machine.travel_x = Some(254.0);
-    machine.lathe = LatheCaps { driven_tools: true, c_axis: true, constant_surface_speed: true, turrets: 3, stations_per_turret: 12, css_rpm_limit: Some(4000.0), ..LatheCaps::default() };
+    machine.lathe = LatheCaps {
+        driven_tools: true,
+        c_axis: true,
+        constant_surface_speed: true,
+        turrets: 3,
+        stations_per_turret: 12,
+        css_rpm_limit: Some(4000.0),
+        ..LatheCaps::default()
+    };
     let with = post.encode_for(&program, Some(&machine), &Map::new()).unwrap().text;
     assert!(with.contains("(turrets=3 stations=12 c=true driven=true tail=false)"), "{with}");
     assert!(with.contains("(css=true limit=4000 sub=undefined turning=true name=Sprint travelX=254)"), "{with}");
@@ -919,7 +955,6 @@ fn a_post_reads_a_turning_tool_and_its_place() {
     assert!(text.contains("drill turning=false T=2/undefined"), "{text}");
 }
 
-
 // ---- lathe posts -----------------------------------------------------------------------------------
 
 fn tip(r: f64, z: f64) -> Vec3 {
@@ -961,8 +996,26 @@ fn turning_program() -> Program {
         comment: String::new(),
         work_offset: Some(1),
         operations: vec![
-            Operation { name: "Schruppen".into(), tool: turn_tool(1, 1), spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))), orientation: None },
-            Operation { name: "Gewinde".into(), tool: turn_tool(3, 3), spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()), orientation: None },
+            Operation {
+                name: "Schruppen".into(),
+                tool: turn_tool(1, 1),
+                spindle_rpm: 1592.0,
+                coolant: Coolant::Water,
+                path: rough,
+                cycles: Vec::new(),
+                lathe: Some(LatheSpindle::css(200.0, Some(3000.0))),
+                orientation: None,
+            },
+            Operation {
+                name: "Gewinde".into(),
+                tool: turn_tool(3, 3),
+                spindle_rpm: 800.0,
+                coolant: Coolant::Water,
+                path: thread,
+                cycles: Vec::new(),
+                lathe: Some(LatheSpindle::fixed()),
+                orientation: None,
+            },
         ],
     }
 }
@@ -1047,7 +1100,18 @@ fn the_sinumerik_iso_post_writes_its_defaults_and_each_property_changes_one_code
     let post = bundled("sinumerik-iso-turn");
     let program = turning_program();
     let text = post.encode(&program).unwrap().text;
-    for line in ["G291", "G18 G21 G40 G80 G95", "T0101", "G50 S3000", "G96 S200 M3", "G2 X44 Z-32 I2 K0 F0.25".replace("F0.25", "F0.2").as_str(), "G97 S800 M3", "G32 X22 Z-20 F1.5", "G290", "M30"] {
+    for line in [
+        "G291",
+        "G18 G21 G40 G80 G95",
+        "T0101",
+        "G50 S3000",
+        "G96 S200 M3",
+        "G2 X44 Z-32 I2 K0 F0.25".replace("F0.25", "F0.2").as_str(),
+        "G97 S800 M3",
+        "G32 X22 Z-20 F1.5",
+        "G290",
+        "M30",
+    ] {
         has(&text, line);
     }
     assert!(text.lines().any(|l| l.contains("NOT checked against the Siemens")), "{text}");
@@ -1146,10 +1210,18 @@ fn the_lathe_posts_write_driven_face_and_cylinder_work_with_c_and_y_and_it_reads
     use solidcraft_machining::turn_driven::*;
     let (t, m) = driven_setup();
     let holes = bolt_circle(3, 24.0, 90.0, [0.0, 0.0]).unwrap();
-    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes, depth: 8.0, peck: None, dwell: 0.0 }).unwrap();
+    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes, depth: 8.0, peck: None, dwell: 0.0 })
+        .unwrap();
     let side = plan_lateral_drill(
         &driven_base(&t, &m),
-        &LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 0.0], [-20.0, 120.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 4.0 },
+        &LateralDrillParams {
+            common: DrivenCommon::default(),
+            holes: vec![[-20.0, 0.0], [-20.0, 120.0]],
+            depth: 5.0,
+            peck: None,
+            dwell: 0.0,
+            y_offset: 4.0,
+        },
     )
     .unwrap();
     for name in SHIPPED_LATHE {
@@ -1201,7 +1273,11 @@ fn the_lathe_posts_write_driven_face_and_cylinder_work_with_c_and_y_and_it_reads
 fn a_post_without_the_driven_events_refuses_a_driven_operation_and_a_milling_post_the_lathe_work() {
     use solidcraft_machining::turn_driven::*;
     let (t, m) = driven_setup();
-    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 }).unwrap();
+    let face = plan_face_drill(
+        &driven_base(&t, &m),
+        &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 },
+    )
+    .unwrap();
     let program = driven_program(&face, &t);
     let source = bundled_source("haas-lathe").replace("function onDrivenStart(", "function notDrivenStart(");
     let e = JsPost::load(&source).unwrap().encode(&program).unwrap_err().to_string();
@@ -1387,10 +1463,17 @@ fn the_840d_writes_compensation_dwell_and_tapping_as_asked() {
     let by_tool = post.encode_with(&cp, &tool_d).unwrap().text;
     assert!(has_line(&by_tool, "G41 D5") && has_line(&by_tool, "D5"), "{by_tool}");
     assert!(readback(&by_tool, &cp, &post.readback_post_with(&tool_d)).unwrap().within(), "{by_tool}");
-    let right = compensated_program().operations[0].path.moves.iter().map(|m| match m {
-        Move::Compensate { mode: solidcraft_machining::CompMode::Left, d } => Move::Compensate { mode: solidcraft_machining::CompMode::Right, d: *d },
-        other => *other,
-    }).collect();
+    let right = compensated_program().operations[0]
+        .path
+        .moves
+        .iter()
+        .map(|m| match m {
+            Move::Compensate { mode: solidcraft_machining::CompMode::Left, d } => {
+                Move::Compensate { mode: solidcraft_machining::CompMode::Right, d: *d }
+            }
+            other => *other,
+        })
+        .collect();
     let mut flipped = compensated_program();
     flipped.operations[0].path = Toolpath { moves: right };
     assert!(has_line(&text_of(&post, &flipped), "G42 D1"));
@@ -1408,7 +1491,10 @@ fn the_840d_writes_compensation_dwell_and_tapping_as_asked() {
     let refused = post.encode(&tap_program).unwrap_err().to_string();
     assert!(refused.contains("G331") && refused.contains("tapWithoutSync"), "{refused}");
     let tapped = post.encode_with(&tap_program, &props_of(&[("tapWithoutSync", json!(true))])).unwrap().text;
-    assert!(!tapped.split_whitespace().any(|w| ["G81", "G82", "G83", "G84", "G85", "G73", "G98", "G99"].contains(&w) || w.starts_with("CYCLE8")), "{tapped}");
+    assert!(
+        !tapped.split_whitespace().any(|w| ["G81", "G82", "G83", "G84", "G85", "G73", "G98", "G99"].contains(&w) || w.starts_with("CYCLE8")),
+        "{tapped}"
+    );
     let words = |w: &str| tapped.split_whitespace().filter(|x| *x == w).count();
     assert_eq!((words("M4"), words("M3")), (3, 4), "{tapped}");
 }
@@ -1426,7 +1512,12 @@ fn the_840d_coolant_has_a_code_or_a_comment_never_a_wrong_code() {
     let set = props_of(&[("coolantThroughOn", json!("M26")), ("coolantAirOn", json!("M7"))]);
     assert!(has_line(&text(Coolant::WaterThrough, &set), "M26") && has_line(&text(Coolant::Air, &set), "M7"));
     // Each kind has its own off code: through-spindle water ends with M27, air with M10, not with M9.
-    let own = props_of(&[("coolantThroughOn", json!("M26")), ("coolantThroughOff", json!("M27")), ("coolantAirOn", json!("M7")), ("coolantAirOff", json!("M10"))]);
+    let own = props_of(&[
+        ("coolantThroughOn", json!("M26")),
+        ("coolantThroughOff", json!("M27")),
+        ("coolantAirOn", json!("M7")),
+        ("coolantAirOff", json!("M10")),
+    ]);
     let through = text(Coolant::WaterThrough, &own);
     assert!(has_line(&through, "M26") && has_line(&through, "M27") && !has_line(&through, "M9"), "{through}");
     let air = text(Coolant::Air, &own);
@@ -1453,8 +1544,14 @@ fn the_840d_numbers_its_lines_and_chooses_arc_words_and_tool_names() {
     assert!(has_line(&named, "T=\"SCHAFT_FRAESER_6MM\" M6"), "{named}");
     // What the dialect does not have, or a value that is not one, is refused.
     for (k, v) in [
-        ("dialect", json!("fanuc")), ("arcWords", json!("polar")), ("lineNumberStep", json!(-1)), ("changePoint", json!("home")),
-        ("rotaryAxis", json!("C")), ("rotaryMode", json!("magic")), ("dMode", json!("two")), ("cycle800Template", json!("CYCLE800({x})")),
+        ("dialect", json!("fanuc")),
+        ("arcWords", json!("polar")),
+        ("lineNumberStep", json!(-1)),
+        ("changePoint", json!("home")),
+        ("rotaryAxis", json!("C")),
+        ("rotaryMode", json!("magic")),
+        ("dMode", json!("two")),
+        ("cycle800Template", json!("CYCLE800({x})")),
         ("cycle800Template", json!("G1 X1")),
     ] {
         assert!(post.encode_with(&arc_program(), &props_of(&[(k, v.clone())])).is_err(), "{k}={v}");
@@ -1465,7 +1562,8 @@ fn the_840d_numbers_its_lines_and_chooses_arc_words_and_tool_names() {
 
 /// The post writes a tilt from the host's `onOrientation(o, op)`; the axis names come from `o`, none is
 /// assumed. The host's call is imitated by one put into the script after the tool change.
-const TILT_A: &str = "onOrientation({ changes: [{ axis: \"A\", degrees: 90 }], axes: [{ axis: \"A\", degrees: 90 }], toolAxis: { x: 0, y: -1, z: 0 } });";
+const TILT_A: &str =
+    "onOrientation({ changes: [{ axis: \"A\", degrees: 90 }], axes: [{ axis: \"A\", degrees: 90 }], toolAxis: { x: 0, y: -1, z: 0 } });";
 
 #[test]
 fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
@@ -1492,7 +1590,9 @@ fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
     // An axis the CYCLE800 line has no place for is refused, never written as a tilt of 0: C is not in the
     // default template, U in none. With {c} in the template C is written; an axis at 0 does not matter.
     let named = |axis: &str, degrees: f64, pairs: &[(&str, Value)]| {
-        let call = format!("onOrientation({{ changes: [{{ axis: \"{axis}\", degrees: {degrees} }}], axes: [{{ axis: \"{axis}\", degrees: {degrees} }}] }});");
+        let call = format!(
+            "onOrientation({{ changes: [{{ axis: \"{axis}\", degrees: {degrees} }}], axes: [{{ axis: \"{axis}\", degrees: {degrees} }}] }});"
+        );
         let source = bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", &format!("function onSpindle(rpm) {{\n  {call}"));
         let mut props = props_of(&[("rotaryMode", json!("cycle800"))]);
         props.extend(props_of(pairs));
@@ -1510,7 +1610,11 @@ fn the_840d_writes_a_tilt_by_the_axis_names_it_is_given_in_its_three_modes() {
     assert!(has_line(&t, "TRAORI(1)") && has_line(&t, "A3=0 B3=-1 C3=0") && has_line(&t, "A3=0 B3=0 C3=1") && has_line(&t, "TRAFOOF"), "{t}");
     assert_eq!(t.lines().filter(|x| *x == "TRAORI(1)").count(), 1, "{t}");
     // Bad calls are errors, not guesses.
-    let bad = JsPost::load(&bundled_source("sinumerik-840d").replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ changes: [{ axis: \"A\" }] });")).unwrap();
+    let bad = JsPost::load(
+        &bundled_source("sinumerik-840d")
+            .replace("function onSpindle(rpm) {", "function onSpindle(rpm) {\n  onOrientation({ changes: [{ axis: \"A\" }] });"),
+    )
+    .unwrap();
     assert!(bad.encode(&program).is_err());
     // Without a tilt nothing of it is written.
     let plain = text_of(&bundled("sinumerik-840d"), &program);
@@ -1526,9 +1630,17 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
         ("arcs the wrong way", "motion.format(m.ccw ? 3 : 2)", "motion.format(m.ccw ? 2 : 3)"),
         ("arc centre sign", "\"I\" + fmt(m.i)", "\"I\" + fmt(-m.i)"),
         ("arc centre J shifted by 2 mm", "\"J\" + fmt(m.j)", "\"J\" + fmt(m.j + 2)"),
-        ("arc centre measured from the end", "centre = [\"I\" + fmt(m.i), \"J\" + fmt(m.j)];", "centre = [\"I\" + fmt(m.cx - m.x), \"J\" + fmt(m.cy - m.y)];"),
+        (
+            "arc centre measured from the end",
+            "centre = [\"I\" + fmt(m.i), \"J\" + fmt(m.j)];",
+            "centre = [\"I\" + fmt(m.cx - m.x), \"J\" + fmt(m.cy - m.y)];",
+        ),
         ("Z lost in a linear move", "moveAxes(1, m, true, true, m.feed);", "moveAxes(1, m, true, false, m.feed);"),
-        ("incremental coordinates injected", "blk(!iso && wo >= 5 ? \"G50\" + wo : \"G\" + (53 + wo));", "blk(!iso && wo >= 5 ? \"G50\" + wo : \"G\" + (53 + wo));\n  blk(\"G91\");"),
+        (
+            "incremental coordinates injected",
+            "blk(!iso && wo >= 5 ? \"G50\" + wo : \"G\" + (53 + wo));",
+            "blk(!iso && wo >= 5 ? \"G50\" + wo : \"G\" + (53 + wo));\n  blk(\"G91\");",
+        ),
     ];
     let post = JsPost::load(&good).unwrap();
     let rb = readback(&post.encode(&program).unwrap().text, &program, &post.readback_post()).unwrap();
@@ -1573,7 +1685,15 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
 /// A flat operation, a tilted one (an A table at -90 degrees) and a flat one again.
 fn tilted_program() -> Program {
     use solidcraft_machining::{AxisDirection, Orientation, RotaryAxis, RotaryKind};
-    let axis = RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] };
+    let axis = RotaryAxis {
+        name: "A".into(),
+        direction: AxisDirection::X,
+        kind: RotaryKind::Table,
+        endless: false,
+        min: -120.0,
+        max: 120.0,
+        offset: [0.0; 3],
+    };
     let tilt = Orientation::build(&[axis], &[-90.0], None).unwrap();
     let side = |name: &str, z: f64, orientation: Option<Orientation>| {
         let path = Toolpath {
@@ -1586,7 +1706,12 @@ fn tilted_program() -> Program {
         };
         Operation { orientation, ..op(name, tool(1, 6.0), false, path) }
     };
-    Program { comment: String::new(), name: "tilt".into(), work_offset: None, operations: vec![side("flat", -1.0, None), side("side", -2.0, Some(tilt)), side("flat again", -3.0, None)] }
+    Program {
+        comment: String::new(),
+        name: "tilt".into(),
+        work_offset: None,
+        operations: vec![side("flat", -1.0, None), side("side", -2.0, Some(tilt)), side("flat again", -3.0, None)],
+    }
 }
 
 /// A machine with an A table, the way a post sees it.
@@ -1599,7 +1724,15 @@ fn a_table_machine() -> solidcraft_machining::Machine {
         simultaneous: false,
         tcp: false,
         polar: false,
-        axes: vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] }],
+        axes: vec![RotaryAxis {
+            name: "A".into(),
+            direction: AxisDirection::X,
+            kind: RotaryKind::Table,
+            endless: false,
+            min: -120.0,
+            max: 120.0,
+            offset: [0.0; 3],
+        }],
     };
     machine
 }
@@ -1708,7 +1841,11 @@ fn cut_lines(text: &str) -> Vec<usize> {
 
 /// The line numbers of the code lines that start with `prefix` (as a word of their own, after the comment is cut).
 fn code_lines(text: &str, prefix: &str) -> Vec<usize> {
-    text.lines().enumerate().filter(|(_, l)| l.split(['(', ';']).next().unwrap_or("").split_whitespace().any(|w| w == prefix)).map(|(n, _)| n).collect()
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.split(['(', ';']).next().unwrap_or("").split_whitespace().any(|w| w == prefix))
+        .map(|(n, _)| n)
+        .collect()
 }
 
 fn tcp_on() -> Map<String, Value> {
@@ -1773,7 +1910,9 @@ fn a_slip_in_the_angle_or_the_turn_back_is_seen_in_the_axis_values() {
         let anchor = "return a.axis + fmt(a.degrees,";
         assert!(good.contains(anchor), "{name}: anchor");
         // The angle changed by 10 per cent, and with the sign turned: the read-back refuses both.
-        for (what, to) in [("angle 10 per cent too large", "return a.axis + fmt(a.degrees * 1.1,"), ("angle sign turned", "return a.axis + fmt(-a.degrees,")] {
+        for (what, to) in
+            [("angle 10 per cent too large", "return a.axis + fmt(a.degrees * 1.1,"), ("angle sign turned", "return a.axis + fmt(-a.degrees,")]
+        {
             let (text, rb) = run(&good.replace(anchor, to));
             assert!(!rb.within(), "{name}: {what} passed the read-back\n{text}");
             assert_ne!(axis_trace(&text, 'A').first().map(|x| x.1), Some(-90.0), "{name}: {what}");
@@ -1791,7 +1930,8 @@ fn a_slip_in_the_angle_or_the_turn_back_is_seen_in_the_axis_values() {
             code_lines(text, "G53").into_iter().any(|n| text.lines().nth(n).unwrap().contains('Z') && n > last_cut && n < back)
         };
         assert!(cleared(&run(&good).0), "{name}");
-        let no_retract = good.replace("block(\"G53\", \"G0\", \"Z0\");\n  if (open.length", "if (false) block(\"G53\", \"G0\", \"Z0\");\n  if (open.length");
+        let no_retract =
+            good.replace("block(\"G53\", \"G0\", \"Z0\");\n  if (open.length", "if (false) block(\"G53\", \"G0\", \"Z0\");\n  if (open.length");
         assert_ne!(no_retract, good, "{name}: anchor");
         let (text, _) = run(&no_retract);
         assert!(!cleared(&text), "{name}: the mutant turns back without clearing Z\n{text}");
@@ -1807,7 +1947,10 @@ fn tcp_is_written_only_with_the_option_and_a_machine_that_has_it() {
     for (name, on) in [("haas", "G234"), ("linuxcnc", "G43.4")] {
         let post = bundled(name);
         let off = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &Map::new()).unwrap().text;
-        assert!(code_lines(&off, on).is_empty() && code_lines(&off, "G49").len() == 1, "{name}: a machine with TCP alone writes none (the one G49 is the header)\n{off}");
+        assert!(
+            code_lines(&off, on).is_empty() && code_lines(&off, "G49").len() == 1,
+            "{name}: a machine with TCP alone writes none (the one G49 is the header)\n{off}"
+        );
         // On: a flat, a tilted and a flat operation.
         let text = post.encode_for(&tilt_then_flat, Some(&tcp_machine()), &tcp_on()).unwrap().text;
         let a = axis_trace(&text, 'A');
@@ -1815,12 +1958,18 @@ fn tcp_is_written_only_with_the_option_and_a_machine_that_has_it() {
         assert_eq!((a[0].1, a[1].1), (-90.0, 0.0), "{name}\n{text}");
         let tcp = code_lines(&text, on);
         assert_eq!(tcp.len(), 1, "{name}\n{text}");
-        assert!(tcp[0] > turn_in && tcp[0] < cut_lines(&text).into_iter().filter(|n| *n > turn_in).min().unwrap(), "{name}: TCP on after the turn, before the tilted cuts\n{text}");
+        assert!(
+            tcp[0] > turn_in && tcp[0] < cut_lines(&text).into_iter().filter(|n| *n > turn_in).min().unwrap(),
+            "{name}: TCP on after the turn, before the tilted cuts\n{text}"
+        );
         assert!(text.lines().nth(tcp[0]).unwrap().contains("H1"), "{name}: with the tool's number\n{text}");
         let cancel: Vec<usize> = code_lines(&text, "G49").into_iter().filter(|n| *n > tcp[0]).collect();
         assert_eq!(cancel.len(), 1, "{name}: TCP is cancelled once\n{text}");
         let last_tilted_cut = cut_lines(&text).into_iter().filter(|n| *n > tcp[0] && *n < turn_out).max().unwrap();
-        assert!(cancel[0] > last_tilted_cut && cancel[0] < turn_out, "{name}: cancelled after the tilted cuts and before the axis turns back\n{text}");
+        assert!(
+            cancel[0] > last_tilted_cut && cancel[0] < turn_out,
+            "{name}: cancelled after the tilted cuts and before the axis turns back\n{text}"
+        );
         assert!(text.lines().skip(turn_out).any(|l| l.contains("G43") && l.contains("H1")), "{name}: the tool length is back after the turn\n{text}");
         // The read-back does not mind the extra codes.
         assert!(readback(&text, &tilt_then_flat, &post.readback_post_with(&tcp_on())).unwrap().within(), "{name}");
@@ -1912,14 +2061,23 @@ fn mill_turn_mill() -> Program {
 fn an_operation_knows_its_technology_and_a_program_is_mixed_only_with_milling_and_the_lathe_together() {
     use solidcraft_machining::OpTechnology;
     let p = mill_turn_mill();
-    assert_eq!(p.operations.iter().map(|o| o.technology()).collect::<Vec<_>>(), [OpTechnology::Milling, OpTechnology::Turning, OpTechnology::Milling]);
+    assert_eq!(
+        p.operations.iter().map(|o| o.technology()).collect::<Vec<_>>(),
+        [OpTechnology::Milling, OpTechnology::Turning, OpTechnology::Milling]
+    );
     assert!(p.mixed());
     assert!(!machining_program().mixed() && !turning_program().mixed());
     // A driven tool belongs to the lathe: turning and driven together are no mix, milling and driven are.
     let (t, m) = driven_setup();
     let face = solidcraft_machining::turn_driven::plan_face_drill(
         &driven_base(&t, &m),
-        &solidcraft_machining::turn_driven::FaceDrillParams { common: solidcraft_machining::turn_driven::DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 },
+        &solidcraft_machining::turn_driven::FaceDrillParams {
+            common: solidcraft_machining::turn_driven::DrivenCommon::default(),
+            holes: vec![[10.0, 0.0]],
+            depth: 5.0,
+            peck: None,
+            dwell: 0.0,
+        },
     )
     .unwrap();
     let driven = driven_program(&face, &t);
@@ -2007,7 +2165,11 @@ fn a_post_names_its_technologies_once_and_not_together_with_lathe() {
 fn a_driven_tool_changes_its_own_speed_and_never_starts_the_main_spindle() {
     use solidcraft_machining::turn_driven::*;
     let (t, m) = driven_setup();
-    let face = plan_face_drill(&driven_base(&t, &m), &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 }).unwrap();
+    let face = plan_face_drill(
+        &driven_base(&t, &m),
+        &FaceDrillParams { common: DrivenCommon::default(), holes: vec![[10.0, 0.0]], depth: 5.0, peck: None, dwell: 0.0 },
+    )
+    .unwrap();
     let mut program = driven_program(&face, &t);
     program.operations[0].path.moves.insert(1, Move::Spindle { rpm: 2000.0 });
     // A lathe post without `onDrivenSpeed` refuses, and does not write `G97 S2000 M3` (which starts the main spindle).
@@ -2017,7 +2179,11 @@ fn a_driven_tool_changes_its_own_speed_and_never_starts_the_main_spindle() {
     // A post that has it: the change is its line, between the live tool's start and stop, and `onSpindle` is not called.
     let text = JsPost::load_with(MIXED_POST, small()).unwrap().encode(&program).unwrap().text;
     let lines: Vec<&str> = text.lines().collect();
-    let (on, speed, off) = (lines.iter().position(|l| l.starts_with("LIVE ON")), lines.iter().position(|l| *l == "LIVE S2000"), lines.iter().position(|l| *l == "LIVE OFF"));
+    let (on, speed, off) = (
+        lines.iter().position(|l| l.starts_with("LIVE ON")),
+        lines.iter().position(|l| *l == "LIVE S2000"),
+        lines.iter().position(|l| *l == "LIVE OFF"),
+    );
     assert!(matches!((on, speed, off), (Some(a), Some(b), Some(c)) if a < b && b < c), "{text}");
     assert!(!lines.iter().any(|l| l.ends_with(" M3")), "the main spindle is never started:\n{text}");
     assert!(lines.contains(&"LIVE ON face S3000"), "{text}");

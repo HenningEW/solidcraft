@@ -52,7 +52,11 @@ fn move_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.op.move";
     let params: OpMoveParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let setup = s.doc.machining.setup(&params.setup).ok_or_else(|| bad(cmd, format!("no setup `{}`", params.setup)))?;
-    let from = setup.operations.iter().position(|o| o.name() == params.name).ok_or_else(|| bad(cmd, format!("no operation `{}` in setup `{}`", params.name, params.setup)))?;
+    let from = setup
+        .operations
+        .iter()
+        .position(|o| o.name() == params.name)
+        .ok_or_else(|| bad(cmd, format!("no operation `{}` in setup `{}`", params.name, params.setup)))?;
     let last = setup.operations.len() - 1;
     let to = match (params.direction, params.to) {
         (Some(_), Some(_)) | (None, None) => return Err(bad(cmd, "give `direction` or `to`")),
@@ -67,7 +71,8 @@ fn move_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             setup.operations.insert(to, op);
         }
     }
-    serde_json::to_value(OpMoveResult { setup: params.setup, name: params.name, from: from as u32, to: to as u32 }).map_err(|e| bad(cmd, e.to_string()))
+    serde_json::to_value(OpMoveResult { setup: params.setup, name: params.name, from: from as u32, to: to as u32 })
+        .map_err(|e| bad(cmd, e.to_string()))
 }
 
 #[cfg(test)]
@@ -88,7 +93,11 @@ mod tests {
         run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "flat_endmill", "diameter": 4, "flute_length": 10}));
         run(&mut s, "machining.setup", json!({"name": "Top", "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
         for (name, x) in [("A", 5.0), ("B", 15.0), ("C", 25.0)] {
-            run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": name, "tool": 1, "outer": [[x, 5], [x + 5.0, 5], [x + 5.0, 10], [x, 10]], "bottom": -2}));
+            run(
+                &mut s,
+                "machining.op.contour",
+                json!({"setup": "Top", "name": name, "tool": 1, "outer": [[x, 5], [x + 5.0, 5], [x + 5.0, 10], [x, 10]], "bottom": -2}),
+            );
         }
         s
     }

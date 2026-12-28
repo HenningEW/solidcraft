@@ -4,10 +4,10 @@
 //! point. It is read from the kernel's exact faces, never from a mesh.
 
 use cad_values::Vec3;
-use solidcraft_geom::prelude::*;
 use serde_json::{Value, json};
-use solidcraft_doc::machining::{CamFaceRef, CamGeometry, CamHoleSeed, CamSetup};
 use solidcraft_doc::ModelBody;
+use solidcraft_doc::machining::{CamFaceRef, CamGeometry, CamHoleSeed, CamSetup};
+use solidcraft_geom::prelude::*;
 use solidcraft_kernel::{PointClass, cone_face, cylinder_between_rims, edge_circle, face_edge_indices};
 
 use super::CommandSpec;
@@ -19,20 +19,18 @@ use crate::{Result, Session};
 
 const CONTRACT: TypedContract<HolesFindParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("machining.holes.find", "Find Holes", crate::checked!("machining.holes.find", find_cmd))
-        .icon("hole")
-        .noundo()
-        .contract(&CONTRACT)
-        .output(output_schema_for::<HolesFindResult>)
-        .params(
-            "setup; body?: only this body; seed?: {body, at: [x,y,z] on the hole's wall}; diameter_tolerance? (mm, default 0.01) → \
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("machining.holes.find", "Find Holes", crate::checked!("machining.holes.find", find_cmd))
+    .icon("hole")
+    .noundo()
+    .contract(&CONTRACT)
+    .output(output_schema_for::<HolesFindResult>)
+    .params(
+        "setup; body?: only this body; seed?: {body, at: [x,y,z] on the hole's wall}; diameter_tolerance? (mm, default 0.01) → \
              {setup, seed_diameter?, holes: [{body, position, position_work, axis, diameter, depth, depth_with_tip, through, top_z, bottom_z, \
              floor_z, kind, thread?, reachable, reason?, selected}]}. A hole is a full inner cylinder with its coaxial counterbore, \
              countersink and drill point; reachable means its axis is the setup's tool axis, its opening faces the spindle and no body \
              lies above the opening. With a seed, `selected` marks every reachable hole of the seed's diameter",
-        ),
-];
+    )];
 
 /// Most holes one call recognises.
 const MAX_HOLES: usize = 5000;
@@ -98,10 +96,14 @@ pub(super) struct Hole {
 impl Hole {
     /// Radius of the wall at `depth` below the opening.
     fn radius_at(&self, depth: f64) -> Option<f64> {
-        self.spans.iter().filter(|s| depth >= s.d0 - SAME && depth <= s.d1 + SAME).map(|s| {
-            let t = if s.d1 - s.d0 > 1e-9 { ((depth - s.d0) / (s.d1 - s.d0)).clamp(0.0, 1.0) } else { 0.0 };
-            s.r0 + (s.r1 - s.r0) * t
-        }).min_by(f64::total_cmp)
+        self.spans
+            .iter()
+            .filter(|s| depth >= s.d0 - SAME && depth <= s.d1 + SAME)
+            .map(|s| {
+                let t = if s.d1 - s.d0 > 1e-9 { ((depth - s.d0) / (s.d1 - s.d0)).clamp(0.0, 1.0) } else { 0.0 };
+                s.r0 + (s.r1 - s.r0) * t
+            })
+            .min_by(f64::total_cmp)
     }
 
     /// How far a model point is from this hole's wall (`None`: it is beyond the hole's ends).
@@ -186,9 +188,25 @@ fn group_lines(items: &[Item]) -> Vec<Line> {
         let Some(line) = lines.get_mut(i) else { continue };
         let (u0, u1) = (((it.o + it.a * it.t0) - line.p).dot(line.g), ((it.o + it.a * it.t1) - line.p).dot(line.g));
         if u0 <= u1 {
-            line.parts.push((u0, u1, if it.a.dot(line.g) > 0.0 { it.r0 } else { it.r1 }, if it.a.dot(line.g) > 0.0 { it.r1 } else { it.r0 }, it.face, it.cone, it.turn));
+            line.parts.push((
+                u0,
+                u1,
+                if it.a.dot(line.g) > 0.0 { it.r0 } else { it.r1 },
+                if it.a.dot(line.g) > 0.0 { it.r1 } else { it.r0 },
+                it.face,
+                it.cone,
+                it.turn,
+            ));
         } else {
-            line.parts.push((u1, u0, if it.a.dot(line.g) > 0.0 { it.r1 } else { it.r0 }, if it.a.dot(line.g) > 0.0 { it.r0 } else { it.r1 }, it.face, it.cone, it.turn));
+            line.parts.push((
+                u1,
+                u0,
+                if it.a.dot(line.g) > 0.0 { it.r1 } else { it.r0 },
+                if it.a.dot(line.g) > 0.0 { it.r0 } else { it.r1 },
+                it.face,
+                it.cone,
+                it.turn,
+            ));
         }
     }
     lines
@@ -407,7 +425,8 @@ pub(super) fn select<'a>(s: &Session, holes: &'a [Hole], geometry: &CamGeometry)
     if resolved == 0 {
         for p in points {
             let at = Vec3::new(p.at[0], p.at[1], p.at[2]);
-            if let Some(h) = holes.iter().find(|h| h.reachable && h.open_at.dist(at) < 0.05 && (h.diameter - p.diameter).abs() <= tolerance.max(0.01)) {
+            if let Some(h) = holes.iter().find(|h| h.reachable && h.open_at.dist(at) < 0.05 && (h.diameter - p.diameter).abs() <= tolerance.max(0.01))
+            {
                 add(h);
             }
         }
@@ -444,11 +463,8 @@ pub fn hole_selection(
         .iter()
         .map(|(body, at, same)| CamHoleSeed { face: CamFaceRef { body: body.clone(), name: String::new(), at: *at }, same_diameter: *same })
         .collect();
-    let chosen: Vec<&Hole> = if seeds.is_empty() {
-        Vec::new()
-    } else {
-        select(s, &holes, &CamGeometry::Holes { seeds, tolerance, excluded: skip, points: Vec::new() })?
-    };
+    let chosen: Vec<&Hole> =
+        if seeds.is_empty() { Vec::new() } else { select(s, &holes, &CamGeometry::Holes { seeds, tolerance, excluded: skip, points: Vec::new() })? };
     Ok(holes.iter().map(|h| info(h, chosen.iter().any(|c| std::ptr::eq(*c, h)))).collect())
 }
 
@@ -538,7 +554,11 @@ mod tests {
             "solid.hole",
             json!({"position": [10, 30, 10], "direction": [0, 0, -1], "diameter": 5, "type": "counterbore", "cb_diameter": 9, "cb_depth": 3, "name": "D", "targets": ["Block"]}),
         );
-        run(&mut s, "solid.hole", json!({"position": [0, 20, 5], "direction": [1, 0, 0], "diameter": 6, "depth": 10, "name": "E", "targets": ["Block"]}));
+        run(
+            &mut s,
+            "solid.hole",
+            json!({"position": [0, 20, 5], "direction": [1, 0, 0], "diameter": 6, "depth": 10, "name": "E", "targets": ["Block"]}),
+        );
         run(&mut s, "solid.box", json!({"corner": [45, 5, 15], "length": 10, "width": 10, "height": 5, "operation": "new", "body_name": "Bridge"}));
         run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [60, 40, 10]}}));
         s
@@ -547,7 +567,9 @@ mod tests {
     fn at(list: &serde_json::Value, x: f64, y: f64) -> serde_json::Value {
         list["holes"]
             .as_array()
-            .and_then(|h| h.iter().find(|h| (h["position"][0].as_f64().unwrap() - x).abs() < 0.5 && (h["position"][1].as_f64().unwrap() - y).abs() < 0.5))
+            .and_then(|h| {
+                h.iter().find(|h| (h["position"][0].as_f64().unwrap() - x).abs() < 0.5 && (h["position"][1].as_f64().unwrap() - y).abs() < 0.5)
+            })
             .cloned()
             .unwrap_or_else(|| panic!("no hole near {x} {y} in {list}"))
     }
@@ -591,7 +613,8 @@ mod tests {
         // Without `same_diameter` only the picked hole; an excluded hole drops out again.
         let one = run(&mut s, "machining.holes.find", json!({"setup": "Top", "seed": {"body": "Block", "at": [13, 10, 5], "same_diameter": false}}));
         assert_eq!(one["holes"].as_array().unwrap().iter().filter(|h| h["selected"] == true).count(), 1);
-        let less = run(&mut s, "machining.holes.find", json!({"setup": "Top", "seed": {"body": "Block", "at": [13, 10, 5]}, "excluded": [[30, 10, 10]]}));
+        let less =
+            run(&mut s, "machining.holes.find", json!({"setup": "Top", "seed": {"body": "Block", "at": [13, 10, 5]}, "excluded": [[30, 10, 10]]}));
         assert_eq!(less["holes"].as_array().unwrap().iter().filter(|h| h["selected"] == true).count(), 2);
         // A setup that looks from below reaches none of them from above.
         run(&mut s, "machining.setup", json!({"name": "Bottom", "tool_axis": [0, 0, -1], "work_origin": [0, 0, 0]}));
@@ -604,15 +627,27 @@ mod tests {
     #[test]
     fn machining_drills_taps_and_chamfers_the_picked_holes() {
         let mut s = block();
-        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200}),
+        );
         run(&mut s, "machining.tool.define", json!({"number": 2, "kind": "tap", "diameter": 6, "flute_length": 20, "pitch": 1, "spindle_rpm": 300}));
-        run(&mut s, "machining.tool.define", json!({"number": 3, "kind": "chamfer_mill", "diameter": 12, "flute_length": 6, "tip_angle": 90, "tip_diameter": 2, "spindle_rpm": 6000, "feed": 600}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 3, "kind": "chamfer_mill", "diameter": 12, "flute_length": 6, "tip_angle": 90, "tip_diameter": 2, "spindle_rpm": 6000, "feed": 600}),
+        );
         let seeds = json!([{"body": "Block", "at": [13, 10, 5]}]);
         let made = run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Drill", "tool": 1, "seeds": seeds, "cycle": "peck", "peck": 4}));
         assert_eq!(made["warnings"].as_array().unwrap().len(), 0);
         run(&mut s, "machining.op.tap", json!({"setup": "Top", "name": "Tap", "tool": 2, "seeds": seeds}));
         run(&mut s, "machining.op.chamfer", json!({"setup": "Top", "name": "Deburr", "tool": 3, "seeds": seeds, "width": 0.3}));
-        run(&mut s, "machining.op.chamfer", json!({"setup": "Top", "name": "Edge", "tool": 3, "faces": [{"body": "Block", "at": [20, 20, 10]}], "width": 0.5}));
+        run(
+            &mut s,
+            "machining.op.chamfer",
+            json!({"setup": "Top", "name": "Edge", "tool": 3, "faces": [{"body": "Block", "at": [20, 20, 10]}], "width": 0.5}),
+        );
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
         let ops = shown["operations"].as_array().unwrap();
         assert_eq!(ops.len(), 4);
@@ -642,8 +677,16 @@ mod tests {
         run(&mut s, "solid.hole", json!({"position": [15, 20, 20], "direction": [0, 0, -1], "diameter": 8.5, "depth": 15, "targets": ["Block"]}));
         run(&mut s, "solid.cylinder", json!({"base": [42, 20, 20], "radius": 5, "height": 12, "operation": "join", "targets": ["Block"]}));
         run(&mut s, "machining.setup", json!({"name": "Top", "work_origin": [0, 0, 32]}));
-        run(&mut s, "machining.tool.define", json!({"number": 7, "kind": "thread_mill", "thread_teeth": 1, "diameter": 6, "flute_length": 1.5, "neck_length": 30, "spindle_rpm": 4000, "feed": 300}));
-        run(&mut s, "machining.tool.define", json!({"number": 8, "kind": "thread_mill", "thread_teeth": 1, "diameter": 9, "flute_length": 1.5, "neck_length": 30}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 7, "kind": "thread_mill", "thread_teeth": 1, "diameter": 6, "flute_length": 1.5, "neck_length": 30, "spindle_rpm": 4000, "feed": 300}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 8, "kind": "thread_mill", "thread_teeth": 1, "diameter": 9, "flute_length": 1.5, "neck_length": 30}),
+        );
         let hole = json!([{"body": "Block", "at": [19.25, 20, 12]}]);
         let boss = json!([{"body": "Block", "at": [47, 20, 26]}]);
         let made = run(&mut s, "machining.op.thread", json!({"setup": "Top", "name": "M10 in", "tool": 7, "seeds": hole, "length": 10}));
@@ -669,29 +712,49 @@ mod tests {
     #[test]
     fn an_operation_asks_for_a_coolant_and_the_machine_it_runs_on_is_checked() {
         let mut s = block();
-        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200}),
+        );
         // The machine list is the test run's own (never the user's): a mill with outside water and air through the tool.
-        run(&mut s, "machining.machines.save", json!({"id": "bench-mill", "name": "Bench mill", "post": "haas", "coolants": {"water": true, "air_through": true}}));
-        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "bench-mill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [60, 40, 10]}}));
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "bench-mill", "name": "Bench mill", "post": "haas", "coolants": {"water": true, "air_through": true}}),
+        );
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Top", "machine": "bench-mill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [60, 40, 10]}}),
+        );
         let seeds = json!([{"body": "Block", "at": [13, 10, 5]}]);
         let ok = run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Water", "tool": 1, "seeds": seeds, "coolant": "water"}));
         assert_eq!(ok["warnings"].as_array().unwrap().len(), 0, "{ok}");
-        let lacks = run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Spindle", "tool": 1, "seeds": seeds, "coolant": "water_through"}));
+        let lacks =
+            run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Spindle", "tool": 1, "seeds": seeds, "coolant": "water_through"}));
         let warned = lacks["warnings"].as_array().unwrap();
         assert!(warned.len() == 1 && warned[0].as_str().unwrap().contains("no coolant `water_through`"), "{lacks}");
         // A bad name is refused with the list of the kinds; `true` is the plain water.
-        let err = s.execute("machining.op.drill", &json!({"setup": "Top", "name": "Mist", "tool": 1, "seeds": seeds, "coolant": "mist"})).unwrap_err().to_string();
+        let err = s
+            .execute("machining.op.drill", &json!({"setup": "Top", "name": "Mist", "tool": 1, "seeds": seeds, "coolant": "mist"}))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("unknown coolant `mist`") && err.contains("high_pressure_through"), "{err}");
         run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Flag", "tool": 1, "seeds": seeds, "coolant": true}));
         run(&mut s, "machining.op.drill", json!({"setup": "Top", "name": "Blast", "tool": 1, "seeds": seeds, "coolant": "air_through"}));
-        let kinds: Vec<serde_json::Value> = s.doc.machining.setup("Top").unwrap().operations.iter().map(|o| serde_json::to_value(o).unwrap()["coolant"].clone()).collect();
+        let kinds: Vec<serde_json::Value> =
+            s.doc.machining.setup("Top").unwrap().operations.iter().map(|o| serde_json::to_value(o).unwrap()["coolant"].clone()).collect();
         assert_eq!(kinds, [json!(true), json!("water_through"), json!(true), json!("air_through")]);
         // The program is still written, with the machine's codes and a warning for the missing kind.
         let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
         let code = posted["code"].as_str().unwrap();
         assert!(code.contains("\nM8\n") && code.contains("\nM88\n") && code.contains("\nM73\n"), "{code}");
         let notes = posted["warnings"].as_array().unwrap();
-        assert!(notes.len() == 1 && notes[0].as_str().unwrap().contains("Spindle") && notes[0].as_str().unwrap().contains("water_through"), "{posted}");
+        assert!(
+            notes.len() == 1 && notes[0].as_str().unwrap().contains("Spindle") && notes[0].as_str().unwrap().contains("water_through"),
+            "{posted}"
+        );
         // The design records the new kinds in a format change of its own.
         let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
         assert!(cold.doc.format_pending.iter().any(|n| n == "machining-coolant"));

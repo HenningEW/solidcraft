@@ -2,6 +2,7 @@
 //! the planner's planning stack. Each call plans one region at one depth
 //! and returns the planner's raw motion commands for the translator.
 
+use cad_values::{Region2, Vec3};
 use raygeo::cnc::execution::run::run_plan;
 use raygeo::cnc::plan::clearing::{ClearingWorkplanOptions, plan_clearing};
 use raygeo::cnc::plan::plan::{Plan, PlanStep};
@@ -12,19 +13,18 @@ use raygeo::ops::assembly::profile::{ProfileKind, ProfileRampSpec, ProfileSpec};
 use raygeo::ops::container::Ops;
 use raygeo::ops::part::part::Part;
 use raygeo::ops::types::CutDirection;
-use cad_values::{Region2, Vec3};
 
 use crate::Result;
 use crate::lead::{LeadSetup, plan_run, split_runs, tool_side};
 use crate::offset::Shape;
-use crate::passes::{run_keeps, write_level};
 use crate::params::{Compensation, ContourParams, LeadKind, Side};
-use cad_values::Vec2;
+use crate::passes::{run_keeps, write_level};
 use crate::path::Move;
 use crate::planner::geometry::{loop_geometry, loop_group, region_polygons};
 use crate::planner::translate::{self, Clamp};
 use crate::tool::Tool;
 use crate::{CamError, invalid};
+use cad_values::Vec2;
 
 fn engine_failed(what: &str, e: impl std::fmt::Display) -> CamError {
     CamError::Invalid(format!("the {what} failed: {e}"))
@@ -205,58 +205,70 @@ pub(crate) fn contour_region(
     if leads_on {
         setup.validate()?;
     }
-    let mut run_group = |geometry: Geometry, kind: ProfileKind, wall_margin: f64, stock: f64, moves: &mut Vec<Move>, pos: &mut Option<Vec3>| -> Result<()> {
-        for z in cut.levels()? {
-            if multi {
-                let offsets = o.side_passes.offsets();
-                let mut passes = Vec::with_capacity(offsets.len());
-                for (k, extra) in offsets.iter().enumerate() {
-                    let last = k + 1 == offsets.len();
-                    let ops = match profile_level(&geometry, kind, plan_tool, wall_margin, stock + extra, params.ramp_angle, params.tolerance, direction, cut, z) {
-                        Ok(ops) => ops,
-                        Err(_) if !last => {
-                            note_once(notes, SKIPPED_PASS);
-                            continue;
+    let mut run_group =
+        |geometry: Geometry, kind: ProfileKind, wall_margin: f64, stock: f64, moves: &mut Vec<Move>, pos: &mut Option<Vec3>| -> Result<()> {
+            for z in cut.levels()? {
+                if multi {
+                    let offsets = o.side_passes.offsets();
+                    let mut passes = Vec::with_capacity(offsets.len());
+                    for (k, extra) in offsets.iter().enumerate() {
+                        let last = k + 1 == offsets.len();
+                        let ops = match profile_level(
+                            &geometry,
+                            kind,
+                            plan_tool,
+                            wall_margin,
+                            stock + extra,
+                            params.ramp_angle,
+                            params.tolerance,
+                            direction,
+                            cut,
+                            z,
+                        ) {
+                            Ok(ops) => ops,
+                            Err(_) if !last => {
+                                note_once(notes, SKIPPED_PASS);
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        let (mut chunk, mut at) = (Vec::new(), None);
+                        translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
+                        let mut runs = split_runs(&chunk);
+                        if !last {
+                            let planned = runs.len();
+                            runs.retain(|(start, run)| run_keeps(*start, run, 0.25 * tool.radius(), &keep));
+                            if runs.len() < planned || runs.is_empty() {
+                                note_once(notes, SKIPPED_PASS);
+                            }
+                            if runs.is_empty() {
+                                continue;
+                            }
+                        } else if runs.is_empty() {
+                            return invalid("the tool does not fit the profile");
                         }
-                        Err(e) => return Err(e),
-                    };
+                        passes.push(runs);
+                    }
+                    write_level(&setup, &o.side_passes, &passes, &tool_score, params.climb, pos, moves, notes)?;
+                    check_limit(moves)?;
+                    continue;
+                }
+                let ops = profile_level(&geometry, kind, plan_tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
+                if !leads_on {
+                    translate::append(&ops, cut, moves, pos, &clamp)?;
+                } else {
                     let (mut chunk, mut at) = (Vec::new(), None);
                     translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
-                    let mut runs = split_runs(&chunk);
-                    if !last {
-                        let planned = runs.len();
-                        runs.retain(|(start, run)| run_keeps(*start, run, 0.25 * tool.radius(), &keep));
-                        if runs.len() < planned || runs.is_empty() {
-                            note_once(notes, SKIPPED_PASS);
-                        }
-                        if runs.is_empty() {
-                            continue;
-                        }
-                    } else if runs.is_empty() {
-                        return invalid("the tool does not fit the profile");
+                    for (start, run) in split_runs(&chunk) {
+                        let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).hypot(e.y - start.y) < 1e-3);
+                        let left = tool_side(start, &run, &tool_score, params.climb)?;
+                        plan_run(&setup, pos, moves, start, &run, closed, left, notes)?;
                     }
-                    passes.push(runs);
                 }
-                write_level(&setup, &o.side_passes, &passes, &tool_score, params.climb, pos, moves, notes)?;
                 check_limit(moves)?;
-                continue;
             }
-            let ops = profile_level(&geometry, kind, plan_tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
-            if !leads_on {
-                translate::append(&ops, cut, moves, pos, &clamp)?;
-            } else {
-                let (mut chunk, mut at) = (Vec::new(), None);
-                translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
-                for (start, run) in split_runs(&chunk) {
-                    let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).hypot(e.y - start.y) < 1e-3);
-                    let left = tool_side(start, &run, &tool_score, params.climb)?;
-                    plan_run(&setup, pos, moves, start, &run, closed, left, notes)?;
-                }
-            }
-            check_limit(moves)?;
-        }
-        Ok(())
-    };
+            Ok(())
+        };
 
     match params.side {
         Side::Inside | Side::On => {

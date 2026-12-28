@@ -103,7 +103,10 @@ impl TurnView {
         };
         let mut lines = Vec::new();
         for segment in reply["profile"].as_array().into_iter().flatten().flat_map(|l| l["segments"].as_array().into_iter().flatten()) {
-            let (Some(role), Some(from), Some(to)) = (segment["role"].as_str().and_then(Role::of), pair(&segment["from"]), pair(&segment["to"])) else { continue };
+            let (Some(role), Some(from), Some(to)) = (segment["role"].as_str().and_then(Role::of), pair(&segment["from"]), pair(&segment["to"]))
+            else {
+                continue;
+            };
             let points = match (segment["kind"].as_str(), pair(&segment["centre"]), segment["sweep"].as_f64()) {
                 (Some("arc"), Some(centre), Some(sweep)) if sweep.is_finite() => arc_points(from, centre, sweep),
                 _ => vec![from, to],
@@ -153,7 +156,8 @@ pub(crate) fn round_stock(app: &SolveApp) -> bool {
     if app.dialog.as_ref().is_some_and(|d| matches!(d.kind, crate::dialogs::Kind::ManufactureSetup(_))) {
         return false;
     }
-    crate::manufacture::previewed_setup(app).is_some_and(|s| matches!(s.stock_spec, CamStock::Cylinder { .. } | CamStock::Tube { .. } | CamStock::RelativeCylinder { .. }))
+    crate::manufacture::previewed_setup(app)
+        .is_some_and(|s| matches!(s.stock_spec, CamStock::Cylinder { .. } | CamStock::Tube { .. } | CamStock::RelativeCylinder { .. }))
 }
 
 /// Read the profile again when the design changed since it was read.
@@ -202,7 +206,16 @@ fn ring(frame: &Frame, proj: &crate::viewport::Proj, r: f64, z: f64) -> Option<V
 }
 
 /// A rectangle of the half section as a filled polygon with its outline, and the rings at its ends.
-fn paint_rect(painter: &egui::Painter, proj: &crate::viewport::Proj, frame: &Frame, r: [f64; 2], z: [f64; 2], colour: Color32, fill: u8, rings: bool) {
+fn paint_rect(
+    painter: &egui::Painter,
+    proj: &crate::viewport::Proj,
+    frame: &Frame,
+    r: [f64; 2],
+    z: [f64; 2],
+    colour: Color32,
+    fill: u8,
+    rings: bool,
+) {
     let corners = [(r[0], z[0]), (r[1], z[0]), (r[1], z[1]), (r[0], z[1])].map(|(r, z)| proj.on_screen_at(frame.to_model([r, 0.0, z])));
     if let [Some(a), Some(b), Some(c), Some(d)] = corners {
         let tint = colour.gamma_multiply(f32::from(fill) / 255.0);
@@ -270,7 +283,9 @@ fn paint_key(app: &SolveApp, painter: &egui::Painter, view: &TurnView, t: &solid
             rows.push((stroke_of(role, t).0.color, id));
         }
     }
-    for (held, id) in [(Held::Grip, "manufacture.turn_zone_grip"), (Held::Jaws, "manufacture.turn_zone_jaws"), (Held::Body, "manufacture.turn_zone_body")] {
+    for (held, id) in
+        [(Held::Grip, "manufacture.turn_zone_grip"), (Held::Jaws, "manufacture.turn_zone_jaws"), (Held::Body, "manufacture.turn_zone_body")]
+    {
         if view.zones.iter().any(|z| z.held == held) {
             rows.push((zone_colour(held, t), id));
         }
@@ -360,12 +375,13 @@ mod tests {
         h.app.run("machining.setup", json!({"name": "Mill", "work_origin": [0, 0, 0]})).unwrap();
         refresh(&mut h.app);
         assert!(h.app.manufacture.turn_view.is_none(), "a plain setup shows no turned part");
-        h.app.run(
-            "machining.setup",
-            json!({"name": "Mill", "stock_spec": {"kind": "cylinder", "diameter": 44, "height": 71},
+        h.app
+            .run(
+                "machining.setup",
+                json!({"name": "Mill", "stock_spec": {"kind": "cylinder", "diameter": 44, "height": 71},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
-        )
-        .unwrap();
+            )
+            .unwrap();
         refresh(&mut h.app);
         let v = h.app.manufacture.turn_view.clone().expect("a round stock is a lathe setup");
         assert!(v.frame.is_some() && !v.hull, "{:?}", v.notes);

@@ -5,8 +5,8 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
 use cad_values::Vec3;
+use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
 
 use crate::gcode::{AngleMark, parse_marked};
@@ -52,7 +52,12 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
         return true;
     }
     // The axes any operation turns, by their letters.
-    let mut letters: Vec<char> = program.operations.iter().filter_map(|op| op.orientation.as_ref()).flat_map(|o| o.axes.iter().filter_map(|a| a.name.chars().next())).collect();
+    let mut letters: Vec<char> = program
+        .operations
+        .iter()
+        .filter_map(|op| op.orientation.as_ref())
+        .flat_map(|o| o.axes.iter().filter_map(|a| a.name.chars().next()))
+        .collect();
     letters.sort_unstable();
     letters.dedup();
     let mut at: Vec<f64> = vec![0.0; letters.len()];
@@ -307,7 +312,12 @@ fn runs(moves: &[Move], spins: &[Option<Spin>], arcs: bool, min_len: f64) -> Vec
 
 /// Why the driven-tool sections written differ from the planned ones: how many, the mode, the live tool's speed, the Y offset, and
 /// every move (kind and place; C in degrees to a thousandth, never scaled; feeds in mm/min to the written 0.01).
-fn driven_mismatches(read: &[crate::gcode_turn::DrivenRead], planned: &[(crate::DrivenWork, &crate::program::Operation)], digit: f64, mm: f64) -> Vec<String> {
+fn driven_mismatches(
+    read: &[crate::gcode_turn::DrivenRead],
+    planned: &[(crate::DrivenWork, &crate::program::Operation)],
+    digit: f64,
+    mm: f64,
+) -> Vec<String> {
     let mut why = Vec::new();
     if read.len() != planned.len() {
         why.push(format!("{} driven-tool sections written, {} planned", read.len(), planned.len()));
@@ -345,7 +355,9 @@ fn driven_mismatches(read: &[crate::gcode_turn::DrivenRead], planned: &[(crate::
                 _ => true,
             };
             let feed_ok = match (w, p) {
-                (Move::Feed { feed: a, .. } | Move::Arc { feed: a, .. }, Move::Feed { feed: b, .. } | Move::Arc { feed: b, .. }) => near(*a, *b, 0.005 * mm + 1e-9),
+                (Move::Feed { feed: a, .. } | Move::Arc { feed: a, .. }, Move::Feed { feed: b, .. } | Move::Arc { feed: b, .. }) => {
+                    near(*a, *b, 0.005 * mm + 1e-9)
+                }
                 _ => true,
             };
             if !(same_kind && ok && feed_ok) {
@@ -402,11 +414,20 @@ pub fn turn_mismatches(text: &str, program: &Program, post: &Post) -> Result<Vec
     let inch = mm > 1.0;
     for (i, (w, p)) in a.iter().zip(&b).enumerate() {
         if w.kind != p.kind {
-            why.push(format!("run {i}: a {} was planned and a {} written", ["line", "arc", "thread"][usize::from(p.kind.min(2))], ["line", "arc", "thread"][usize::from(w.kind.min(2))]));
+            why.push(format!(
+                "run {i}: a {} was planned and a {} written",
+                ["line", "arc", "thread"][usize::from(p.kind.min(2))],
+                ["line", "arc", "thread"][usize::from(w.kind.min(2))]
+            ));
         }
         let tol = if p.kind == 2 && inch { fdigit * 1e-2 } else { fdigit } * 1.01 + 1e-9;
         if (w.feed - p.feed).abs() > tol {
-            why.push(format!("run {i}: the {} is {:.5} mm written and {:.5} mm planned", if p.kind == 2 { "thread lead" } else { "feed per revolution" }, w.feed, p.feed));
+            why.push(format!(
+                "run {i}: the {} is {:.5} mm written and {:.5} mm planned",
+                if p.kind == 2 { "thread lead" } else { "feed per revolution" },
+                w.feed,
+                p.feed
+            ));
         }
         if !spin_close(w.spin, p.spin, digit, inch) {
             why.push(format!("run {i}: spindle state {:?} written, {:?} planned", w.spin, p.spin));
@@ -421,12 +442,21 @@ fn readback_turn(text: &str, program: &Program, post: &Post) -> Result<Readback>
     };
     let read = parse_turn(text, lathe.diameter)?;
     let written = Toolpath { moves: read.moves };
-    let planned = Toolpath { moves: program.operations.iter().filter(|op| op.lathe.and_then(|l| l.driven).is_none()).flat_map(|op| op.path.moves.iter().copied()).collect() };
+    let planned = Toolpath {
+        moves: program
+            .operations
+            .iter()
+            .filter(|op| op.lathe.and_then(|l| l.driven).is_none())
+            .flat_map(|op| op.path.moves.iter().copied())
+            .collect(),
+    };
     let allowed = allowed_deviation(post);
     let reach = (allowed * 10.0).max(1.0);
     let tol = post.arc_tolerance;
     // The grid works in the plane of its first two coordinates: the lathe's are X and Z.
-    let flip = |segs: Vec<(Vec3, Vec3)>| -> Vec<(Vec3, Vec3)> { segs.into_iter().map(|(p, q)| (Vec3::new(p.x, p.z, 0.0), Vec3::new(q.x, q.z, 0.0))).collect() };
+    let flip = |segs: Vec<(Vec3, Vec3)>| -> Vec<(Vec3, Vec3)> {
+        segs.into_iter().map(|(p, q)| (Vec3::new(p.x, p.z, 0.0), Vec3::new(q.x, q.z, 0.0))).collect()
+    };
     let (a, b) = (flip(cutting_segments(&written, tol)), flip(cutting_segments(&planned, tol)));
     let mut max_deviation = directed(&a, &b, reach)?.max(directed(&b, &a, reach)?);
     if !turn_mismatches(text, program, post)?.is_empty() {

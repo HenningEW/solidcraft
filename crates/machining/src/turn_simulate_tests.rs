@@ -5,10 +5,10 @@ use std::f64::consts::TAU;
 use cad_values::Vec3;
 
 use super::*;
-use crate::turn_profile::{Role, Rect};
-use crate::turn_tool::{turn_tool, tests::tool_with};
-use crate::turning::Hand;
 use crate::tool::Tool;
+use crate::turn_profile::{Rect, Role};
+use crate::turn_tool::{tests::tool_with, turn_tool};
+use crate::turning::Hand;
 use crate::workholding::{HoldEnd, HoldKind, Workholding};
 use crate::*;
 
@@ -299,7 +299,15 @@ fn hostile_sizes_are_refused_not_followed() {
     l.run(0, &cutter, &path(vec![rapid(1e9, 1e9), feed(-1e9, -1e9)]));
 }
 
-fn planned(kind: TurnKind, side: TurnSide, stock: Rect, part: &[Vec<ProfileSeg>], tool: &Tool, allowance: f64, contour: Option<(usize, usize)>) -> Toolpath {
+fn planned(
+    kind: TurnKind,
+    side: TurnSide,
+    stock: Rect,
+    part: &[Vec<ProfileSeg>],
+    tool: &Tool,
+    allowance: f64,
+    contour: Option<(usize, usize)>,
+) -> Toolpath {
     let mut pr = TurnParams::new(kind, side);
     pr.depth = Some(2.5);
     pr.allowance = allowance;
@@ -384,7 +392,16 @@ fn scenario(z0: f64, grip: Option<f64>, hand: Hand, kappa: f64, dir: Dir, holder
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scenario_with(part: &[Vec<ProfileSeg>], z0: f64, grip: Option<f64>, hand: Hand, kappa: f64, dir: Dir, holder: f64, strategy: RoughStrategy) -> Vec<Ran> {
+fn scenario_with(
+    part: &[Vec<ProfileSeg>],
+    z0: f64,
+    grip: Option<f64>,
+    hand: Hand,
+    kappa: f64,
+    dir: Dir,
+    holder: f64,
+    strategy: RoughStrategy,
+) -> Vec<Ran> {
     let stock = Rect { r0: 0.0, r1: 22.0, z0, z1: 1.0 };
     let hold = grip.map(|length| Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length, diameter: 100.0, body_length: 30.0 });
     let tool = tool_with("DNMG150408", kappa, hand);
@@ -401,7 +418,16 @@ fn scenario_with(part: &[Vec<ProfileSeg>], z0: f64, grip: Option<f64>, hand: Han
         pr.allowance_axial = al;
         pr.direction = dir;
         pr.strategy = strategy;
-        let req = TurnRequest { part, stock, free_z: hold.and_then(|h| h.free(&stock)), chuck_at_max_z: false, tool: &tool, material: None, machine: None, params: pr };
+        let req = TurnRequest {
+            part,
+            stock,
+            free_z: hold.and_then(|h| h.free(&stock)),
+            chuck_at_max_z: false,
+            tool: &tool,
+            material: None,
+            machine: None,
+            params: pr,
+        };
         let plan = plan_turning(&req).unwrap();
         let before = l.collisions().0.len();
         l.run(n, &cutter, &plan.path);
@@ -473,13 +499,20 @@ fn a_left_hand_tool_keeps_its_whole_reach_out_of_the_chuck_and_says_what_it_cann
     for dir in [Dir::Forward, Dir::Backward] {
         let short = scenario(-70.0, Some(20.0), Hand::Left, 93.0, dir, 5.0);
         for r in &short {
-            let zone: Vec<_> = kinds(r).into_iter().filter(|k| matches!(k, CollisionKind::ToolInZone(_) | CollisionKind::HolderInZone(_) | CollisionKind::RapidInMaterial)).collect();
+            let zone: Vec<_> = kinds(r)
+                .into_iter()
+                .filter(|k| matches!(k, CollisionKind::ToolInZone(_) | CollisionKind::HolderInZone(_) | CollisionKind::RapidInMaterial))
+                .collect();
             assert!(zone.is_empty(), "{dir:?} {:?}: {:?}", r.kind, r.collisions);
             assert!(r.overcut < 0.15, "{dir:?} {:?}: overcut {}", r.kind, r.overcut);
         }
         assert!(short[1].warnings.iter().any(|w| w.contains("left-hand tool's holder lies on the chuck side")), "{:?}", short[1].warnings);
         let long = scenario(-70.0, Some(20.0), Hand::Left, 93.0, dir, 50.0);
-        assert!(long[1].collisions.iter().any(|c| matches!(c.kind, CollisionKind::HolderInZone(ZoneRole::Jaws))), "{dir:?}: {:?}", long[1].collisions);
+        assert!(
+            long[1].collisions.iter().any(|c| matches!(c.kind, CollisionKind::HolderInZone(ZoneRole::Jaws))),
+            "{dir:?}: {:?}",
+            long[1].collisions
+        );
         assert!(long.iter().all(|r| r.collisions.iter().all(|c| !matches!(c.kind, CollisionKind::ToolInZone(_)))), "{dir:?}");
     }
 }
@@ -516,7 +549,12 @@ fn a_left_hand_tool_turns_a_plain_cylinder_away_from_the_chuck_without_a_collisi
     // A Ø30 cylinder from z 0 to -40 on Ø44 stock held over 20 mm at z -70 .. -50 (10 mm clear of the part's end): the left-hand tool (its holder on the
     // chuck side) goes away from the chuck, so it stands over what it has cut; its 5 mm holder (the nose is at most 2 mm past the cut) ends short of the grip.
     let line = |from: [f64; 2], to: [f64; 2]| ProfileSeg { kind: Kind::Line, role: Role::Outer, from, to, centre: None, radius: None, sweep: None };
-    let cyl = vec![vec![line([0.0, -40.0], [15.0, -40.0]), line([15.0, -40.0], [15.0, 0.0]), line([15.0, 0.0], [0.0, 0.0]), line([0.0, 0.0], [0.0, -40.0])]];
+    let cyl = vec![vec![
+        line([0.0, -40.0], [15.0, -40.0]),
+        line([15.0, -40.0], [15.0, 0.0]),
+        line([15.0, 0.0], [0.0, 0.0]),
+        line([0.0, 0.0], [0.0, -40.0]),
+    ]];
     let ran = scenario_with(&cyl, -70.0, Some(20.0), Hand::Left, 93.0, Dir::Backward, 5.0, RoughStrategy::Longitudinal);
     for r in ran.iter().skip(1) {
         assert!(r.collisions.is_empty(), "{:?}: {:?}", r.kind, r.collisions);

@@ -189,9 +189,7 @@ fn spiral_plan(grown: &[Loop2], tool: &Tool, params: &FaceParams) -> Result<Plan
         if (signed_area(&ring) < 0.0) != params.climb {
             ring.reverse();
         }
-        let start = from
-            .and_then(|f| ring.iter().enumerate().min_by(|a, b| a.1.dist(f).total_cmp(&b.1.dist(f))).map(|(i, _)| i))
-            .unwrap_or(0);
+        let start = from.and_then(|f| ring.iter().enumerate().min_by(|a, b| a.1.dist(f).total_cmp(&b.1.dist(f))).map(|(i, _)| i)).unwrap_or(0);
         ring.rotate_left(start);
         let begin = ring[0];
         ring.push(begin);
@@ -235,7 +233,11 @@ fn own_link(plan: &Plan, i: usize, first: bool, pos: Option<Vec3>, z: f64, above
         let height = if air || free_floor { zl + link.lift } else { (zl + link.lift).max(above) };
         if height < h.retract - 1e-9 && (air || free_floor || height >= above - 1e-9) {
             let (up, over) = (Vec3::new(p.x, p.y, height), Vec3::new(start.x, start.y, height));
-            let mut out = if link.lift_feed { vec![Move::Feed { to: up, feed }, Move::Feed { to: over, feed }] } else { vec![Move::Rapid { to: up }, Move::Rapid { to: over }] };
+            let mut out = if link.lift_feed {
+                vec![Move::Feed { to: up, feed }, Move::Feed { to: over, feed }]
+            } else {
+                vec![Move::Rapid { to: up }, Move::Rapid { to: over }]
+            };
             out.extend(down(start, height));
             return Some(out);
         }

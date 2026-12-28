@@ -299,7 +299,11 @@ mod tests {
 
     fn line(x0: f64, x1: f64, y: f64) -> Toolpath {
         Toolpath {
-            moves: vec![Move::Rapid { to: Vec3::new(x0, y, 10.0) }, Move::Feed { to: Vec3::new(x0, y, -1.0), feed: 100.0 }, Move::Feed { to: Vec3::new(x1, y, -1.0), feed: 500.0 }],
+            moves: vec![
+                Move::Rapid { to: Vec3::new(x0, y, 10.0) },
+                Move::Feed { to: Vec3::new(x0, y, -1.0), feed: 100.0 },
+                Move::Feed { to: Vec3::new(x1, y, -1.0), feed: 500.0 },
+            ],
         }
     }
 
@@ -359,7 +363,10 @@ mod tests {
         let t = trim(&line(-10.0, 20.0, 15.0), 3.0, &limit(ToolPosition::Inside, Vec::new()), 5.0, 100.0).unwrap();
         // Move 0 is the first rapid (kept), the plunge at x = -10 is cut off. The edge is found within SLACK (1e-6) of x = 3.
         let (Move::Rapid { to: up }, Move::Feed { to: down, feed }) = (t.path.moves[1], t.path.moves[2]) else { panic!("{:?}", t.path.moves) };
-        assert!((up.x - 3.0).abs() < 1e-5 && (up.y - 15.0).abs() < 1e-9 && (up.z - 5.0).abs() < 1e-9, "the rapid goes to the retract height 5, not the clearance 10: {up:?}");
+        assert!(
+            (up.x - 3.0).abs() < 1e-5 && (up.y - 15.0).abs() < 1e-9 && (up.z - 5.0).abs() < 1e-9,
+            "the rapid goes to the retract height 5, not the clearance 10: {up:?}"
+        );
         assert!((down.x - up.x).abs() < 1e-12 && (down.z + 1.0).abs() < 1e-9 && feed == 100.0, "{down:?}");
         assert_eq!(t.returns, 0, "the first way down is no return");
     }

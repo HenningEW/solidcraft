@@ -7,11 +7,11 @@
 use serde_json::{Value, json};
 use solidcraft_doc::Expr;
 use solidcraft_doc::machining::{CamDrivenKind, CamDrivenShape, CamFacePoint, CamOperation, CamSetup, CamSide, CamTurnDrivenParams, MAX_OPS};
-use solidcraft_machining::turn_driven::{
-    DrivenBase, DrivenCommon, DrivenPlan, FaceDrillParams, FaceMillParams, FaceShape, LateralDrillParams, LateralMillParams, bolt_circle, plan_face_drill, plan_face_mill, plan_lateral_drill,
-    plan_lateral_mill,
-};
 use solidcraft_machining::Side;
+use solidcraft_machining::turn_driven::{
+    DrivenBase, DrivenCommon, DrivenPlan, FaceDrillParams, FaceMillParams, FaceShape, LateralDrillParams, LateralMillParams, bolt_circle,
+    plan_face_drill, plan_face_mill, plan_lateral_drill, plan_lateral_mill,
+};
 
 use super::CommandSpec;
 use super::machining::{coolant_param, engine_lead, live_setup};
@@ -94,7 +94,10 @@ fn run(s: &mut Session, p: &Value, cmd: &str, kind: CamDrivenKind) -> Result<Val
     serde_json::from_value::<Args>(p.clone()).map(drop).map_err(|e| bad(cmd, e.to_string()))?;
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
     let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let tool_n = num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
+    let tool_n = num(p, "tool")
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9)
+        .map(|n| n as u32)
+        .ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
     let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
     if tool.kind.turns() || !tool.driven {
         return Err(bad(cmd, format!("tool {tool_n} is not a driven tool: define a drill or a mill with `driven: true` (machining.tool.define)")));
@@ -165,7 +168,8 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
     let CamOperation::TurnDriven { params: g, .. } = op else { return Err("not a driven-tool operation".into()) };
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     let geo = turn_geometry(s, setup, None)?;
-    let (_, rect) = geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
+    let (_, rect) =
+        geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
     let (free_z, chuck_at_max_z) = match &setup.workholding {
         Some(hold) => {
             let free = hold.free(&rect).ok_or("the holder takes hold of the whole stock: nothing is left to cut")?;
@@ -178,7 +182,10 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
     let c = common(s, g)?;
     let depth = len(s, &g.depth, "depth")?;
     let peck = positive(s, &g.peck, "peck", false)?;
-    let dwell = opt_plain(s, &g.dwell, "dwell")?.map(|v| if v.is_finite() && (0.0..=1.0e4).contains(&v) { Ok(v) } else { Err("dwell must be 0 to 10000 seconds") }).transpose()?.unwrap_or(0.0);
+    let dwell = opt_plain(s, &g.dwell, "dwell")?
+        .map(|v| if v.is_finite() && (0.0..=1.0e4).contains(&v) { Ok(v) } else { Err("dwell must be 0 to 10000 seconds") })
+        .transpose()?
+        .unwrap_or(0.0);
     let y_offset = opt_len(s, &g.y_offset, "y_offset")?.unwrap_or(0.0);
     let mut warnings = geo.warnings.clone();
     let plan = match g.kind {
@@ -219,7 +226,9 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
                 }
                 None => return Err("face milling needs a shape".into()),
             };
-            let lead = |l: &Option<solidcraft_doc::machining::CamLead>, key: &str| l.as_ref().map(|l| engine_lead(s, l, key)).transpose().map(Option::unwrap_or_default);
+            let lead = |l: &Option<solidcraft_doc::machining::CamLead>, key: &str| {
+                l.as_ref().map(|l| engine_lead(s, l, key)).transpose().map(Option::unwrap_or_default)
+            };
             let sections = sections_of(s, &g.sections, 1.0e6)?;
             plan_face_mill(
                 &base,
@@ -250,9 +259,14 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
                 places.push([len(s, &p.z, &format!("place {} z", i + 1))?, angle(s, &p.c, &format!("place {} c", i + 1))?.to_degrees()]);
             }
             if g.kind == CamDrivenKind::LateralDrill {
-                plan_lateral_drill(&base, &LateralDrillParams { common: c, holes: places, depth, peck, dwell, y_offset }).map_err(|e| e.to_string())?
+                plan_lateral_drill(&base, &LateralDrillParams { common: c, holes: places, depth, peck, dwell, y_offset })
+                    .map_err(|e| e.to_string())?
             } else {
-                plan_lateral_mill(&base, &LateralMillParams { common: c, points: places, depth, stepdown: positive(s, &g.stepdown, "stepdown", false)?, y_offset }).map_err(|e| e.to_string())?
+                plan_lateral_mill(
+                    &base,
+                    &LateralMillParams { common: c, points: places, depth, stepdown: positive(s, &g.stepdown, "stepdown", false)?, y_offset },
+                )
+                .map_err(|e| e.to_string())?
             }
         }
     };
@@ -321,16 +335,32 @@ mod tests {
             json!({"name": "Turn", "machine": format!("live-{c_axis}-{y}"), "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
         );
-        run(&mut s, "machining.tool.define", json!({"number": 6, "kind": "drill", "diameter": 6, "flute_length": 30, "flutes": 2, "spindle_rpm": 3000, "feed": 300, "tip_angle": 118, "driven": true, "station": 6}));
-        run(&mut s, "machining.tool.define", json!({"number": 7, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100, "driven": true, "station": 7}));
-        run(&mut s, "machining.tool.define", json!({"number": 8, "kind": "drill", "diameter": 6, "flute_length": 30, "flutes": 2, "spindle_rpm": 3000, "feed": 300}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 6, "kind": "drill", "diameter": 6, "flute_length": 30, "flutes": 2, "spindle_rpm": 3000, "feed": 300, "tip_angle": 118, "driven": true, "station": 6}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 7, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100, "driven": true, "station": 7}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 8, "kind": "drill", "diameter": 6, "flute_length": 30, "flutes": 2, "spindle_rpm": 3000, "feed": 300}),
+        );
         s
     }
 
     #[test]
     fn a_bolt_circle_is_drilled_with_single_moves_written_with_the_live_tool_and_read_back() {
         let mut s = lathe(true, false);
-        let r = run(&mut s, "machining.turn.driven.face_drill", json!({"setup": "Turn", "name": "Bolts", "tool": 6, "bolt_circle": {"count": 6, "pcd": 30}, "depth": 8}));
+        let r = run(
+            &mut s,
+            "machining.turn.driven.face_drill",
+            json!({"setup": "Turn", "name": "Bolts", "tool": 6, "bolt_circle": {"count": 6, "pcd": 30}, "depth": 8}),
+        );
         assert_eq!((r["plan"]["mode"].as_str(), r["plan"]["holes"].as_u64()), (Some("face"), Some(6)), "{r}");
         assert!(near(&r["plan"]["rpm"], 3000.0, 1e-9) && near(&r["plan"]["feed"], 300.0, 1e-9) && near(&r["plan"]["depth"], 8.0, 1e-9), "{r}");
         let post = run(&mut s, "machining.post", json!({"setup": "Turn", "post": "haas-lathe"}));
@@ -354,7 +384,11 @@ mod tests {
         assert!(note.contains("not simulated") && note.contains("1459."), "{note}");
         // A hole on the axis is simulated as a drilled column: pi 3^2 x 8 and the cone of the point.
         run(&mut s, "machining.op.remove", json!({"setup": "Turn", "name": "Bolts"}));
-        run(&mut s, "machining.turn.driven.face_drill", json!({"setup": "Turn", "name": "Centre", "tool": 6, "holes": [{"x": 0, "y": 0}], "depth": 8}));
+        run(
+            &mut s,
+            "machining.turn.driven.face_drill",
+            json!({"setup": "Turn", "name": "Centre", "tool": 6, "holes": [{"x": 0, "y": 0}], "depth": 8}),
+        );
         let sim = run(&mut s, "machining.turn.simulate", json!({"setup": "Turn"}));
         let op = &sim["operations"].as_array().unwrap()[0];
         assert_eq!(op["simulated"].as_bool(), Some(true), "{op}");
@@ -389,15 +423,30 @@ mod tests {
         assert!(near(&r["plan"]["y_offset"], 3.0, 1e-9), "{r}");
         // Unknown and missing parameters.
         assert!(fails(&mut s, "machining.turn.driven.face_drill", json!({"setup": "Turn", "name": "X", "tool": 6, "depth": 5})).contains("holes"));
-        assert!(fails(&mut s, "machining.turn.driven.lateral_mill", json!({"setup": "Turn", "name": "X", "tool": 7, "places": [{"z": -40, "c": 0}], "depth": 2})).contains("2 or more"));
+        assert!(
+            fails(
+                &mut s,
+                "machining.turn.driven.lateral_mill",
+                json!({"setup": "Turn", "name": "X", "tool": 7, "places": [{"z": -40, "c": 0}], "depth": 2})
+            )
+            .contains("2 or more")
+        );
     }
 
     #[test]
     fn a_groove_and_a_face_pocket_are_written_with_c_and_read_back() {
         let mut s = lathe(true, true);
-        let g = run(&mut s, "machining.turn.driven.lateral_mill", json!({"setup": "Turn", "name": "Groove", "tool": 7, "places": [{"z": -40, "c": 0}, {"z": -40, "c": "180 deg"}], "depth": 2, "stepdown": 1}));
+        let g = run(
+            &mut s,
+            "machining.turn.driven.lateral_mill",
+            json!({"setup": "Turn", "name": "Groove", "tool": 7, "places": [{"z": -40, "c": 0}, {"z": -40, "c": "180 deg"}], "depth": 2, "stepdown": 1}),
+        );
         assert_eq!(g["plan"]["mode"], "lateral");
-        let p = run(&mut s, "machining.turn.driven.face_mill", json!({"setup": "Turn", "name": "Pocket", "tool": 7, "shape": {"shape": "circle", "center": {"x": 10, "y": 0}, "diameter": 12}, "pocket": true, "depth": 3, "stepdown": 1.5}));
+        let p = run(
+            &mut s,
+            "machining.turn.driven.face_mill",
+            json!({"setup": "Turn", "name": "Pocket", "tool": 7, "shape": {"shape": "circle", "center": {"x": 10, "y": 0}, "diameter": 12}, "pocket": true, "depth": 3, "stepdown": 1.5}),
+        );
         assert_eq!(p["plan"]["mode"], "face");
         for post in ["haas-lathe", "sinumerik-iso-turn"] {
             let r = run(&mut s, "machining.post", json!({"setup": "Turn", "post": post}));

@@ -618,7 +618,15 @@ impl Material {
 
     /// The material of a turned part: `meshes[k]` is the picture after `k` operations (`counts[k]` points each), the
     /// collisions and the volume are already in `totals`. There is nothing to run.
-    pub(crate) fn fixed(frame: Frame, cell: f64, counts: &[usize], times: Vec<Vec<f64>>, meshes: Vec<MaterialMesh>, totals: Totals, incomplete: bool) -> Material {
+    pub(crate) fn fixed(
+        frame: Frame,
+        cell: f64,
+        counts: &[usize],
+        times: Vec<Vec<f64>>,
+        meshes: Vec<MaterialMesh>,
+        totals: Totals,
+        incomplete: bool,
+    ) -> Material {
         let mut m = Material::new(Plan { frame, stock: ([0.0; 3], [0.0; 3]), cell, ops: Vec::new(), model: Vec::new() }, times, incomplete);
         let mut sum = 0;
         m.prefix = counts
@@ -814,7 +822,13 @@ mod tests {
     fn plan(points: Vec<[f64; 4]>, cell: f64, model: Vec<[[f64; 3]; 3]>) -> Arc<Plan> {
         let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
         let marks = (0..points.len()).collect();
-        Arc::new(Plan { frame, stock: ([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]), cell, ops: vec![PlanOp { tool: tool(6.0), points, marks, axis: [0.0, 0.0, 1.0] }], model })
+        Arc::new(Plan {
+            frame,
+            stock: ([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+            cell,
+            ops: vec![PlanOp { tool: tool(6.0), points, marks, axis: [0.0, 0.0, 1.0] }],
+            model,
+        })
     }
 
     /// The cell: 0.4 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so

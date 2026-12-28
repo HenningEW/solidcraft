@@ -57,7 +57,13 @@ impl Chain {
                     let found = edges.iter().zip(&used).enumerate().filter(|(_, (_, taken))| !**taken).find_map(|(i, (e, _))| {
                         let (s, t) = (e.start(), e.end());
                         if forward {
-                            if s.dist(tip) <= JOIN { Some((i, *e)) } else if t.dist(tip) <= JOIN { Some((i, e.reversed())) } else { None }
+                            if s.dist(tip) <= JOIN {
+                                Some((i, *e))
+                            } else if t.dist(tip) <= JOIN {
+                                Some((i, e.reversed()))
+                            } else {
+                                None
+                            }
                         } else if t.dist(tip) <= JOIN {
                             Some((i, *e))
                         } else if s.dist(tip) <= JOIN {
@@ -262,7 +268,8 @@ pub fn contour_chains(chains: &[Chain], tool: &Tool, params: &ContourParams, cut
     let side_passes = o.side_passes;
     side_passes.validate(tool, on)?;
     // Every picked chain: an outer pass of one must not cut into another.
-    let others = if side_passes.count > 1 { chains.iter().map(|c| pieces_of(c, params.tolerance)).collect::<Result<Vec<_>>>()?.concat() } else { Vec::new() };
+    let others =
+        if side_passes.count > 1 { chains.iter().map(|c| pieces_of(c, params.tolerance)).collect::<Result<Vec<_>>>()?.concat() } else { Vec::new() };
     if side_passes.count > 1 {
         warnings.push(SIDE_PASSES_SEE.to_owned());
     }
@@ -296,9 +303,9 @@ pub fn contour_chains(chains: &[Chain], tool: &Tool, params: &ContourParams, cut
                     } else {
                         let d = d_off + extra;
                         let keep = |q: Vec2| others.iter().map(|p| p.dist(q)).fold(f64::INFINITY, f64::min) >= d_off - eps;
-                        let fits = offset_chain(&pieces, if left { d } else { -d }, chain.closed)
-                            .ok()
-                            .filter(|p| p.first().is_some_and(|f| run_keeps(f.start().extend(z), &level_moves(p, z, cut.feeds.cut), 0.25 * tool.radius(), &keep)));
+                        let fits = offset_chain(&pieces, if left { d } else { -d }, chain.closed).ok().filter(|p| {
+                            p.first().is_some_and(|f| run_keeps(f.start().extend(z), &level_moves(p, z, cut.feeds.cut), 0.25 * tool.radius(), &keep))
+                        });
                         let Some(fits) = fits else {
                             note_once(&mut warnings, SKIPPED_PASS);
                             continue;

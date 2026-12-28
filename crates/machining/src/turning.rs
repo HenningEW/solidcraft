@@ -479,7 +479,20 @@ mod tests {
 
     #[test]
     fn a_bad_iso_code_says_what_is_wrong_and_never_panics() {
-        for bad in ["", "CNMG", "CNMG12040", "XNMG120408", "CZMG120408", "C1MG120408", "CNMG1x0408", "CNMG120808", "CNMG000408", "CNMG1204A8", "CNMG120408\u{e4}", "CNMG12040M"] {
+        for bad in [
+            "",
+            "CNMG",
+            "CNMG12040",
+            "XNMG120408",
+            "CZMG120408",
+            "C1MG120408",
+            "CNMG1x0408",
+            "CNMG120808",
+            "CNMG000408",
+            "CNMG1204A8",
+            "CNMG120408\u{e4}",
+            "CNMG12040M",
+        ] {
             assert!(parse_insert_code(bad).is_err(), "{bad}");
         }
     }
@@ -488,7 +501,10 @@ mod tests {
     fn filling_from_the_code_keeps_what_is_typed() {
         let mut insert = Insert { code: "CNMG120408".into(), edge_length: Some(12.9), ..Insert::default() };
         insert.fill_from_code().unwrap();
-        assert_eq!((insert.shape, insert.edge_length, insert.thickness, insert.corner_radius), (Some(InsertShape::C), Some(12.9), Some(4.76), Some(0.8)));
+        assert_eq!(
+            (insert.shape, insert.edge_length, insert.thickness, insert.corner_radius),
+            (Some(InsertShape::C), Some(12.9), Some(4.76), Some(0.8))
+        );
         assert_eq!(insert.tolerance, Some('M'));
         assert!(Insert { code: "N151.2-300".into(), ..Insert::default() }.fill_from_code().is_err());
     }
@@ -525,8 +541,23 @@ mod tests {
     #[test]
     fn turning_data_checks_its_numbers_and_round_trips() {
         let data = TurningData {
-            insert: Insert { code: "CNMG120408".into(), shape: Some(InsertShape::C), edge_length: Some(12.0), material: Some(InsertMaterial::Carbide), coating: "TiAlN".into(), ..Insert::default() },
-            holder: Holder { style: Some(HolderStyle::Straight), hand: Some(Hand::Right), approach_angle: Some(95.0), shank_width: Some(20.0), shank_height: Some(20.0), tip_orientation: Some(3), ..Holder::default() },
+            insert: Insert {
+                code: "CNMG120408".into(),
+                shape: Some(InsertShape::C),
+                edge_length: Some(12.0),
+                material: Some(InsertMaterial::Carbide),
+                coating: "TiAlN".into(),
+                ..Insert::default()
+            },
+            holder: Holder {
+                style: Some(HolderStyle::Straight),
+                hand: Some(Hand::Right),
+                approach_angle: Some(95.0),
+                shank_width: Some(20.0),
+                shank_height: Some(20.0),
+                tip_orientation: Some(3),
+                ..Holder::default()
+            },
             thread_profile: Some(ThreadProfile::IsoMetric),
             ..TurningData::default()
         };

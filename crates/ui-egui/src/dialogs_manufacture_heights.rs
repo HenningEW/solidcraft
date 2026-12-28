@@ -147,7 +147,8 @@ impl HeightsUi {
             let word = FROM[self.from[row]].0;
             let from = if word == "point" {
                 let what = app.tr_by_id(LABELS[row]);
-                point_of(crate::selection::items(inputs, first + row)).ok_or_else(|| tr!(app, "manufacture.height_needs_point", what = what).to_owned())?
+                point_of(crate::selection::items(inputs, first + row))
+                    .ok_or_else(|| tr!(app, "manufacture.height_needs_point", what = what).to_owned())?
             } else {
                 json!(word)
             };
@@ -295,10 +296,14 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
             match (drills, c.kind, ordered) {
                 (true, ..) => tr!(app, "manufacture.levels_hole", clearance = &z(h.clearance)).to_owned(),
                 (_, _, false) => {
-                    tr!(app, "manufacture.levels_wrong", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top), bottom = &z(h.bottom)).to_owned()
+                    tr!(app, "manufacture.levels_wrong", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top), bottom = &z(h.bottom))
+                        .to_owned()
                 }
-                (_, OpKind::Chamfer, _) => tr!(app, "manufacture.levels_edge", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top)).to_owned(),
-                _ => tr!(app, "manufacture.levels", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top), bottom = &z(h.bottom)).to_owned(),
+                (_, OpKind::Chamfer, _) => {
+                    tr!(app, "manufacture.levels_edge", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top)).to_owned()
+                }
+                _ => tr!(app, "manufacture.levels", clearance = &z(h.clearance), retract = &z(h.retract), top = &z(h.top), bottom = &z(h.bottom))
+                    .to_owned(),
             }
         }
         Some(Err(error)) => error.clone(),

@@ -198,7 +198,12 @@ fn emit(out: &mut Vec<El>, run: &[El], from: (usize, f64), to: (usize, f64)) {
 }
 
 /// The first place a ray from `origin` along `dir` meets one of `elements`: `(distance, index, parameter on the piece)`.
-fn first_hit<'a>(origin: Vec2, dir: Vec2, elements: impl Iterator<Item = (usize, &'a El)>, accept: &dyn Fn(usize, f64) -> bool) -> Option<(f64, usize, f64)> {
+fn first_hit<'a>(
+    origin: Vec2,
+    dir: Vec2,
+    elements: impl Iterator<Item = (usize, &'a El)>,
+    accept: &dyn Fn(usize, f64) -> bool,
+) -> Option<(f64, usize, f64)> {
     let ray = crate::piece::Piece::Line { a: origin, b: origin + dir * BIG };
     let mut best: Option<(f64, usize, f64)> = None;
     for (i, el) in elements {
@@ -327,10 +332,10 @@ pub(crate) fn relieve(run: &[El], wedge: &Wedge, mode: Relief, offset: f64) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solidcraft_geom::prelude::*;
     use crate::piece::Piece;
     use crate::turn_tool::{TurnSide, turn_tool};
     use crate::turning::Hand;
+    use solidcraft_geom::prelude::*;
 
     fn el(a: (f64, f64), b: (f64, f64), s0: f64) -> El {
         let (a, b) = (Vec2::new(a.0, a.1), Vec2::new(b.0, b.1));
@@ -361,7 +366,10 @@ mod tests {
         assert!((notes0[0].amount - 58.0).abs() < 1e-6, "{}", notes0[0].amount);
         let run = 7.5 / det::tan(32f64.to_radians());
         assert!((run - 12.0).abs() < 0.01);
-        let line = path0.iter().find(|e| (e.piece.start().x - 10.0).abs() < 1e-9 && (e.piece.start().y - 20.0).abs() < 1e-9 && e.piece.end().y < 20.0).unwrap();
+        let line = path0
+            .iter()
+            .find(|e| (e.piece.start().x - 10.0).abs() < 1e-9 && (e.piece.start().y - 20.0).abs() < 1e-9 && e.piece.end().y < 20.0)
+            .unwrap();
         assert!((line.piece.end().x - (10.0 + run)).abs() < 1e-6 && (line.piece.end().y - 12.5).abs() < 1e-6, "{line:?}");
         // The neck goes on from where the line meets it.
         assert!(path0.last().unwrap().piece.end().dist(Vec2::new(40.0, 12.5)) < 1e-9);

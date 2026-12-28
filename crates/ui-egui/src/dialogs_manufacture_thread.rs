@@ -3,8 +3,8 @@
 //! An empty size field leaves that value to the engine (the model's thread, else ISO metric coarse).
 
 use crate::SolveApp;
-use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::shown_expr;
+use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs_manufacture::{Operation, number};
 use crate::tool_form::Field;
 use serde_json::{Value, json};
@@ -87,7 +87,9 @@ impl ThreadUi {
             2 => params["hand"] = json!("left"),
             _ => {}
         }
-        for (key, text, what) in [("passes", &self.passes, "manufacture.thread.passes"), ("spring_passes", &self.spring_passes, "manufacture.thread.spring_passes")] {
+        for (key, text, what) in
+            [("passes", &self.passes, "manufacture.thread.passes"), ("spring_passes", &self.spring_passes, "manufacture.thread.spring_passes")]
+        {
             let whole = number(text)
                 .filter(|n| (0.0..=100.0).contains(n) && n.fract() == 0.0)
                 .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
@@ -109,12 +111,18 @@ pub(crate) fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Opera
     let external = t.external;
     let auto = tr!(app, "manufacture.automatic");
     let mut fields = vec![
-        Field::expr("manufacture_thread_diameter", tr!(app, "manufacture.thread.diameter"), &mut t.diameter, auto).with_help(tr!(app, "manufacture.thread.diameter_help")),
-        Field::expr("manufacture_thread_pitch", tr!(app, "manufacture.pitch"), &mut t.pitch, auto).with_help(tr!(app, "manufacture.thread.pitch_help")),
-        Field::expr("manufacture_thread_length", tr!(app, "manufacture.thread.length"), &mut t.length, auto).with_help(tr!(app, "manufacture.thread.length_help")),
-        Field::expr("manufacture_thread_passes", tr!(app, "manufacture.thread.passes"), &mut t.passes, "").with_help(tr!(app, "manufacture.thread.passes_help")),
-        Field::expr("manufacture_thread_spring", tr!(app, "manufacture.thread.spring_passes"), &mut t.spring_passes, "").with_help(tr!(app, "manufacture.thread.spring_passes_help")),
-        Field::expr("manufacture_thread_allowance", tr!(app, "manufacture.thread.allowance"), &mut t.allowance, "").with_help(tr!(app, "manufacture.thread.allowance_help")),
+        Field::expr("manufacture_thread_diameter", tr!(app, "manufacture.thread.diameter"), &mut t.diameter, auto)
+            .with_help(tr!(app, "manufacture.thread.diameter_help")),
+        Field::expr("manufacture_thread_pitch", tr!(app, "manufacture.pitch"), &mut t.pitch, auto)
+            .with_help(tr!(app, "manufacture.thread.pitch_help")),
+        Field::expr("manufacture_thread_length", tr!(app, "manufacture.thread.length"), &mut t.length, auto)
+            .with_help(tr!(app, "manufacture.thread.length_help")),
+        Field::expr("manufacture_thread_passes", tr!(app, "manufacture.thread.passes"), &mut t.passes, "")
+            .with_help(tr!(app, "manufacture.thread.passes_help")),
+        Field::expr("manufacture_thread_spring", tr!(app, "manufacture.thread.spring_passes"), &mut t.spring_passes, "")
+            .with_help(tr!(app, "manufacture.thread.spring_passes_help")),
+        Field::expr("manufacture_thread_allowance", tr!(app, "manufacture.thread.allowance"), &mut t.allowance, "")
+            .with_help(tr!(app, "manufacture.thread.allowance_help")),
     ];
     if external {
         fields.push(
@@ -130,7 +138,8 @@ pub(crate) fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Ope
     let hands = [tr!(app, "manufacture.automatic"), tr!(app, "manufacture.thread.right"), tr!(app, "manufacture.thread.left")];
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
     host.show([
-        Field::choice("manufacture_thread_hand", tr!(app, "manufacture.thread.hand"), &mut c.thread.hand, &hands).with_help(tr!(app, "manufacture.thread.hand_help")),
+        Field::choice("manufacture_thread_hand", tr!(app, "manufacture.thread.hand"), &mut c.thread.hand, &hands)
+            .with_help(tr!(app, "manufacture.thread.hand_help")),
         Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions),
     ])
 }

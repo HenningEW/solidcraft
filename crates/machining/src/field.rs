@@ -65,7 +65,11 @@ impl Field {
     /// How high the material stands at `p`: below everything outside the stock.
     pub fn height(&self, p: Vec2) -> f64 {
         let (x, y) = ((p.x - self.min.x) / self.cell, (p.y - self.min.y) / self.cell);
-        if x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.ny { f64::from(self.top[y as usize * self.nx + x as usize]) } else { f64::NEG_INFINITY }
+        if x >= 0.0 && y >= 0.0 && (x as usize) < self.nx && (y as usize) < self.ny {
+            f64::from(self.top[y as usize * self.nx + x as usize])
+        } else {
+            f64::NEG_INFINITY
+        }
     }
 
     /// A number that differs when the material does: to know a plan made for it again.
@@ -151,7 +155,8 @@ impl Field {
         if !(stats.cut_length / step <= MAX_STEPS) {
             return Err(CamError::TooLarge("the toolpath is too long to follow its material".into()));
         }
-        let flat = !matches!(tool.kind, ToolKind::BallEndmill | ToolKind::BullEndmill | ToolKind::ChamferMill | ToolKind::Drill | ToolKind::SpotDrill);
+        let flat =
+            !matches!(tool.kind, ToolKind::BallEndmill | ToolKind::BullEndmill | ToolKind::ChamferMill | ToolKind::Drill | ToolKind::SpotDrill);
         let mut pos: Option<Vec3> = None;
         for m in &path.moves {
             let Some(to) = m.target() else { continue };
@@ -188,7 +193,13 @@ mod tests {
     fn a_path_takes_its_material_away() {
         let mut field = Field::new(Vec3::new(0.0, 0.0, -20.0), Vec3::new(60.0, 40.0, 0.0), 5.0).unwrap();
         let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
-        let path = Toolpath { moves: vec![Move::Rapid { to: at(-10.0, 20.0, 10.0) }, Move::Feed { to: at(-10.0, 20.0, -5.0), feed: 1.0 }, Move::Feed { to: at(30.0, 20.0, -5.0), feed: 1.0 }] };
+        let path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: at(-10.0, 20.0, 10.0) },
+                Move::Feed { to: at(-10.0, 20.0, -5.0), feed: 1.0 },
+                Move::Feed { to: at(30.0, 20.0, -5.0), feed: 1.0 },
+            ],
+        };
         field.run(&path, &Tool::new(1, ToolKind::FlatEndmill, 10.0, 20.0)).unwrap();
         assert!((field.height(Vec2::new(20.0, 24.5)) + 5.0).abs() < 1e-6 && field.height(Vec2::new(20.0, 26.0)).abs() < 1e-6);
         assert!((field.height(Vec2::new(34.5, 20.0)) + 5.0).abs() < 1e-6 && field.height(Vec2::new(36.0, 20.0)).abs() < 1e-6);

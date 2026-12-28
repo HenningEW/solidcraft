@@ -123,7 +123,18 @@ impl CuttingPreset {
         if self.material.as_deref().is_some_and(|m| !crate::valid_material_id(m)) {
             return invalid("a cutting data preset names its material by the key in the material library");
         }
-        let values = [self.cutting_speed, self.feed_per_tooth, self.hmax, self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover, self.entry_speed, self.entry_feed_per_tooth];
+        let values = [
+            self.cutting_speed,
+            self.feed_per_tooth,
+            self.hmax,
+            self.spindle_rpm,
+            self.feed,
+            self.plunge_feed,
+            self.stepdown,
+            self.stepover,
+            self.entry_speed,
+            self.entry_feed_per_tooth,
+        ];
         if self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
             return invalid("the steepest way down is 0.1 to 60 degrees");
         }
@@ -295,10 +306,7 @@ impl Tool {
     /// else the feed per tooth, which the makers give for a full slot. `None` where none is known.
     pub fn hmax_for(&self, material: Option<&str>, trochoidal: bool) -> Option<f64> {
         let preset = material.and_then(|m| self.preset_for(m, trochoidal)).and_then(|i| self.presets.get(i));
-        preset
-            .and_then(|p| p.hmax.or(p.feed_per_tooth))
-            .or(self.hmax)
-            .or(self.feed_per_tooth)
+        preset.and_then(|p| p.hmax.or(p.feed_per_tooth)).or(self.hmax).or(self.feed_per_tooth)
     }
     /// The free length (mm) that bends: the overhang, else the neck of a thread mill, else the flutes.
     pub fn free_length(&self) -> f64 {
@@ -326,10 +334,16 @@ impl Tool {
         if [self.spindle_rpm, self.feed, self.plunge_feed, self.stepdown, self.stepover].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
             return invalid("a tool's spindle speed, feeds, stepdown and stepover must be above 0");
         }
-        if [self.cutting_speed, self.feed_per_tooth, self.hmax, self.overall_length, self.shank_diameter, self.pitch].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
+        if [self.cutting_speed, self.feed_per_tooth, self.hmax, self.overall_length, self.shank_diameter, self.pitch]
+            .iter()
+            .flatten()
+            .any(|v| !(*v > 0.0) || !(*v <= 1.0e6))
+        {
             return invalid("a tool's cutting speed, feed per tooth, lengths, shank diameter and pitch must be above 0");
         }
-        if [self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) || self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a)) {
+        if [self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6))
+            || self.entry_angle.is_some_and(|a| !(0.1..=60.0).contains(&a))
+        {
             return invalid("a tool's speed and feed for going down must be above 0, and the way down 0.1 to 60 degrees steep");
         }
         if self.overall_length.is_some_and(|l| l < self.flute_length) {

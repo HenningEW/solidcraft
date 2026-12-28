@@ -45,7 +45,10 @@ pub(super) fn face_normal(s: &Session, f: &CamFaceRef) -> std::result::Result<Ve
 
 /// `v` without its part along the unit vector `n`, as a unit vector.
 fn square_to(v: Vec3, n: Vec3, what: &str) -> std::result::Result<Vec3, String> {
-    (v - n * v.dot(n)).normalized().filter(|w| w.is_finite() && (v.dot(n)).abs() < 1.0 - 1e-6).ok_or_else(|| format!("the {what} edge is parallel to the axis it must be square to"))
+    (v - n * v.dot(n))
+        .normalized()
+        .filter(|w| w.is_finite() && (v.dot(n)).abs() < 1.0 - 1e-6)
+        .ok_or_else(|| format!("the {what} edge is parallel to the axis it must be square to"))
 }
 
 fn signed(v: Vec3, flip: bool) -> Vec3 {

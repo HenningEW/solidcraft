@@ -966,7 +966,6 @@ pub struct TurnReliefSpan {
     pub degrees: f64,
 }
 
-
 /// Whether a groove is cut across the axis or along it.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

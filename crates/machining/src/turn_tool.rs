@@ -346,7 +346,14 @@ pub struct TypedCutting {
 /// # Errors
 /// A speed that is not above 0, or no speed anywhere (the tool's preset, the tool): the program does
 /// not guess one.
-pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bool, typed: &TypedCutting, machine: Option<&Machine>) -> Result<TurnCutting> {
+pub fn cutting(
+    tool: &Tool,
+    wedge: &Wedge,
+    material: Option<&str>,
+    finishing: bool,
+    typed: &TypedCutting,
+    machine: Option<&Machine>,
+) -> Result<TurnCutting> {
     let mut notes = Vec::new();
     let preset = material.and_then(|m| tool.preset_for(m, false)).and_then(|i| tool.presets.get(i));
     let speed = match typed.speed {
@@ -368,7 +375,9 @@ pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bo
                 // A finishing pass takes the roughness feed when the tool's own is coarser.
                 match finish_feed(wedge) {
                     Some(f) if f < v => {
-                        notes.push(format!("the feed for finishing is {f:.3} mm/rev from the corner radius and the roughness (the tool's {v} mm/rev is for roughing)"));
+                        notes.push(format!(
+                            "the feed for finishing is {f:.3} mm/rev from the corner radius and the roughness (the tool's {v} mm/rev is for roughing)"
+                        ));
                         f
                     }
                     _ => v,
@@ -384,7 +393,9 @@ pub fn cutting(tool: &Tool, wedge: &Wedge, material: Option<&str>, finishing: bo
                     notes.push(format!("the feed per revolution ({v:.3} mm) is worked out from the corner radius: the tool has none"));
                     v
                 }
-                None => return invalid(format!("tool {} has no feed per revolution and no corner radius to work one out from: enter one", tool.number)),
+                None => {
+                    return invalid(format!("tool {} has no feed per revolution and no corner radius to work one out from: enter one", tool.number));
+                }
             }
         }
     };
@@ -426,7 +437,11 @@ pub(crate) mod tests {
         let mut t = Tool::new(1, ToolKind::TurningTool, 20.0, 12.0);
         let mut insert = Insert { code: code.into(), ..Insert::default() };
         insert.fill_from_code().unwrap();
-        t.turning = Some(TurningData { insert, holder: Holder { approach_angle: Some(kappa), hand: Some(hand), ..Holder::default() }, ..TurningData::default() });
+        t.turning = Some(TurningData {
+            insert,
+            holder: Holder { approach_angle: Some(kappa), hand: Some(hand), ..Holder::default() },
+            ..TurningData::default()
+        });
         t.cutting_speed = Some(200.0);
         t
     }
@@ -469,7 +484,10 @@ pub(crate) mod tests {
     #[test]
     fn a_round_insert_has_no_angle_limits_and_its_radius_is_half_the_edge() {
         let mut t = Tool::new(2, ToolKind::TurningTool, 20.0, 12.0);
-        t.turning = Some(TurningData { insert: Insert { shape: Some(InsertShape::R), edge_length: Some(10.0), ..Insert::default() }, ..TurningData::default() });
+        t.turning = Some(TurningData {
+            insert: Insert { shape: Some(InsertShape::R), edge_length: Some(10.0), ..Insert::default() },
+            ..TurningData::default()
+        });
         let tool = turn_tool(&t, TurnSide::Outside).unwrap();
         assert_eq!(tool.wedge.rho, 5.0);
         let (max, min) = tool.wedge.limits(0.1);

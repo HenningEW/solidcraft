@@ -4,7 +4,9 @@
 
 use serde_json::{Value, json};
 use solidcraft_doc::machining::{CamSetup, DataSource};
-use solidcraft_machining::{AxisDirection, Coolants, LatheCaps, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key};
+use solidcraft_machining::{
+    AxisDirection, Coolants, LatheCaps, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key,
+};
 
 use super::CommandSpec;
 use super::machining_files::Library;
@@ -82,10 +84,7 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => id.to_string(),
         None => {
             let base = Some(slug(&params.name)).filter(|s| !s.is_empty()).unwrap_or_else(|| "machine".into());
-            (1..)
-                .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-                .find(|id| list.machine(id).is_none())
-                .unwrap_or(base)
+            (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|id| list.machine(id).is_none()).unwrap_or(base)
         }
     };
     if !valid_key(&id) {
@@ -138,14 +137,23 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     if let Some(r) = params.rotary {
         let mut axes = Vec::new();
         for a in r.axes {
-            let direction: AxisDirection = serde_json::from_value(a.direction.clone()).map_err(|e| bad(cmd, format!("rotary axis {}: {e}", a.name)))?;
+            let direction: AxisDirection =
+                serde_json::from_value(a.direction.clone()).map_err(|e| bad(cmd, format!("rotary axis {}: {e}", a.name)))?;
             let kind = match a.kind.as_deref().unwrap_or("table") {
                 "table" => RotaryKind::Table,
                 "head" => RotaryKind::Head,
                 other => return Err(bad(cmd, format!("rotary axis {}: `kind` must be table or head (not `{other}`)", a.name))),
             };
             let d = RotaryAxis::default();
-            axes.push(RotaryAxis { name: a.name, direction, kind, endless: a.endless, min: a.min.unwrap_or(d.min), max: a.max.unwrap_or(d.max), offset: a.offset.unwrap_or(d.offset) });
+            axes.push(RotaryAxis {
+                name: a.name,
+                direction,
+                kind,
+                endless: a.endless,
+                min: a.min.unwrap_or(d.min),
+                max: a.max.unwrap_or(d.max),
+                offset: a.offset.unwrap_or(d.offset),
+            });
         }
         machine.rotary = RotaryCaps { positioned: r.positioned, fourth: r.fourth, simultaneous: r.simultaneous, tcp: r.tcp, polar: r.polar, axes };
         if machine.rotary_axes.is_empty() {
@@ -202,10 +210,7 @@ pub(super) fn library_state(setup: &CamSetup) -> Value {
     let machine = setup.machine_data.as_ref().map(|m| find(&m.id));
     let material = setup.material.as_ref().map(|m| super::machining_materials::library().materials.into_iter().find(|x| x.id == m.id));
     let differs = |v: &Value| v == "differs";
-    let (machine, material) = (
-        compare(setup.machine_data.as_ref(), machine.flatten()),
-        compare(setup.material.as_ref(), material.flatten()),
-    );
+    let (machine, material) = (compare(setup.machine_data.as_ref(), machine.flatten()), compare(setup.material.as_ref(), material.flatten()));
     json!({"machine": machine, "material": material, "differs": differs(&machine) || differs(&material)})
 }
 
@@ -277,7 +282,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let at = path.to_string_lossy().into_owned();
         let mut s = Session::default();
-        let first = run(&mut s, "machining.machines.save", json!({"path": at, "name": "Ender Router", "post": "grbl", "rotary_axes": ["A"], "travel_x": 300, "coolants": {"air": true}}));
+        let first = run(
+            &mut s,
+            "machining.machines.save",
+            json!({"path": at, "name": "Ender Router", "post": "grbl", "rotary_axes": ["A"], "travel_x": 300, "coolants": {"air": true}}),
+        );
         assert_eq!(first["machines"][0]["id"], "ender-router");
         let second = run(&mut s, "machining.machines.save", json!({"path": at, "name": "Ender Router", "tool_positions": 8}));
         assert_eq!(second["machines"][1]["id"], "ender-router-2");
@@ -288,19 +297,28 @@ mod tests {
         assert_eq!((router["name"].as_str(), router["max_spindle_rpm"].as_f64(), router["post"].as_str()), (Some("Router"), Some(24000.0), Some("")));
         assert_eq!(router["technologies"], json!({"milling": true, "turning": false, "cutting": false, "printing": false}));
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "technologies": {}})).is_err());
-        let laser = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}}));
+        let laser =
+            run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}}));
         let laser = laser["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "ender-router-2")).unwrap().clone();
         assert_eq!(laser["technologies"], json!({"milling": false, "turning": false, "cutting": true, "printing": false}));
         assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "rotary_axes": ["Q"]})).is_err());
         // The lookahead is saved, listed, and 1 to 100000; a machine without it has none.
-        let seen = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "lookahead": 300}));
+        let seen = run(
+            &mut s,
+            "machining.machines.save",
+            json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "lookahead": 300}),
+        );
         let by_id = |v: &Value, id: &str| v["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == id)).cloned().unwrap_or_default();
         assert_eq!(by_id(&seen, "ender-router-2")["lookahead"], 300);
         assert!(by_id(&run(&mut s, "machining.machines.list", json!({"path": at})), "ender-router")["lookahead"].is_null());
         for bad in [0, 100_001] {
             assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "lookahead": bad})).is_err(), "{bad}");
         }
-        let rated = run(&mut s, "machining.machines.save", json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "block_rate": 1000}));
+        let rated = run(
+            &mut s,
+            "machining.machines.save",
+            json!({"path": at, "id": "ender-router-2", "name": "Laser", "technologies": {"cutting": true}, "block_rate": 1000}),
+        );
         assert_eq!(by_id(&rated, "ender-router-2")["block_rate"], 1000.0);
         for bad in [0, 100_001] {
             assert!(s.execute("machining.machines.save", &json!({"path": at, "name": "x", "block_rate": bad})).is_err(), "{bad}");
@@ -321,14 +339,25 @@ mod tests {
         use serde_json::Value;
         let mut s = Session::default();
         // The settings folder here is the test one (see `user_storage::native_settings_dir`).
-        run(&mut s, "machining.machines.save", json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 3000, "acceleration": 1.5, "lookahead": 40, "block_rate": 500}));
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 3000, "acceleration": 1.5, "lookahead": 40, "block_rate": 500}),
+        );
         // The test's own material: the settings folder is shared by the tests running at the same time, so
         // changing the library's C45 here would change what the roughing tests read.
-        run(&mut s, "machining.materials.save", json!({"id": "beleg-steel", "name": "Beleg Steel", "group": "unalloyed_steel", "kc1": 1500, "mc": 0.25}));
+        run(
+            &mut s,
+            "machining.materials.save",
+            json!({"id": "beleg-steel", "name": "Beleg Steel", "group": "unalloyed_steel", "kc1": 1500, "mc": 0.25}),
+        );
         run(&mut s, "machining.setup", json!({"name": "Top", "machine": "beleg-mill", "material": "Beleg Steel"}));
         let own = s.doc.machining.setups[0].machine_data.clone().expect("the machine is copied into the design");
         assert_eq!((own.id.as_str(), own.max_spindle_rpm, own.lookahead, own.block_rate), ("beleg-mill", Some(12000.0), Some(40), Some(500.0)));
-        let at_start = (super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed, super::super::machining_rough::lookahead(&s.doc.machining.setups[0]));
+        let at_start = (
+            super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed,
+            super::super::machining_rough::lookahead(&s.doc.machining.setups[0]),
+        );
         assert_eq!(at_start.0, Some(3000.0));
         // Saved and opened again: equal.
         let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
@@ -346,7 +375,11 @@ mod tests {
         // The list has another entry with the same id: the design keeps its copy and says so.
         run(&mut s, "machining.machines.save", json!({"id": "beleg-mill", "name": "Beleg Mill", "max_spindle_rpm": 12000, "max_feed": 1500}));
         let r = run(&mut s, "machining.setup", json!({"name": "Top", "work_offset": 3}));
-        assert_eq!((r["setup"]["machine_data"]["max_feed"].as_f64(), &r["setup"]["library"]["machine"], &r["setup"]["library"]["differs"]), (Some(3000.0), &json!("differs"), &json!(true)), "{r}");
+        assert_eq!(
+            (r["setup"]["machine_data"]["max_feed"].as_f64(), &r["setup"]["library"]["machine"], &r["setup"]["library"]["differs"]),
+            (Some(3000.0), &json!("differs"), &json!(true)),
+            "{r}"
+        );
         assert_eq!(super::super::machining_rough::machine(&s.doc.machining.setups[0]).0.max_feed, Some(3000.0));
         // Only the command takes the library's entry.
         let r = run(&mut s, "machining.setup.refresh_library", json!({"setup": "Top"}));
@@ -426,10 +459,17 @@ mod tests {
         let at = path.to_string_lossy().into_owned();
         let mut s = Session::default();
         let lathe = json!({"driven_tools": true, "c_axis": true, "y_axis": true, "constant_surface_speed": true, "turrets": 3, "stations_per_turret": 12, "sub_spindle": true, "sub_spindle_max_rpm": 5000, "css_rpm_limit": 4000});
-        let saved = run(&mut s, "machining.machines.save", json!({"path": at, "id": "lathe-a", "name": "Lathe A", "technologies": {"turning": true}, "lathe": lathe}));
+        let saved = run(
+            &mut s,
+            "machining.machines.save",
+            json!({"path": at, "id": "lathe-a", "name": "Lathe A", "technologies": {"turning": true}, "lathe": lathe}),
+        );
         let found = saved["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "lathe-a")).cloned().unwrap_or_default();
         assert_eq!(found["lathe"]["turrets"], 3);
-        assert_eq!((found["lathe"]["c_axis"].as_bool(), found["lathe"]["tailstock"].as_bool(), found["lathe"]["css_rpm_limit"].as_f64()), (Some(true), Some(false), Some(4000.0)));
+        assert_eq!(
+            (found["lathe"]["c_axis"].as_bool(), found["lathe"]["tailstock"].as_bool(), found["lathe"]["css_rpm_limit"].as_f64()),
+            (Some(true), Some(false), Some(4000.0))
+        );
         // A machine without the abilities writes no `lathe` at all, so older files stay as they are.
         let plain = run(&mut s, "machining.machines.save", json!({"path": at, "id": "plain", "name": "Plain"}));
         assert!(plain["machines"].as_array().and_then(|m| m.iter().find(|m| m["id"] == "plain")).is_some_and(|m| m.get("lathe").is_none()));
@@ -447,7 +487,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         // The design copies the machine with its abilities (the test settings folder holds this list)
         // and says when the library's entry is another one; only the refresh command takes it over.
-        run(&mut s, "machining.machines.save", json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": lathe}));
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": lathe}),
+        );
         run(&mut s, "machining.setup", json!({"name": "Dreh", "machine": "lathe-beleg"}));
         let copy = s.doc.machining.setups[0].machine_data.clone().expect("the machine is copied into the design");
         assert!(copy.lathe.c_axis && copy.lathe.driven_tools && copy.lathe.turrets == 3 && copy.lathe.css_rpm_limit == Some(4000.0));
@@ -456,7 +500,11 @@ mod tests {
         assert_eq!(cold.doc.machining, s.doc.machining, "saved and opened again: equal");
         let mut changed = lathe.clone();
         changed["tailstock"] = json!(true);
-        run(&mut s, "machining.machines.save", json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": changed}));
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "lathe-beleg", "name": "Lathe Beleg", "technologies": {"turning": true}, "lathe": changed}),
+        );
         assert_eq!(library_state(&s.doc.machining.setups[0])["machine"], "differs");
         assert!(!for_setup(&s.doc.machining.setups[0]).is_some_and(|m| m.lathe.tailstock), "the design keeps its own copy");
         let r = run(&mut s, "machining.setup.refresh_library", json!({"setup": "Dreh", "machine": true}));

@@ -222,7 +222,9 @@ impl Walker<'_> {
         if let Some((a, b)) = self.spec.range
             && (c < a - 1.0e-9 || c > b + 1.0e-9)
         {
-            return Err(CamError::Unsafe(format!("the rotary axis would have to go to {c:.3} degrees, outside its travel of {a:.1} to {b:.1} degrees")));
+            return Err(CamError::Unsafe(format!(
+                "the rotary axis would have to go to {c:.3} degrees, outside its travel of {a:.1} to {b:.1} degrees"
+            )));
         }
         self.first.get_or_insert(c);
         self.lo = self.lo.min(c);
@@ -294,7 +296,11 @@ impl Walker<'_> {
 }
 
 fn finite3(v: Vec3) -> Result<[f64; 3]> {
-    if [v.x, v.y, v.z].iter().all(|c| c.is_finite() && c.abs() <= 1.0e9) { Ok([v.x, v.y, v.z]) } else { Err(CamError::Unsafe("a coordinate is not a finite number".into())) }
+    if [v.x, v.y, v.z].iter().all(|c| c.is_finite() && c.abs() <= 1.0e9) {
+        Ok([v.x, v.y, v.z])
+    } else {
+        Err(CamError::Unsafe("a coordinate is not a finite number".into()))
+    }
 }
 
 fn feed_of(feed: f64) -> Result<f64> {
@@ -323,7 +329,9 @@ pub fn to_polar(path: &Toolpath, spec: &PolarSpec) -> Result<PolarPath> {
                 w.arc(to, center, ccw, feed_of(feed)?)?;
             }
             Move::Dwell { .. } | Move::Spindle { .. } => w.out.push(*m),
-            Move::Compensate { .. } => return invalid("the control's cutter compensation cannot be used on a path in polar coordinates: compensate in SolidCraft"),
+            Move::Compensate { .. } => {
+                return invalid("the control's cutter compensation cannot be used on a path in polar coordinates: compensate in SolidCraft");
+            }
             Move::ArcXz { .. } | Move::Thread { .. } => return invalid("a turning move has no place in a path of the end face"),
         }
     }
@@ -486,7 +494,11 @@ mod tests {
     /// The rotary axis' travel is checked: a path that needs 180 degrees on an axis that goes to 90 is refused with the angle named.
     #[test]
     fn a_limited_rotary_axis_refuses_what_it_cannot_reach() {
-        let p = path(vec![Move::Rapid { to: at(10.0, 0.0, 0.0) }, Move::Feed { to: at(0.0, 10.0, 0.0), feed: 100.0 }, Move::Feed { to: at(-10.0, 0.5, 0.0), feed: 100.0 }]);
+        let p = path(vec![
+            Move::Rapid { to: at(10.0, 0.0, 0.0) },
+            Move::Feed { to: at(0.0, 10.0, 0.0), feed: 100.0 },
+            Move::Feed { to: at(-10.0, 0.5, 0.0), feed: 100.0 },
+        ]);
         let limited = PolarSpec { range: Some((-90.0, 90.0)), ..PolarSpec::new(0.01) };
         let e = to_polar(&p, &limited).unwrap_err().to_string();
         assert!(e.contains("degrees") && e.contains("travel"), "{e}");
@@ -495,10 +507,18 @@ mod tests {
 
     #[test]
     fn dwells_and_speeds_stay_and_what_has_no_place_here_is_refused() {
-        let p = path(vec![Move::Rapid { to: at(10.0, 0.0, 5.0) }, Move::Spindle { rpm: 2000.0 }, Move::Dwell { seconds: 0.5 }, Move::Feed { to: at(10.0, 0.0, 0.0), feed: 60.0 }]);
+        let p = path(vec![
+            Move::Rapid { to: at(10.0, 0.0, 5.0) },
+            Move::Spindle { rpm: 2000.0 },
+            Move::Dwell { seconds: 0.5 },
+            Move::Feed { to: at(10.0, 0.0, 0.0), feed: 60.0 },
+        ]);
         let out = to_polar(&p, &PolarSpec::new(0.01)).unwrap();
         assert_eq!(out.path.moves.len(), 4);
-        assert!(matches!(out.path.moves[1], Move::Spindle { rpm } if rpm == 2000.0) && matches!(out.path.moves[2], Move::Dwell { seconds } if seconds == 0.5));
+        assert!(
+            matches!(out.path.moves[1], Move::Spindle { rpm } if rpm == 2000.0)
+                && matches!(out.path.moves[2], Move::Dwell { seconds } if seconds == 0.5)
+        );
         let comp = path(vec![Move::Rapid { to: at(10.0, 0.0, 5.0) }, Move::Compensate { mode: crate::path::CompMode::Left, d: 1 }]);
         assert!(to_polar(&comp, &PolarSpec::new(0.01)).is_err());
         let turn = path(vec![Move::Rapid { to: at(10.0, 0.0, 5.0) }, Move::Thread { to: at(10.0, 0.0, 0.0), lead: 1.0 }]);
@@ -514,7 +534,10 @@ mod tests {
             assert!(to_polar(&p, &spec).is_err(), "{bad}");
             let p = path(vec![Move::Rapid { to: at(10.0, 0.0, 0.0) }, Move::Feed { to: at(10.0, 5.0, bad), feed: 10.0 }]);
             assert!(to_polar(&p, &spec).is_err(), "{bad}");
-            let p = path(vec![Move::Rapid { to: at(10.0, 0.0, 0.0) }, Move::Arc { to: at(0.0, 10.0, 0.0), center: Vec2::new(bad, 0.0), ccw: true, feed: 10.0 }]);
+            let p = path(vec![
+                Move::Rapid { to: at(10.0, 0.0, 0.0) },
+                Move::Arc { to: at(0.0, 10.0, 0.0), center: Vec2::new(bad, 0.0), ccw: true, feed: 10.0 },
+            ]);
             assert!(to_polar(&p, &spec).is_err(), "{bad}");
         }
         for feed in [0.0, -1.0, f64::NAN] {

@@ -45,7 +45,8 @@ fn group_label<'a>(app: &'a SolveApp, group: MaterialGroup) -> &'a str {
 
 impl Draft {
     fn of(m: &Material) -> Draft {
-        let range = m.range.map(|r| [r.speed.0, r.speed.1, r.feed_per_tooth.0 * 100.0, r.feed_per_tooth.1 * 100.0, r.width.0 * 100.0, r.width.1 * 100.0]);
+        let range =
+            m.range.map(|r| [r.speed.0, r.speed.1, r.feed_per_tooth.0 * 100.0, r.feed_per_tooth.1 * 100.0, r.width.0 * 100.0, r.width.1 * 100.0]);
         Draft {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -66,14 +67,20 @@ impl Draft {
     /// The `machining.materials.save` parameters, or what is wrong with the typed values.
     fn params(&self, app: &SolveApp) -> Result<Value, String> {
         let number = |text: &str, what: &str| {
-            crate::dialogs_manufacture::number(text).filter(|v| *v > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())
+            crate::dialogs_manufacture::number(text)
+                .filter(|v| *v > 0.0)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())
         };
         let aliases: Vec<&str> = self.aliases.split([',', ';']).map(str::trim).filter(|a| !a.is_empty()).collect();
         let mut params = json!({"name": self.name.trim(), "aliases": aliases, "group": self.group().id(), "notes": self.notes.trim()});
         if !self.id.is_empty() {
             params["id"] = json!(self.id);
         }
-        for (key, value, what) in [("hardness", &self.hardness, "manufacture.hardness"), ("kc1", &self.kc1, "manufacture.materials.kc1"), ("mc", &self.mc, "manufacture.materials.mc")] {
+        for (key, value, what) in [
+            ("hardness", &self.hardness, "manufacture.hardness"),
+            ("kc1", &self.kc1, "manufacture.materials.kc1"),
+            ("mc", &self.mc, "manufacture.materials.mc"),
+        ] {
             if !value.trim().is_empty() {
                 params[key] = json!(number(value, what)?);
             }
@@ -246,16 +253,26 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window, materials: &[Material]) -> Asked {
     let t = solidcraft_theme::Tokens::get();
-    let titles: Vec<String> = ["manufacture.materials.name", "manufacture.materials.group", "manufacture.hardness", "manufacture.materials.kc1", "manufacture.materials.aliases"]
-        .iter()
-        .map(|id| app.tr_by_id(id).to_owned())
-        .collect();
+    let titles: Vec<String> = [
+        "manufacture.materials.name",
+        "manufacture.materials.group",
+        "manufacture.hardness",
+        "manufacture.materials.kc1",
+        "manufacture.materials.aliases",
+    ]
+    .iter()
+    .map(|id| app.tr_by_id(id).to_owned())
+    .collect();
     let weights = [1.2, 1.6, 0.9, 1.3, 2.6];
     let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let selected = window.selected.clone();
     let (path, message) = (&window.path, &window.message);
-    let (new, edit, duplicate, delete) =
-        (tr!(app, "manufacture.library.new"), tr!(app, "manufacture.library.edit"), tr!(app, "manufacture.library.duplicate"), tr!(app, "manufacture.library.delete"));
+    let (new, edit, duplicate, delete) = (
+        tr!(app, "manufacture.library.new"),
+        tr!(app, "manufacture.library.edit"),
+        tr!(app, "manufacture.library.duplicate"),
+        tr!(app, "manufacture.library.delete"),
+    );
     let (mut pick, mut edit_row) = (None, None);
     let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_materials"), "material", tr!(app, "cmd.ui_manufacture_materials"))
@@ -326,31 +343,40 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
     let tabs = [tr!(app, "manufacture.materials.tab_general"), tr!(app, "manufacture.materials.tab_trochoidal")];
     let (d, tab, error) = (&mut editor.draft, &mut editor.tab, &editor.error);
     let at = ctx.content_rect().center() + egui::vec2(t.space_24 * 2.0, t.space_24 * 2.0);
-    ui_kit::Window::new(egui::Id::unique("sc_manufacture_material_editor"), "material", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(ctx, true, |ui| {
-        ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
-        if *tab == 0 {
-            let groups = MaterialGroup::ALL.map(|g| group_label(app, g));
-            ui_kit::text_row(ui, tr!(app, "manufacture.materials.name"), &mut d.name, "42CrMo4");
-            ui_kit::text_row(ui, tr!(app, "manufacture.materials.aliases"), &mut d.aliases, tr!(app, "manufacture.materials.aliases_hint"));
-            ui_kit::choice_row(ui, tr!(app, "manufacture.materials.group"), "manufacture_material_group", &mut d.group, &groups);
-            ui_kit::text_row(ui, tr!(app, "manufacture.hardness"), &mut d.hardness, "HB");
-            let usual = d.group().force();
-            ui_kit::text_row(ui, tr!(app, "manufacture.materials.kc1"), &mut d.kc1, &usual.map_or_else(|| "N/mm²".to_owned(), |u| format!("{} N/mm²", u.0)));
-            ui_kit::text_row(ui, tr!(app, "manufacture.materials.mc"), &mut d.mc, &usual.map(|u| u.1.to_string()).unwrap_or_default());
-            if usual.is_some() {
-                ui_kit::caption(ui, "", tr!(app, "manufacture.materials.force_hint"));
+    ui_kit::Window::new(egui::Id::unique("sc_manufacture_material_editor"), "material", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(
+        ctx,
+        true,
+        |ui| {
+            ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
+            if *tab == 0 {
+                let groups = MaterialGroup::ALL.map(|g| group_label(app, g));
+                ui_kit::text_row(ui, tr!(app, "manufacture.materials.name"), &mut d.name, "42CrMo4");
+                ui_kit::text_row(ui, tr!(app, "manufacture.materials.aliases"), &mut d.aliases, tr!(app, "manufacture.materials.aliases_hint"));
+                ui_kit::choice_row(ui, tr!(app, "manufacture.materials.group"), "manufacture_material_group", &mut d.group, &groups);
+                ui_kit::text_row(ui, tr!(app, "manufacture.hardness"), &mut d.hardness, "HB");
+                let usual = d.group().force();
+                ui_kit::text_row(
+                    ui,
+                    tr!(app, "manufacture.materials.kc1"),
+                    &mut d.kc1,
+                    &usual.map_or_else(|| "N/mm²".to_owned(), |u| format!("{} N/mm²", u.0)),
+                );
+                ui_kit::text_row(ui, tr!(app, "manufacture.materials.mc"), &mut d.mc, &usual.map(|u| u.1.to_string()).unwrap_or_default());
+                if usual.is_some() {
+                    ui_kit::caption(ui, "", tr!(app, "manufacture.materials.force_hint"));
+                }
+                ui_kit::text_row(ui, tr!(app, "manufacture.materials.notes"), &mut d.notes, "");
+            } else {
+                ui_kit::caption(ui, "", tr!(app, "manufacture.materials.range_hint"));
+                for ((value, label), unit) in d.range.iter_mut().zip(RANGE_LABELS).zip(["m/min", "m/min", "%", "%", "%", "%"]) {
+                    ui_kit::text_row(ui, app.tr_by_id(label), value, unit);
+                }
             }
-            ui_kit::text_row(ui, tr!(app, "manufacture.materials.notes"), &mut d.notes, "");
-        } else {
-            ui_kit::caption(ui, "", tr!(app, "manufacture.materials.range_hint"));
-            for ((value, label), unit) in d.range.iter_mut().zip(RANGE_LABELS).zip(["m/min", "m/min", "%", "%", "%", "%"]) {
-                ui_kit::text_row(ui, app.tr_by_id(label), value, unit);
+            if let Some(error) = error {
+                ui.colored_label(t.error, error);
             }
-        }
-        if let Some(error) = error {
-            ui.colored_label(t.error, error);
-        }
-    })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -378,7 +404,10 @@ mod tests {
         assert_eq!(after.len(), before.len());
         for m in &before {
             let same = after.iter_mut().find(|a| a.id == m.id).unwrap();
-            let near = same.range.zip(m.range).is_none_or(|(a, b)| (a.feed_per_tooth.0 - b.feed_per_tooth.0).abs() < 1e-9 && (a.width.1 - b.width.1).abs() < 1e-9);
+            let near = same
+                .range
+                .zip(m.range)
+                .is_none_or(|(a, b)| (a.feed_per_tooth.0 - b.feed_per_tooth.0).abs() < 1e-9 && (a.width.1 - b.width.1).abs() < 1e-9);
             assert!(near && same.range.is_some() == m.range.is_some());
             same.range = m.range;
             assert_eq!(same, m);

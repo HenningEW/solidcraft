@@ -25,15 +25,8 @@ pub enum Coolant {
 
 impl Coolant {
     /// Every kind, `Off` first.
-    pub const ALL: [Coolant; 7] = [
-        Coolant::Off,
-        Coolant::Water,
-        Coolant::WaterThrough,
-        Coolant::Air,
-        Coolant::AirThrough,
-        Coolant::HighPressure,
-        Coolant::HighPressureThrough,
-    ];
+    pub const ALL: [Coolant; 7] =
+        [Coolant::Off, Coolant::Water, Coolant::WaterThrough, Coolant::Air, Coolant::AirThrough, Coolant::HighPressure, Coolant::HighPressureThrough];
 
     /// The key a file and the post scripts use.
     pub fn key(self) -> &'static str {

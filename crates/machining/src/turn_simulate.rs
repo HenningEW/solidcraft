@@ -311,7 +311,9 @@ impl Cutter {
     /// The cutting body and the holder as polygons of offsets `[dr, dz]` from the programmed point, in the machine's
     /// `(r, z)` (the holder is empty where it is not described): what the 3D view draws at the tool's place.
     pub fn outlines(&self) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
-        let map = |poly: &[P]| -> Vec<[f64; 2]> { poly.iter().map(|v| [self.frame.s * (v[1] - self.shift[1]), self.frame.cz * (v[0] - self.shift[0])]).collect() };
+        let map = |poly: &[P]| -> Vec<[f64; 2]> {
+            poly.iter().map(|v| [self.frame.s * (v[1] - self.shift[1]), self.frame.cz * (v[0] - self.shift[0])]).collect()
+        };
         (map(&self.body), self.holder.as_deref().map(map).unwrap_or_default())
     }
 
@@ -584,7 +586,8 @@ impl Lathe {
         let mut first: Option<&Column> = None;
         for (i, col) in self.grid.cols.iter().enumerate() {
             let (z0, z1) = (self.grid.z0 + i as f64 * self.grid.dz, self.grid.z0 + (i + 1) as f64 * self.grid.dz);
-            let joins = first.is_some_and(|f| f.len() == col.len() && f.iter().zip(col).all(|(a, b)| (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol));
+            let joins =
+                first.is_some_and(|f| f.len() == col.len() && f.iter().zip(col).all(|(a, b)| (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol));
             match (joins, out.last_mut()) {
                 (true, Some(run)) => run.z1 = z1,
                 _ => {
@@ -718,7 +721,10 @@ impl Lathe {
         let pos = cutter.at(r, z);
         let tol = self.opts.tolerance;
         let mut found: Vec<(CollisionKind, f64)> = Vec::new();
-        if rapid && let Some(d) = self.depth_in_material(cutter, &cutter.body, None, pos) && d > tol {
+        if rapid
+            && let Some(d) = self.depth_in_material(cutter, &cutter.body, None, pos)
+            && d > tol
+        {
             found.push((CollisionKind::RapidInMaterial, d));
         }
         if let Some(h) = &cutter.holder

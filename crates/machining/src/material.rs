@@ -131,8 +131,24 @@ impl Default for MaterialLibrary {
         let stainless = range((140.0, 220.0), (0.006, 0.010), (0.05, 0.10));
         let rows: [(&str, &[&str], MaterialGroup, Option<f64>, f64, f64, Option<CuttingRange>); 8] = [
             ("Aluminium", &["Aluminum", "AlMgSi1", "EN AW-6082", "6082", "6061", "EN AW-7075", "7075"], Aluminium, None, 800.0, 0.25, None),
-            ("S235", &["S235JR", "1.0038", "1.0037", "St37", "St37-2"], UnalloyedSteel, Some(125.0), 1350.0, 0.21, range((380.0, 520.0), (0.014, 0.020), (0.14, 0.18))),
-            ("C45", &["C45E", "1.0503", "1.1191", "Ck45"], UnalloyedSteel, Some(250.0), 1675.0, 0.24, range((320.0, 460.0), (0.012, 0.018), (0.12, 0.16))),
+            (
+                "S235",
+                &["S235JR", "1.0038", "1.0037", "St37", "St37-2"],
+                UnalloyedSteel,
+                Some(125.0),
+                1350.0,
+                0.21,
+                range((380.0, 520.0), (0.014, 0.020), (0.14, 0.18)),
+            ),
+            (
+                "C45",
+                &["C45E", "1.0503", "1.1191", "Ck45"],
+                UnalloyedSteel,
+                Some(250.0),
+                1675.0,
+                0.24,
+                range((320.0, 460.0), (0.012, 0.018), (0.12, 0.16)),
+            ),
             ("42CrMo4", &["1.7225", "42CrMo4+QT"], LowAlloySteel, Some(300.0), 1725.0, 0.24, range((280.0, 380.0), (0.010, 0.016), (0.08, 0.12))),
             ("1.4301", &["X5CrNi18-10", "304"], StainlessSteel, Some(180.0), 2150.0, 0.20, stainless),
             ("1.4305", &["X8CrNiS18-9", "303"], StainlessSteel, Some(180.0), 2150.0, 0.20, stainless),
@@ -150,7 +166,8 @@ impl Default for MaterialLibrary {
                 kc1: Some(kc1),
                 mc: Some(mc),
                 range,
-                notes: "kc1.1, mc: ISCAR, VDI 3323 groups".to_owned() + if range.is_some() { "; trochoidal range: MAPAL OptiMill-Tro-PM, 3×D" } else { "" },
+                notes: "kc1.1, mc: ISCAR, VDI 3323 groups".to_owned()
+                    + if range.is_some() { "; trochoidal range: MAPAL OptiMill-Tro-PM, 3×D" } else { "" },
             })
             .collect();
         MaterialLibrary { format: MATERIALS_FORMAT, materials }
@@ -237,7 +254,8 @@ impl Material {
         if self.name.trim().is_empty() || self.name.chars().count() > 128 {
             return invalid("a material needs a name of at most 128 characters");
         }
-        if self.aliases.len() > 64 || self.aliases.iter().any(|a| a.trim().is_empty() || a.chars().count() > 128) || self.notes.chars().count() > 1024 {
+        if self.aliases.len() > 64 || self.aliases.iter().any(|a| a.trim().is_empty() || a.chars().count() > 128) || self.notes.chars().count() > 1024
+        {
             return invalid("a material has at most 64 other names of 1 to 128 characters, and notes of at most 1024");
         }
         if self.hardness.is_some_and(|h| !(10.0..=1000.0).contains(&h)) {
@@ -249,7 +267,9 @@ impl Material {
         if let Some(r) = &self.range {
             let bad = |(a, b): (f64, f64), most: f64| !(a > 0.0) || !(b >= a) || !(b <= most);
             if bad(r.speed, 10_000.0) || bad(r.feed_per_tooth, 0.2) || bad(r.width, 1.0) {
-                return invalid("a material's trochoidal range runs from a smaller to a larger value above 0: speed to 10000 m/min, feed per tooth to 20 % and width to 100 % of the diameter");
+                return invalid(
+                    "a material's trochoidal range runs from a smaller to a larger value above 0: speed to 10000 m/min, feed per tooth to 20 % and width to 100 % of the diameter",
+                );
             }
         }
         Ok(())
@@ -320,7 +340,8 @@ mod tests {
     fn materials_are_found_by_any_name_and_never_guessed() {
         let library = MaterialLibrary::default();
         library.validate().unwrap();
-        for (text, id) in [("X5CrNi18-10", "1.4301"), (" 42 crmo4 ", "42crmo4"), ("St37-2", "s235"), ("1.4571", "1.4571"), ("Aluminum", "aluminium")] {
+        for (text, id) in [("X5CrNi18-10", "1.4301"), (" 42 crmo4 ", "42crmo4"), ("St37-2", "s235"), ("1.4571", "1.4571"), ("Aluminum", "aluminium")]
+        {
             assert_eq!(library.find(text).map(|m| m.id.as_str()), Some(id), "{text}");
         }
         assert!(library.find("Steel").is_none() && library.find("").is_none());

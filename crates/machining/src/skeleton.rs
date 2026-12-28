@@ -82,7 +82,8 @@ impl Skeleton {
         for edge in mesh.undirected_edges() {
             let e = edge.as_directed();
             let face = |f: Option<usize>| f.and_then(|f| of_face.get(&f).copied().flatten());
-            let (Some(i), Some(j)) = (face(e.face().as_inner().map(|f| f.fix().index())), face(e.rev().face().as_inner().map(|f| f.fix().index()))) else {
+            let (Some(i), Some(j)) = (face(e.face().as_inner().map(|f| f.fix().index())), face(e.rev().face().as_inner().map(|f| f.fix().index())))
+            else {
                 continue;
             };
             let [a, b] = edge.vertices().map(|v| Vec2::new(v.position().x, v.position().y));

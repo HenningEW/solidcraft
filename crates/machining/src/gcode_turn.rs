@@ -265,7 +265,11 @@ impl TurnWriter<'_> {
                     let dwell = fill(&self.post.dwell, values)?;
                     self.block(&dwell);
                 }
-                _ => return Err(CamError::Unsupported(format!("operation `{name}`: this move cannot be written for a driven tool (arcs only on the face, no threads, spindle or compensation moves)"))),
+                _ => {
+                    return Err(CamError::Unsupported(format!(
+                        "operation `{name}`: this move cannot be written for a driven tool (arcs only on the face, no threads, spindle or compensation moves)"
+                    )));
+                }
             }
             if let Some(t) = m.target() {
                 at = Some(t);
@@ -279,7 +283,14 @@ impl TurnWriter<'_> {
     fn driven_op(&mut self, op: &crate::program::Operation, work: &crate::DrivenWork, values: &mut Values) -> Result<()> {
         use crate::DrivenMode;
         let live = &self.lathe.live;
-        let (face_plane, side_plane, side_y, fpm, on, off) = (live.face_plane.clone(), live.side_plane.clone(), live.side_plane_y.clone(), live.feed_per_min.clone(), live.tool_on.clone(), live.tool_off.clone());
+        let (face_plane, side_plane, side_y, fpm, on, off) = (
+            live.face_plane.clone(),
+            live.side_plane.clone(),
+            live.side_plane_y.clone(),
+            live.feed_per_min.clone(),
+            live.tool_on.clone(),
+            live.tool_off.clone(),
+        );
         let (c_on, c_off, face_on, face_off) = (live.c_engage.clone(), live.c_release.clone(), live.face_on.clone(), live.face_off.clone());
         if !(work.diameter > 0.0) || !work.diameter.is_finite() {
             return Err(CamError::Unsafe(format!("operation `{}`: the stock diameter for the C feed is not above 0", plain(&op.name))));
@@ -450,7 +461,10 @@ pub(crate) fn emit_turn(program: &Program, post: &Post, lathe: &LathePost) -> Re
         w.reset();
         for m in &op.path.moves {
             if m.target().is_some_and(|to| !to.is_finite() || to.y.abs() > 1e-9) {
-                return Err(CamError::Unsafe(format!("operation `{}` has a coordinate that is not a finite number or leaves the X-Z plane", plain(&op.name))));
+                return Err(CamError::Unsafe(format!(
+                    "operation `{}` has a coordinate that is not a finite number or leaves the X-Z plane",
+                    plain(&op.name)
+                )));
             }
             match *m {
                 Move::Rapid { to } => w.line(0, (to.x, to.z), None, false),
@@ -466,7 +480,10 @@ pub(crate) fn emit_turn(program: &Program, post: &Post, lathe: &LathePost) -> Re
                     }
                     // A thread runs at a fixed speed: constant surface speed would change the lead's timing.
                     if spin.as_ref().is_some_and(|k| k.starts_with(&lathe.css_on)) {
-                        return Err(CamError::Unsafe(format!("operation `{}` cuts a thread at constant surface speed: a thread needs a fixed speed", plain(&op.name))));
+                        return Err(CamError::Unsafe(format!(
+                            "operation `{}` cuts a thread at constant surface speed: a thread needs a fixed speed",
+                            plain(&op.name)
+                        )));
                     }
                     w.thread((to.x, to.z), lead);
                 }

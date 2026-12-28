@@ -73,7 +73,8 @@ impl OrientUi {
     /// One angle per axis of the machine, keeping what was typed for an axis of the same name.
     fn sync(&mut self, names: &[String]) {
         let old = std::mem::take(&mut self.angles);
-        self.angles = names.iter().map(|n| (n.clone(), old.iter().find(|(o, _)| o == n).map_or_else(|| "0 deg".to_owned(), |(_, t)| t.clone()))).collect();
+        self.angles =
+            names.iter().map(|n| (n.clone(), old.iter().find(|(o, _)| o == n).map_or_else(|| "0 deg".to_owned(), |(_, t)| t.clone()))).collect();
     }
 }
 
@@ -133,13 +134,18 @@ fn degrees(app: &SolveApp, text: &str) -> Option<f64> {
 fn held(app: &SolveApp, caps: &RotaryCaps, o: &OrientUi) -> Vec<(String, f64)> {
     let names = caps.names();
     let keep = names.len().saturating_sub(2);
-    names.iter().take(keep).map(|n| ((*n).to_owned(), o.angles.iter().find(|(a, _)| a == n).and_then(|(_, t)| degrees(app, t)).unwrap_or(0.0))).collect()
+    names
+        .iter()
+        .take(keep)
+        .map(|n| ((*n).to_owned(), o.angles.iter().find(|(a, _)| a == n).and_then(|(_, t)| degrees(app, t)).unwrap_or(0.0)))
+        .collect()
 }
 
 /// What the face pick asks of the machine (cached while the design and the pick stay).
 fn face_reply(app: &SolveApp, c: &mut Operation, inputs: &[SelInput]) -> Option<Result<Value, String>> {
     let (body, at) = picked(inputs, input_at(inputs)).into_iter().next()?;
-    let fixed: serde_json::Map<String, Value> = caps(app, c).map(|k| held(app, &k, &c.orient)).unwrap_or_default().into_iter().map(|(n, d)| (n, json!(d))).collect();
+    let fixed: serde_json::Map<String, Value> =
+        caps(app, c).map(|k| held(app, &k, &c.orient)).unwrap_or_default().into_iter().map(|(n, d)| (n, json!(d))).collect();
     let key = format!("{}|{}|{body}|{at:?}|{fixed:?}", app.session.revision, c.setup);
     if c.orient.asked.as_ref().is_none_or(|(k, _)| *k != key) {
         let reply = solidcraft_engine::cmd::orientation_from_face(&app.session, &json!({"setup": c.setup, "body": body, "at": at, "fixed": fixed}));
@@ -155,7 +161,12 @@ fn solution_labels(app: &SolveApp, reply: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .map(|s| {
-            let angles: Vec<String> = s["angles"].as_array().into_iter().flatten().map(|a| format!("{} {:.2}°", a["axis"].as_str().unwrap_or("?"), a["degrees"].as_f64().unwrap_or_default())).collect();
+            let angles: Vec<String> = s["angles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| format!("{} {:.2}°", a["axis"].as_str().unwrap_or("?"), a["degrees"].as_f64().unwrap_or_default()))
+                .collect();
             let mut text = angles.join(", ");
             if s["within_limits"] == json!(false) {
                 text = format!("{text} ({})", tr!(app, "manufacture.orient.outside_travel"));
@@ -205,7 +216,8 @@ fn plane_params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Op
             Ok(Some(json!({"angles": angles})))
         }
         FACE => {
-            let (body, at) = picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
+            let (body, at) =
+                picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
             let hold: serde_json::Map<String, Value> = held(app, &caps, o).into_iter().map(|(n, d)| (n, json!(d))).collect();
             Ok(Some(json!({"face": {"body": body, "at": at}, "solution": o.solution.min(1), "angles": hold})))
         }
@@ -228,7 +240,8 @@ fn lathe_params(app: &SolveApp, c: &Operation, inputs: &[SelInput], l: &LatheVie
             json!({"angles": angles, "approach": if o.radial == 1 { "radial" } else { "axial" }})
         }
         FACE => {
-            let (body, at) = picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
+            let (body, at) =
+                picked(inputs, input_at(inputs)).into_iter().next().ok_or_else(|| tr!(app, "manufacture.orient.pick_face").to_owned())?;
             json!({"face": {"body": body, "at": at}})
         }
         _ => return Ok(None),
@@ -249,14 +262,20 @@ fn lathe_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, l: &L
         FACE => 2,
         _ => 1,
     };
-    let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut shown, &modes).with_help(tr!(app, "manufacture.orient.lathe_mode_help"))]);
+    let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut shown, &modes)
+        .with_help(tr!(app, "manufacture.orient.lathe_mode_help"))]);
     c.orient.mode = [SETUP, ANGLES, FACE][shown.min(2)];
     match c.orient.mode {
         ANGLES => {
             let places = [tr!(app, "manufacture.orient.place_end_face"), tr!(app, "manufacture.orient.place_side")];
-            entered |= host.show([Field::choice("manufacture_orient_place", tr!(app, "manufacture.orient.place"), &mut c.orient.radial, &places).with_help(tr!(app, "manufacture.orient.place_help"))]);
+            entered |= host.show([Field::choice("manufacture_orient_place", tr!(app, "manufacture.orient.place"), &mut c.orient.radial, &places)
+                .with_help(tr!(app, "manufacture.orient.place_help"))]);
             c.orient.radial = c.orient.radial.min(1);
-            let label = if c.orient.radial == 1 { tr!(app, "manufacture.orient.c_side", axis = l.spin.as_str()) } else { tr!(app, "manufacture.orient.c_index", axis = l.spin.as_str()) };
+            let label = if c.orient.radial == 1 {
+                tr!(app, "manufacture.orient.c_side", axis = l.spin.as_str())
+            } else {
+                tr!(app, "manufacture.orient.c_index", axis = l.spin.as_str())
+            };
             if let Some((_, text)) = c.orient.angles.first_mut() {
                 entered |= host.show([Field::expr(ANGLE_IDS[0], &label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help"))]);
             }
@@ -268,7 +287,8 @@ fn lathe_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, l: &L
     if c.orient.mode != SETUP && !(c.orient.mode == ANGLES && c.orient.radial == 1) {
         if l.polar {
             let options = [tr!(app, "manufacture.orient.output_cartesian"), tr!(app, "manufacture.orient.output_polar")];
-            entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options).with_help(tr!(app, "manufacture.orient.output_help"))]);
+            entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options)
+                .with_help(tr!(app, "manufacture.orient.output_help"))]);
         } else {
             c.orient.polar = false;
             entered |= host.show([Field::hint("manufacture_orient_polar_off", tr!(app, "manufacture.orient.polar_off"))]);
@@ -286,13 +306,20 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
     let Some(caps) = caps(app, c) else { return false };
     let names: Vec<String> = caps.names().into_iter().map(str::to_owned).collect();
     c.orient.sync(&names);
-    let modes = [tr!(app, "manufacture.orient.mode_setup"), tr!(app, "manufacture.orient.mode_upright"), tr!(app, "manufacture.orient.mode_angles"), tr!(app, "manufacture.orient.mode_face")];
-    let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut c.orient.mode, &modes).with_help(tr!(app, "manufacture.orient.mode_help"))]);
+    let modes = [
+        tr!(app, "manufacture.orient.mode_setup"),
+        tr!(app, "manufacture.orient.mode_upright"),
+        tr!(app, "manufacture.orient.mode_angles"),
+        tr!(app, "manufacture.orient.mode_face"),
+    ];
+    let mut entered = host.show([Field::choice("manufacture_orient_mode", tr!(app, "manufacture.orient.mode"), &mut c.orient.mode, &modes)
+        .with_help(tr!(app, "manufacture.orient.mode_help"))]);
     let chain = caps.chain();
     // The output kind is offered only where the machine can do polar output (and the plane is the operation's own).
     if caps.polar && c.orient.mode != SETUP {
         let options = [tr!(app, "manufacture.orient.output_cartesian"), tr!(app, "manufacture.orient.output_polar")];
-        entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options).with_help(tr!(app, "manufacture.orient.output_help"))]);
+        entered |= host.show([Field::binary("manufacture_orient_output", tr!(app, "manufacture.orient.output"), &mut c.orient.polar, options)
+            .with_help(tr!(app, "manufacture.orient.output_help"))]);
     } else {
         c.orient.polar = false;
     }
@@ -301,7 +328,9 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
             let labels: Vec<String> = names.iter().map(|n| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
             let mut fields = Vec::new();
             for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
-                fields.push(Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")));
+                fields.push(
+                    Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")),
+                );
             }
             entered |= host.show(fields);
             let typed: Option<Vec<f64>> = c.orient.angles.iter().map(|(_, t)| degrees(app, t)).collect();
@@ -317,7 +346,9 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
                 let labels: Vec<String> = hold.iter().map(|(n, _)| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
                 let mut fields = Vec::new();
                 for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
-                    fields.push(Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")));
+                    fields.push(
+                        Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")),
+                    );
                 }
                 entered |= host.show(fields);
             }
@@ -334,7 +365,13 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
                     c.orient.solution = c.orient.solution.min(labels.len() - 1);
                     let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
                     if labels.len() > 1 {
-                        entered |= host.show([Field::choice("manufacture_orient_solution", tr!(app, "manufacture.orient.solution"), &mut c.orient.solution, &shown).with_help(tr!(app, "manufacture.orient.solution_help"))]);
+                        entered |= host.show([Field::choice(
+                            "manufacture_orient_solution",
+                            tr!(app, "manufacture.orient.solution"),
+                            &mut c.orient.solution,
+                            &shown,
+                        )
+                        .with_help(tr!(app, "manufacture.orient.solution_help"))]);
                     } else {
                         entered |= host.show([Field::value("manufacture_orient_solution", tr!(app, "manufacture.orient.solution"), shown[0])]);
                     }
@@ -359,4 +396,11 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
 }
 
 /// A stable id per angle row (the last one serves any further axis).
-const ANGLE_IDS: [&str; 6] = ["manufacture_orient_angle_1", "manufacture_orient_angle_2", "manufacture_orient_angle_3", "manufacture_orient_angle_4", "manufacture_orient_angle_5", "manufacture_orient_angle_6"];
+const ANGLE_IDS: [&str; 6] = [
+    "manufacture_orient_angle_1",
+    "manufacture_orient_angle_2",
+    "manufacture_orient_angle_3",
+    "manufacture_orient_angle_4",
+    "manufacture_orient_angle_5",
+    "manufacture_orient_angle_6",
+];

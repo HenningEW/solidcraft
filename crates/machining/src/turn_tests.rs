@@ -111,7 +111,16 @@ fn finishing_inside_a_bore_keeps_the_tip_on_the_bore_radii() {
     pr.side = TurnSide::Inside;
     let mut t = tool();
     t.turning.as_mut().unwrap().holder.internal = true;
-    let req = TurnRequest { part: &tube(), stock: Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 0.0 }, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+    let req = TurnRequest {
+        part: &tube(),
+        stock: Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 0.0 },
+        free_z: None,
+        chuck_at_max_z: false,
+        tool: &t,
+        material: None,
+        machine: None,
+        params: pr,
+    };
     let p = plan_turning(&req).unwrap();
     let f = feeds(&p);
     assert!(f.iter().any(|v| (v.x - 12.0).abs() < 1e-9 && (v.z + 30.0).abs() < 1e-6), "{f:?}");
@@ -128,7 +137,8 @@ fn contradicting_sections_are_refused() {
         Section { range: SectionRange::Length { from: 10.0, to: 30.0 }, direction: Some(Dir::Backward), feed: None },
     ];
     let t = tool();
-    let req = TurnRequest { part: &shaft(), stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+    let req =
+        TurnRequest { part: &shaft(), stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
     assert!(plan_turning(&req).is_err());
 }
 
@@ -257,22 +267,55 @@ fn hostile_parameters_are_errors_not_panics() {
     for f in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
         let mut pr = params(TurnKind::Rough);
         pr.depth = Some(f);
-        let req = TurnRequest { part: &shaft(), stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+        let req = TurnRequest {
+            part: &shaft(),
+            stock: stock(20.0),
+            free_z: None,
+            chuck_at_max_z: false,
+            tool: &t,
+            material: None,
+            machine: None,
+            params: pr,
+        };
         assert!(plan_turning(&req).is_err());
         let mut pr = params(TurnKind::Finish);
         pr.clearance = f;
         pr.sections = vec![Section { range: SectionRange::Length { from: f, to: f }, direction: None, feed: Some(SectionFeed::Absolute(f)) }];
-        let req = TurnRequest { part: &shaft(), stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+        let req = TurnRequest {
+            part: &shaft(),
+            stock: stock(20.0),
+            free_z: None,
+            chuck_at_max_z: false,
+            tool: &t,
+            material: None,
+            machine: None,
+            params: pr,
+        };
         let _ = plan_turning(&req);
     }
-    let req = TurnRequest { part: &[], stock: stock(20.0), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: params(TurnKind::Finish) };
+    let req = TurnRequest {
+        part: &[],
+        stock: stock(20.0),
+        free_z: None,
+        chuck_at_max_z: false,
+        tool: &t,
+        material: None,
+        machine: None,
+        params: params(TurnKind::Finish),
+    };
     assert!(plan_turning(&req).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
 // The grid simulation (turn_sim): no rapid touches stock, no feed goes below part plus allowance.
 
-fn sim_run(part: &[Vec<ProfileSeg>], st: Rect, side: TurnSide, kinds: &[(TurnKind, Dir, Option<RoughStrategy>)], contour: Option<(usize, usize)>) -> Vec<String> {
+fn sim_run(
+    part: &[Vec<ProfileSeg>],
+    st: Rect,
+    side: TurnSide,
+    kinds: &[(TurnKind, Dir, Option<RoughStrategy>)],
+    contour: Option<(usize, usize)>,
+) -> Vec<String> {
     use crate::turn_sim::Sim;
     let mut t = tool();
     t.turning.as_mut().unwrap().holder.internal = side == TurnSide::Inside;
@@ -376,7 +419,8 @@ fn the_allowance_is_radial_on_cylinders_and_axial_on_plane_faces() {
     pr.allowance_axial = 0.2;
     let p = plan_with(&chamfered, stock(20.0), &tool(), pr);
     let expect = 0.7 * std::f64::consts::FRAC_1_SQRT_2 + 0.8 - 0.8 * std::f64::consts::SQRT_2;
-    let on_chamfer: Vec<f64> = feeds(&p).iter().filter(|v| ((v.x + v.z + 10.0) * std::f64::consts::FRAC_1_SQRT_2 - expect).abs() < 1e-6).map(|v| v.x).collect();
+    let on_chamfer: Vec<f64> =
+        feeds(&p).iter().filter(|v| ((v.x + v.z + 10.0) * std::f64::consts::FRAC_1_SQRT_2 - expect).abs() < 1e-6).map(|v| v.x).collect();
     assert!(on_chamfer.len() >= 2, "{:?}", feeds(&p));
     assert!((expect - 0.1636).abs() < 1e-3, "{expect}");
 }
@@ -436,7 +480,11 @@ fn a_direction_chosen_by_angle_gives_four_runs_each_the_way_it_was_asked() {
     // 80° to 100° are the front face and the shoulder, backward: the runs are front face (down to the axis),
     // Ø25 (towards the chuck), shoulder (down from the rim), Ø40 and back face (towards the chuck and out).
     let mut pr = params(TurnKind::Finish);
-    pr.sections = vec![Section { range: SectionRange::Angle { from: 80f64.to_radians(), to: 100f64.to_radians() }, direction: Some(Dir::Backward), feed: None }];
+    pr.sections = vec![Section {
+        range: SectionRange::Angle { from: 80f64.to_radians(), to: 100f64.to_radians() },
+        direction: Some(Dir::Backward),
+        feed: None,
+    }];
     let p = plan_with(&shaft(), stock(20.0), &tool(), pr);
     let runs = cut_runs(&p);
     assert_eq!(runs.len(), 4, "{runs:?}");
@@ -492,7 +540,8 @@ fn facing_levels_with_a_face_z_an_allowance_and_both_directions() {
     pr.direction = Dir::Backward;
     let mut t = tool();
     t.turning.as_mut().unwrap().holder.internal = true;
-    let req = TurnRequest { part: &tube(), stock: tube_stock, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
+    let req =
+        TurnRequest { part: &tube(), stock: tube_stock, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None, params: pr };
     let p = plan_turning(&req).unwrap();
     assert!(p.warnings.iter().any(|w| w.contains("boring bar faces from the bore")), "{:?}", p.warnings);
     assert_eq!(p.levels.len(), 2);
@@ -506,7 +555,13 @@ fn leads_stay_off_the_contour_outside_and_inside() {
     // The nose centre is never closer than the corner radius to the part, on a lead either: the grid
     // check cuts the roughing first and flags any feed nearer than that (outside, the Ø25 piece and the shoulder
     // wall that takes the steps off; inside, the bore pieces).
-    let log = sim_run(&shaft(), face_stock(), TurnSide::Outside, &[(TurnKind::Rough, Dir::Forward, None), (TurnKind::Finish, Dir::Forward, None)], Some((1, 2)));
+    let log = sim_run(
+        &shaft(),
+        face_stock(),
+        TurnSide::Outside,
+        &[(TurnKind::Rough, Dir::Forward, None), (TurnKind::Finish, Dir::Forward, None)],
+        Some((1, 2)),
+    );
     assert!(log.is_empty(), "{log:?}");
     let bore = Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 2.0 };
     for contour in [Some((0, 1)), Some((2, 2)), None] {
@@ -582,7 +637,12 @@ fn sections_that_facing_and_longitudinal_cuts_cannot_use_are_reported() {
 fn edge_tool(kind: ToolKind, width: f64, rho: f64) -> Tool {
     use crate::turning::{Holder, Insert, TurningData};
     let mut t = Tool::new(2, kind, 20.0, 12.0);
-    t.turning = Some(TurningData { insert: Insert { corner_radius: Some(rho), ..Insert::default() }, holder: Holder::default(), groove_width: Some(width), thread_profile: None });
+    t.turning = Some(TurningData {
+        insert: Insert { corner_radius: Some(rho), ..Insert::default() },
+        holder: Holder::default(),
+        groove_width: Some(width),
+        thread_profile: None,
+    });
     t.cutting_speed = Some(120.0);
     t
 }
@@ -611,7 +671,11 @@ fn plain_part() -> Vec<Vec<ProfileSeg>> {
 }
 
 fn groove_with(tool: &Tool, params: GrooveParams) -> Result<TurnPlan> {
-    plan_groove(&GrooveRequest { part: &plain_part(), base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool, material: None, machine: None }, params })
+    plan_groove(&GrooveRequest {
+        part: &plain_part(),
+        base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool, material: None, machine: None },
+        params,
+    })
 }
 
 #[test]
@@ -628,7 +692,11 @@ fn the_columns_of_a_wide_groove_overlap_as_the_formula_says() {
     let c = groove_columns(10.0, 0.0, 3.0, 0.5).unwrap();
     assert_eq!(c.len(), 4);
     close(c[3] - c[2], 7.0 / 3.0);
-    assert!(groove_columns(2.9, 0.0, 3.0, 0.2).is_err() && groove_columns(6.0, 0.0, 3.0, 3.0).is_err() && groove_columns(f64::NAN, 0.0, 3.0, 0.2).is_err());
+    assert!(
+        groove_columns(2.9, 0.0, 3.0, 0.2).is_err()
+            && groove_columns(6.0, 0.0, 3.0, 3.0).is_err()
+            && groove_columns(f64::NAN, 0.0, 3.0, 0.2).is_err()
+    );
 }
 
 #[test]
@@ -706,14 +774,42 @@ fn an_axial_groove_and_a_groove_in_a_bore_use_the_same_columns() {
     g.feed = Some(0.08);
     g.finish_allowance = 0.0;
     g.overlap = 0.0;
-    let req = GrooveRequest { part: &tube, base: TurnBase { stock: Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 0.0 }, free_z: None, chuck_at_max_z: false, tool: &bar_tool, material: None, machine: None }, params: g };
+    let req = GrooveRequest {
+        part: &tube,
+        base: TurnBase {
+            stock: Rect { r0: 8.0, r1: 20.0, z0: -50.0, z1: 0.0 },
+            free_z: None,
+            chuck_at_max_z: false,
+            tool: &bar_tool,
+            material: None,
+            machine: None,
+        },
+        params: g,
+    };
     let p = plan_groove(&req).unwrap();
     let f = feeds(&p);
     // Columns at Z -20 and -23 down to r = 13; never beyond r = 13, never below the stock's bore of 8.
-    assert!(f.iter().any(|v| (v.z + 20.0).abs() < 1e-6 && (v.x - 13.0).abs() < 1e-6) && f.iter().any(|v| (v.z + 23.0).abs() < 1e-6 && (v.x - 13.0).abs() < 1e-6), "{f:?}");
+    assert!(
+        f.iter().any(|v| (v.z + 20.0).abs() < 1e-6 && (v.x - 13.0).abs() < 1e-6)
+            && f.iter().any(|v| (v.z + 23.0).abs() < 1e-6 && (v.x - 13.0).abs() < 1e-6),
+        "{f:?}"
+    );
     assert!(f.iter().all(|v| v.x <= 13.0 + 1e-6 && v.x >= 8.0 - 1e-6), "{f:?}");
     // An outside tool for a bore and a boring bar for the outside are refused.
-    assert!(plan_groove(&GrooveRequest { part: &tube, base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: GrooveParams { from: Some(-20.0), to: Some(-26.0), bottom: Some(26.0), feed: Some(0.1), ..GrooveParams::new(TurnSide::Inside, false) } }).is_err());
+    assert!(
+        plan_groove(&GrooveRequest {
+            part: &tube,
+            base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+            params: GrooveParams {
+                from: Some(-20.0),
+                to: Some(-26.0),
+                bottom: Some(26.0),
+                feed: Some(0.1),
+                ..GrooveParams::new(TurnSide::Inside, false)
+            }
+        })
+        .is_err()
+    );
     assert!(groove_with(&bar_tool, groove_params()).is_err());
 }
 
@@ -736,11 +832,20 @@ fn a_groove_follows_chamfers_of_its_contour_and_refuses_a_wrong_tool_or_width() 
     let mut g = GrooveParams::new(TurnSide::Outside, false);
     g.contour = Some((1, 6));
     g.feed = Some(0.1);
-    let p = plan_groove(&GrooveRequest { part: &part, base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: g }).unwrap();
+    let p = plan_groove(&GrooveRequest {
+        part: &part,
+        base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+        params: g,
+    })
+    .unwrap();
     let f = feeds(&p);
     // The front corner follows the chamfer of the front wall: it passes (r 21.5, Z -30) after (r 22, Z -29.5) and goes on to the floor.
     assert!(f.iter().any(|v| (v.x - 21.5).abs() < 1e-6 && (v.z + 30.0).abs() < 1e-6), "{f:?}");
-    assert!(f.iter().any(|v| (v.x - 22.0).abs() < 1e-6 && (v.z + 29.5).abs() < 1e-6) || p.path.moves.iter().any(|m| matches!(m, Move::Rapid { to } if (to.z + 29.5).abs() < 1e-6)), "{f:?}");
+    assert!(
+        f.iter().any(|v| (v.x - 22.0).abs() < 1e-6 && (v.z + 29.5).abs() < 1e-6)
+            || p.path.moves.iter().any(|m| matches!(m, Move::Rapid { to } if (to.z + 29.5).abs() < 1e-6)),
+        "{f:?}"
+    );
     // The back chamfer is followed by the back corner, 3 mm in front of the wall: (r 21.5, Z -33) then (r 22, Z -33.5).
     assert!(f.iter().any(|v| (v.x - 21.5).abs() < 1e-6 && (v.z + 33.0).abs() < 1e-6), "{f:?}");
     assert!(f.iter().any(|v| (v.x - 22.0).abs() < 1e-6 && (v.z + 33.5).abs() < 1e-6), "{f:?}");
@@ -765,7 +870,11 @@ fn a_groove_follows_chamfers_of_its_contour_and_refuses_a_wrong_tool_or_width() 
 fn part_with(tool: &Tool, params: PartParams, free_z: Option<(f64, f64)>) -> Result<TurnPlan> {
     // Ø25 x 20 end part, zero at its face, in a Ø44 bar; the chuck at the least Z.
     let part = shaft();
-    plan_part(&PartRequest { part: &part, base: TurnBase { stock: Rect { r0: 0.0, r1: 22.0, z0: -60.0, z1: 0.0 }, free_z, chuck_at_max_z: false, tool, material: None, machine: None }, params })
+    plan_part(&PartRequest {
+        part: &part,
+        base: TurnBase { stock: Rect { r0: 0.0, r1: 22.0, z0: -60.0, z1: 0.0 }, free_z, chuck_at_max_z: false, tool, material: None, machine: None },
+        params,
+    })
 }
 
 #[test]
@@ -778,7 +887,8 @@ fn parting_off_cuts_a_chamfer_slows_down_near_the_centre_and_stays_in_the_free_s
     // The part's end towards the chuck at Z -50 (the shaft's back face), its edge radius there 20: the chamfer runs from
     // (r 20, Z -49.5) to (r 19.5, Z -50), then straight down to the centre; the last 3 mm (the insert's width) at half the feed.
     let p = part_with(&t, pr.clone(), Some((-55.0, 0.0))).unwrap();
-    let moves: Vec<(f64, f64, f64)> = p.path.moves.iter().filter_map(|m| if let Move::Feed { to, feed } = m { Some((to.x, to.z, *feed)) } else { None }).collect();
+    let moves: Vec<(f64, f64, f64)> =
+        p.path.moves.iter().filter_map(|m| if let Move::Feed { to, feed } = m { Some((to.x, to.z, *feed)) } else { None }).collect();
     assert_eq!(moves.len(), 4, "{moves:?}");
     close(moves[0].0, 20.0);
     close(moves[0].1, -49.5);
@@ -871,7 +981,11 @@ fn thread_tool(internal: bool) -> Tool {
 }
 
 fn thread_with(tool: &Tool, params: TurnThreadParams, stock: Rect) -> Result<TurnPlan> {
-    plan_turn_thread(&TurnThreadRequest { part: None, base: TurnBase { stock, free_z: None, chuck_at_max_z: false, tool, material: None, machine: None }, params })
+    plan_turn_thread(&TurnThreadRequest {
+        part: None,
+        base: TurnBase { stock, free_z: None, chuck_at_max_z: false, tool, material: None, machine: None },
+        params,
+    })
 }
 
 #[test]
@@ -889,9 +1003,15 @@ fn a_thread_is_cut_in_degressive_passes_with_the_lead_at_a_fixed_speed() {
     pr.z = Some(0.0);
     pr.pitch = Some(1.5);
     pr.infeed = ThreadInfeed::Radial;
-    let p = plan_turn_thread(&TurnThreadRequest { part: None, base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: pr.clone() }).unwrap();
+    let p = plan_turn_thread(&TurnThreadRequest {
+        part: None,
+        base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+        params: pr.clone(),
+    })
+    .unwrap();
     // 8 passes and one spring pass; the pitch (ISO coarse) 1.5 is the lead; 1000 x 100 / (pi x 20) = 1591.5 rev/min.
-    let cuts: Vec<(Vec3, f64)> = p.path.moves.iter().filter_map(|m| if let Move::Thread { to, lead } = m { Some((*to, *lead)) } else { None }).collect();
+    let cuts: Vec<(Vec3, f64)> =
+        p.path.moves.iter().filter_map(|m| if let Move::Thread { to, lead } = m { Some((*to, *lead)) } else { None }).collect();
     assert_eq!(cuts.len(), 9);
     assert!(cuts.iter().all(|(_, l)| (l - 1.5).abs() < 1e-12));
     assert!(matches!(p.path.moves.first(), Some(Move::Spindle { rpm }) if (rpm - 100_000.0 / (std::f64::consts::PI * 20.0)).abs() < 1e-6));
@@ -906,7 +1026,12 @@ fn a_thread_is_cut_in_degressive_passes_with_the_lead_at_a_fixed_speed() {
     assert_eq!(p.runs, 9);
     // Flank infeed: a pass at depth d starts (depth - d) x tan(30 - 1 degrees) against the travel (towards the front, +Z).
     pr.infeed = ThreadInfeed::Flank;
-    let p = plan_turn_thread(&TurnThreadRequest { part: None, base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: pr.clone() }).unwrap();
+    let p = plan_turn_thread(&TurnThreadRequest {
+        part: None,
+        base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+        params: pr.clone(),
+    })
+    .unwrap();
     let cuts: Vec<Vec3> = p.path.moves.iter().filter_map(|m| if let Move::Thread { to, .. } = m { Some(*to) } else { None }).collect();
     let shift0 = (0.920_151_75 - 0.920_151_75 / 8.0f64.sqrt()) * cad_geom::det::tan(29.0f64.to_radians());
     close(cuts[0].z, -16.5 + shift0);
@@ -914,8 +1039,14 @@ fn a_thread_is_cut_in_degressive_passes_with_the_lead_at_a_fixed_speed() {
     // Two starts: the second pass series is displaced by one pitch to the front, the lead is 3 mm.
     let mut two = pr.clone();
     two.starts = 2;
-    let p = plan_turn_thread(&TurnThreadRequest { part: None, base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: two }).unwrap();
-    let cuts: Vec<(Vec3, f64)> = p.path.moves.iter().filter_map(|m| if let Move::Thread { to, lead } = m { Some((*to, *lead)) } else { None }).collect();
+    let p = plan_turn_thread(&TurnThreadRequest {
+        part: None,
+        base: TurnBase { stock: bar(), free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+        params: two,
+    })
+    .unwrap();
+    let cuts: Vec<(Vec3, f64)> =
+        p.path.moves.iter().filter_map(|m| if let Move::Thread { to, lead } = m { Some((*to, *lead)) } else { None }).collect();
     assert_eq!(cuts.len(), 18);
     assert!(cuts.iter().all(|(_, l)| (l - 3.0).abs() < 1e-12));
     close(cuts[16].0.z - cuts[7].0.z, 1.5);
@@ -944,7 +1075,12 @@ fn an_internal_thread_goes_from_the_bore_outwards_and_the_rpm_is_limited_by_the_
     m.max_feed = Some(3000.0);
     let mut two = pr;
     two.starts = 2;
-    let r = plan_turn_thread(&TurnThreadRequest { part: None, base: TurnBase { stock: tube, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: Some(&m) }, params: two }).unwrap();
+    let r = plan_turn_thread(&TurnThreadRequest {
+        part: None,
+        base: TurnBase { stock: tube, free_z: None, chuck_at_max_z: false, tool: &t, material: None, machine: Some(&m) },
+        params: two,
+    })
+    .unwrap();
     assert!(matches!(r.path.moves.first(), Some(Move::Spindle { rpm }) if (rpm - 1000.0).abs() < 1e-6), "{:?}", r.path.moves.first());
     assert!(r.warnings.iter().any(|w| w.contains("lowered to 1000")), "{:?}", r.warnings);
 }
@@ -964,7 +1100,13 @@ fn a_thread_that_ends_at_a_shoulder_or_in_the_chuck_is_refused_and_hostile_numbe
     let mut pr = TurnThreadParams::new(TurnSide::Outside, 20.0, 20.0);
     pr.z = Some(0.0);
     pr.pitch = Some(1.5);
-    let go = |pr: TurnThreadParams, free: Option<(f64, f64)>| plan_turn_thread(&TurnThreadRequest { part: Some(&part), base: TurnBase { stock: bar(), free_z: free, chuck_at_max_z: false, tool: &t, material: None, machine: None }, params: pr });
+    let go = |pr: TurnThreadParams, free: Option<(f64, f64)>| {
+        plan_turn_thread(&TurnThreadRequest {
+            part: Some(&part),
+            base: TurnBase { stock: bar(), free_z: free, chuck_at_max_z: false, tool: &t, material: None, machine: None },
+            params: pr,
+        })
+    };
     assert!(matches!(go(pr.clone(), None), Err(CamError::Unsafe(_))));
     // 15 long: 5 mm of room: the run-out of 1.5 fits.
     pr.length = 15.0;
@@ -1028,7 +1170,11 @@ fn groove_grid(side: TurnSide, axial: bool, cz: f64) -> Vec<String> {
         t.turning.as_mut().unwrap().holder.internal = inside;
         t
     };
-    let stock = if inside { Rect { r0: r_part.0, r1: r_part.1, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } } } else { Rect { r0: 0.0, r1: 22.0, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } } };
+    let stock = if inside {
+        Rect { r0: r_part.0, r1: r_part.1, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } }
+    } else {
+        Rect { r0: 0.0, r1: 22.0, z0: if cz < 0.0 { -50.0 } else { 0.0 }, z1: if cz < 0.0 { 0.0 } else { 50.0 } }
+    };
     let mut g = GrooveParams::new(side, axial);
     g.feed = Some(0.1);
     if axial {
@@ -1040,7 +1186,12 @@ fn groove_grid(side: TurnSide, axial: bool, cz: f64) -> Vec<String> {
         g.to = Some(cz * x1);
         g.bottom = Some(2.0 * if inside { rb } else { ra });
     }
-    let plan = plan_groove(&GrooveRequest { part: &[], base: TurnBase { stock, free_z: None, chuck_at_max_z: cz > 0.0, tool: &t, material: None, machine: None }, params: g }).unwrap();
+    let plan = plan_groove(&GrooveRequest {
+        part: &[],
+        base: TurnBase { stock, free_z: None, chuck_at_max_z: cz > 0.0, tool: &t, material: None, machine: None },
+        params: g,
+    })
+    .unwrap();
     // The footprint of the insert with its front corner at (r, z).
     let (b, long) = (3.0, 20.0);
     let s = if inside { -1.0 } else { 1.0 };
@@ -1166,8 +1317,26 @@ fn stepped_program() -> Program {
         name: "Welle".into(),
         comment: String::new(),
         operations: vec![
-            Operation { name: "Schruppen".into(), tool: turn_tool, spindle_rpm: 1592.0, coolant: Coolant::Water, path: rough, cycles: Vec::new(), lathe: Some(LatheSpindle::css(200.0, Some(3000.0))), orientation: None },
-            Operation { name: "Gewinde".into(), tool: thread_tool, spindle_rpm: 800.0, coolant: Coolant::Water, path: thread, cycles: Vec::new(), lathe: Some(LatheSpindle::fixed()), orientation: None },
+            Operation {
+                name: "Schruppen".into(),
+                tool: turn_tool,
+                spindle_rpm: 1592.0,
+                coolant: Coolant::Water,
+                path: rough,
+                cycles: Vec::new(),
+                lathe: Some(LatheSpindle::css(200.0, Some(3000.0))),
+                orientation: None,
+            },
+            Operation {
+                name: "Gewinde".into(),
+                tool: thread_tool,
+                spindle_rpm: 800.0,
+                coolant: Coolant::Water,
+                path: thread,
+                cycles: Vec::new(),
+                lathe: Some(LatheSpindle::fixed()),
+                orientation: None,
+            },
         ],
         work_offset: Some(1),
     }
@@ -1253,7 +1422,14 @@ fn a_lathe_program_that_loses_its_feed_kind_lead_or_speed_is_caught() {
     let program = stepped_program();
     let post = lathe_post();
     let text = emit(&program, &post).unwrap();
-    for (from, to) in [("G99", "G98"), ("F1.5", "F1.6"), ("G96 S200", "G96 S180"), ("G50 S3000", "G50 S2500"), ("G97 S800", "G97 S600"), ("X44. Z-32.", "X44. Z-31.")] {
+    for (from, to) in [
+        ("G99", "G98"),
+        ("F1.5", "F1.6"),
+        ("G96 S200", "G96 S180"),
+        ("G50 S3000", "G50 S2500"),
+        ("G97 S800", "G97 S600"),
+        ("X44. Z-32.", "X44. Z-31."),
+    ] {
         let bad = text.replace(from, to);
         assert_ne!(bad, text, "{from}");
         let rb = readback(&bad, &program, &post);

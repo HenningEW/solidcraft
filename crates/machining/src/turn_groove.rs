@@ -104,7 +104,22 @@ pub struct GrooveParams {
 
 impl GrooveParams {
     pub fn new(side: TurnSide, axial: bool) -> GrooveParams {
-        GrooveParams { side, axial, contour: None, from: None, to: None, bottom: None, finish_allowance: 0.1, overlap: 0.2, peck: None, chip_retract: 0.5, feed: None, speed: None, rpm_limit: None, clearance: 2.0 }
+        GrooveParams {
+            side,
+            axial,
+            contour: None,
+            from: None,
+            to: None,
+            bottom: None,
+            finish_allowance: 0.1,
+            overlap: 0.2,
+            peck: None,
+            chip_retract: 0.5,
+            feed: None,
+            speed: None,
+            rpm_limit: None,
+            clearance: 2.0,
+        }
     }
 }
 
@@ -165,12 +180,17 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
     let et = edge_tool(base.tool, &[ToolKind::GroovingTool], "grooving", true)?;
     let b = et.width;
     if p.side == TurnSide::Inside && !et.internal {
-        return invalid(format!("tool {} is an outside tool: grooving a bore needs a boring-bar grooving tool (holder `internal`)", base.tool.number));
+        return invalid(format!(
+            "tool {} is an outside tool: grooving a bore needs a boring-bar grooving tool (holder `internal`)",
+            base.tool.number
+        ));
     }
     if p.side == TurnSide::Outside && et.internal {
         return invalid(format!("tool {} is a boring bar: it does not groove the outside", base.tool.number));
     }
-    if [p.finish_allowance, p.overlap, p.chip_retract, p.clearance].iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 1.0e4) || p.peck.is_some_and(|v| !v.is_finite() || v < 0.0) {
+    if [p.finish_allowance, p.overlap, p.chip_retract, p.clearance].iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 1.0e4)
+        || p.peck.is_some_and(|v| !v.is_finite() || v < 0.0)
+    {
         return invalid("the finishing allowance, overlap, chip retract and clearance must be 0 or more");
     }
     if !base.stock.is_valid() {
@@ -245,7 +265,12 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
     // Where the walls are (the extent of the contour in the lower half of the groove) and its flat floor.
     let deep: Vec<&Vec2> = pts.iter().filter(|q| q.y >= 0.5 * d_max - 1e-9).collect();
     let (w0, w1) = (deep.iter().map(|q| q.x).fold(f64::INFINITY, f64::min), deep.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max));
-    let floor_idx: Vec<usize> = segs.iter().enumerate().filter(|(_, s)| matches!(s, G::Line { .. }) && s.start().y >= d_max - 1e-6 && s.end().y >= d_max - 1e-6).map(|(i, _)| i).collect();
+    let floor_idx: Vec<usize> = segs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s, G::Line { .. }) && s.start().y >= d_max - 1e-6 && s.end().y >= d_max - 1e-6)
+        .map(|(i, _)| i)
+        .collect();
     let (Some(&f0), Some(&f1)) = (floor_idx.first(), floor_idx.last()) else {
         return invalid("the groove has no flat floor: a V or round bottom is not cut by an insert of this width");
     };
@@ -258,7 +283,10 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
         let probe = |w: f64| -> Option<f64> {
             let shape = shape.as_ref()?;
             let n = (d_max / 0.05).ceil() as usize;
-            (0..=n).map(|k| 0.05 * k as f64).find(|d| crate::turn_geom::signed_dist(shape, to_plane(w, *d)) < 0.0).map(|d| if d < 0.1 { 0.0 } else { d })
+            (0..=n)
+                .map(|k| 0.05 * k as f64)
+                .find(|d| crate::turn_geom::signed_dist(shape, to_plane(w, *d)) < 0.0)
+                .map(|d| if d < 0.1 { 0.0 } else { d })
         };
         match p.contour {
             Some(_) => segs.iter().flat_map(G::samples).map(|q| q.y).fold(f64::INFINITY, f64::min).max(0.0),
@@ -271,7 +299,10 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
     if width - 2.0 * allowance < b {
         let fit = ((width - b) * 0.5).max(0.0);
         if allowance > fit + 1e-9 {
-            note(&mut warnings, format!("the finishing allowance is reduced to {fit:.3} mm: the groove is only {width:.3} mm wide for a {b:.3} mm tool"));
+            note(
+                &mut warnings,
+                format!("the finishing allowance is reduced to {fit:.3} mm: the groove is only {width:.3} mm wide for a {b:.3} mm tool"),
+            );
         }
         allowance = fit;
     }
@@ -284,7 +315,10 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
         note(&mut warnings, "an axial groove needs a face grooving tool (its insert's width runs along the radius): check the tool");
     }
     if base.tool.neck_length.is_some_and(|n| d_max > n + 1e-9) {
-        note(&mut warnings, format!("the groove is {d_max:.2} mm deep, more than the tool's reach of {:.2} mm", base.tool.neck_length.unwrap_or(0.0)));
+        note(
+            &mut warnings,
+            format!("the groove is {d_max:.2} mm deep, more than the tool's reach of {:.2} mm", base.tool.neck_length.unwrap_or(0.0)),
+        );
     }
     // Machine coordinates of a point of the groove's plane; the arcs' sense turns twice (plane map, frame).
     let mach = |w: f64, d: f64| frame.to_machine(to_plane(w, d));
@@ -420,7 +454,11 @@ pub fn plan_groove(req: &GrooveRequest) -> Result<TurnPlan> {
         note(&mut warnings, "the groove lies partly outside the stock");
     }
     let mut plan = plan_of(pen, cut, warnings, d_max, levels, runs, length);
-    plan.warnings.push(format!("{} column(s) of {b:.2} mm, overlapping by {:.2} mm or more; programmed point: the front corner", cols.len(), p.overlap));
+    plan.warnings.push(format!(
+        "{} column(s) of {b:.2} mm, overlapping by {:.2} mm or more; programmed point: the front corner",
+        cols.len(),
+        p.overlap
+    ));
     Ok(plan)
 }
 
@@ -448,7 +486,18 @@ pub struct PartParams {
 
 impl PartParams {
     pub fn new() -> PartParams {
-        PartParams { z: None, chamfer: None, slow_from: None, slow_percent: 50.0, pin: None, feed: None, speed: None, rpm_limit: None, clearance: 2.0, retract: 1.0 }
+        PartParams {
+            z: None,
+            chamfer: None,
+            slow_from: None,
+            slow_percent: 50.0,
+            pin: None,
+            feed: None,
+            speed: None,
+            rpm_limit: None,
+            clearance: 2.0,
+            retract: 1.0,
+        }
     }
 }
 
@@ -481,7 +530,9 @@ pub fn plan_part(req: &PartRequest) -> Result<TurnPlan> {
         || !(p.slow_percent > 0.0 && p.slow_percent <= 100.0)
         || [p.chamfer, p.slow_from, p.pin].iter().flatten().any(|v| !v.is_finite() || *v < 0.0)
     {
-        return invalid("the clearance and retract are 0 or more, the cut-down feed is above 0 and at most 100 percent, the chamfer, slow radius and pin are 0 or more");
+        return invalid(
+            "the clearance and retract are 0 or more, the cut-down feed is above 0 and at most 100 percent, the chamfer, slow radius and pin are 0 or more",
+        );
     }
     if !base.stock.is_valid() {
         return invalid("the stock is not valid");
@@ -546,7 +597,10 @@ pub fn plan_part(req: &PartRequest) -> Result<TurnPlan> {
     };
     let slow_from = p.slow_from.unwrap_or_else(|| 2.0_f64.max(b)).min(r_out - chamfer).max(r_end);
     if cut.css && cut.rpm_limit.is_none() {
-        note(&mut warnings, "constant surface speed with no spindle speed limit: near the centre the speed climbs without end: set the machine's maximum spindle speed");
+        note(
+            &mut warnings,
+            "constant surface speed with no spindle speed limit: near the centre the speed climbs without end: set the machine's maximum spindle speed",
+        );
     }
     if base.free_z.is_none() {
         note(&mut warnings, "the setup has no workholding: the part's end is not checked against the chuck");

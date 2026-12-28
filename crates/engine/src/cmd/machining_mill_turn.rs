@@ -40,7 +40,8 @@ struct Held {
 
 fn held(s: &Session, setup: &CamSetup, clearance: f64) -> std::result::Result<Held, String> {
     let geo = turn_geometry(s, setup, None)?;
-    let (_, rect) = geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
+    let (_, rect) =
+        geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
     let (free, chuck_at_max_z) = match &setup.workholding {
         Some(hold) => {
             let free = hold.free(&rect).ok_or("the holder takes hold of the whole stock: nothing is left to cut")?;
@@ -75,7 +76,14 @@ fn angle_of(s: &Session, o: &CamOrientation, machine: &Machine) -> std::result::
 }
 
 /// The place `o` names on the workpiece of `held`, and the output.
-fn place_of(s: &Session, setup: &CamSetup, machine: &Machine, o: Option<&CamOrientation>, held: &Held, notes: &mut Vec<String>) -> std::result::Result<(Place, FaceOutput), String> {
+fn place_of(
+    s: &Session,
+    setup: &CamSetup,
+    machine: &Machine,
+    o: Option<&CamOrientation>,
+    held: &Held,
+    notes: &mut Vec<String>,
+) -> std::result::Result<(Place, FaceOutput), String> {
     let out = if held.chuck_at_max_z { -1.0 } else { 1.0 };
     let default = CamOrientation::untilted();
     let o = o.unwrap_or(&default);
@@ -100,7 +108,10 @@ fn place_of(s: &Session, setup: &CamSetup, machine: &Machine, o: Option<&CamOrie
     let how = match (o.output, place) {
         (CamOutput::Polar, Place::Face { .. }) => {
             if !machine.can_polar() {
-                return Err(format!("polar output needs a machine that can do it: machine `{}` does not (tick polar in the machine window; it needs a C axis)", machine.name));
+                return Err(format!(
+                    "polar output needs a machine that can do it: machine `{}` does not (tick polar in the machine window; it needs a C axis)",
+                    machine.name
+                ));
             }
             FaceOutput::Polar
         }
@@ -127,7 +138,12 @@ fn carrier(place: Place, machine: &Machine, z_face: f64, how: FaceOutput) -> Ori
         Place::Face { c, .. } | Place::Side { c } => c,
     };
     Orientation {
-        axes: vec![TiltAxis { name: machine.spin_axis().unwrap_or_else(|| "C".to_owned()), degrees: c, direction: [0.0, 0.0, 1.0], kind: RotaryKind::Table }],
+        axes: vec![TiltAxis {
+            name: machine.spin_axis().unwrap_or_else(|| "C".to_owned()),
+            degrees: c,
+            direction: [0.0, 0.0, 1.0],
+            kind: RotaryKind::Table,
+        }],
         tool_axis: frame.z,
         frame: [frame.x, frame.y, frame.z],
         origin: frame.origin,
@@ -170,7 +186,14 @@ pub(super) struct Converted {
 }
 
 /// Turns the plane path of `op` (planned in the setup [`plan`] made, `rpm` the tool's speed) into the path of the driven tool.
-pub(super) fn finish(s: &Session, setup: &CamSetup, op: &CamOperation, plane: &Toolpath, rpm: f64, tilt: &Orientation) -> std::result::Result<Converted, String> {
+pub(super) fn finish(
+    s: &Session,
+    setup: &CamSetup,
+    op: &CamOperation,
+    plane: &Toolpath,
+    rpm: f64,
+    tilt: &Orientation,
+) -> std::result::Result<Converted, String> {
     let machine = applies(setup).ok_or("the setup's machine does not mill with driven tools")?;
     let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
     permit(tool, Some(&machine), 0.0).map_err(|e| e.to_string())?;
@@ -233,8 +256,16 @@ mod tests {
             json!({"name": "Turn", "machine": if polar { "live-polar" } else if driven { "live" } else { "live-plain" }, "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
         );
-        run(&mut s, "machining.tool.define", json!({"number": 7, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100, "driven": true, "station": 7}));
-        run(&mut s, "machining.tool.define", json!({"number": 9, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 7, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100, "driven": true, "station": 7}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 9, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100}),
+        );
         s
     }
 

@@ -128,7 +128,9 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
         || !(p.flank_reserve >= 0.0 && p.flank_reserve < 1.0)
         || [p.pitch, p.depth, p.run_in, p.run_out, p.rpm].iter().flatten().any(|v| !v.is_finite() || *v < 0.0 || *v > 1.0e5)
     {
-        return invalid("the diameter and the length must be above 0; the starts at most 8, the passes at most 200 and the spring passes at most 20; the other numbers 0 or more");
+        return invalid(
+            "the diameter and the length must be above 0; the starts at most 8, the passes at most 200 and the spring passes at most 20; the other numbers 0 or more",
+        );
     }
     if !base.stock.is_valid() {
         return invalid("the stock is not valid");
@@ -161,7 +163,8 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
     let starts = p.starts.max(1);
     let lead = pitch * f64::from(starts);
     // The spindle speed: fixed, limited by the machine's top speed and by its top feed.
-    let mut rpm = match (p.rpm.filter(|v| *v > 0.0), tool.cutting_speed.or(tool.spindle_rpm.map(|n| n * std::f64::consts::PI * p.diameter / 1000.0))) {
+    let mut rpm = match (p.rpm.filter(|v| *v > 0.0), tool.cutting_speed.or(tool.spindle_rpm.map(|n| n * std::f64::consts::PI * p.diameter / 1000.0)))
+    {
         (Some(n), _) => n,
         (None, Some(v)) => 1000.0 * v / (std::f64::consts::PI * p.diameter),
         (None, None) => return invalid(format!("tool {} has no cutting speed: enter one, or give `rpm`", tool.number)),
@@ -176,7 +179,13 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
         && rpm * lead > max_feed + 1e-9
     {
         let slower = max_feed / lead;
-        note(&mut warnings, format!("{rpm:.0} rev/min with a lead of {lead} mm is {:.0} mm/min, above the machine's {max_feed:.0}: the spindle speed is lowered to {slower:.0} rev/min", rpm * lead));
+        note(
+            &mut warnings,
+            format!(
+                "{rpm:.0} rev/min with a lead of {lead} mm is {:.0} mm/min, above the machine's {max_feed:.0}: the spindle speed is lowered to {slower:.0} rev/min",
+                rpm * lead
+            ),
+        );
         rpm = slower;
     }
     if base.machine.is_some_and(|m| m.lathe.constant_surface_speed) {
@@ -240,7 +249,14 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
     if p.length < 2.0 * pitch {
         note(&mut warnings, "the thread is shorter than two pitches");
     }
-    let cut = TurnCutting { speed: std::f64::consts::PI * p.diameter * rpm / 1000.0, feed: lead, feed_limit: None, css: false, rpm_limit: Some(rpm), notes: Vec::new() };
+    let cut = TurnCutting {
+        speed: std::f64::consts::PI * p.diameter * rpm / 1000.0,
+        feed: lead,
+        feed_limit: None,
+        css: false,
+        rpm_limit: Some(rpm),
+        notes: Vec::new(),
+    };
     let mut pen = Pen::new(&cut, Spin::Fixed(rpm));
     let z = |x: f64| cz * x;
     let mut levels = depths.clone();
@@ -261,7 +277,13 @@ pub fn plan_thread(req: &ThreadRequest) -> Result<TurnPlan> {
             runs += 1;
         }
     }
-    note(&mut warnings, format!("pitch {pitch} mm x {starts} start(s): lead {lead} mm, {n} passes + {} spring, depth {depth:.3} mm, fixed {rpm:.0} rev/min", p.spring_passes));
+    note(
+        &mut warnings,
+        format!(
+            "pitch {pitch} mm x {starts} start(s): lead {lead} mm, {n} passes + {} spring, depth {depth:.3} mm, fixed {rpm:.0} rev/min",
+            p.spring_passes
+        ),
+    );
     let length = p.length;
     Ok(plan_of(pen, cut, warnings, depth, levels, runs, length))
 }

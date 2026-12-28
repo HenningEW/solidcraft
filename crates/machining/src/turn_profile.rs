@@ -26,10 +26,20 @@ const AXIAL: f64 = 1e-6;
 /// One piece of a face's section by the plane, as the kernel gives it, in `(r, z)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Section {
-    Line { a: [f64; 2], b: [f64; 2] },
+    Line {
+        a: [f64; 2],
+        b: [f64; 2],
+    },
     /// Counter-clockwise from `start` to `end` about `centre`; the same point twice is a whole circle.
-    Arc { centre: [f64; 2], start: [f64; 2], end: [f64; 2] },
-    Circle { centre: [f64; 2], radius: f64 },
+    Arc {
+        centre: [f64; 2],
+        start: [f64; 2],
+        end: [f64; 2],
+    },
+    Circle {
+        centre: [f64; 2],
+        radius: f64,
+    },
 }
 
 /// What a piece of the profile is.
@@ -266,7 +276,9 @@ fn node(nodes: &mut Vec<Vec2>, p: Vec2) -> usize {
 fn seg_of(piece: Piece, role: Role) -> ProfileSeg {
     let (from, to) = (piece.start(), piece.end());
     match piece {
-        Piece::Line { .. } => ProfileSeg { kind: Kind::Line, role, from: [from.x, from.y], to: [to.x, to.y], centre: None, radius: None, sweep: None },
+        Piece::Line { .. } => {
+            ProfileSeg { kind: Kind::Line, role, from: [from.x, from.y], to: [to.x, to.y], centre: None, radius: None, sweep: None }
+        }
         Piece::Arc { c, r, sweep, .. } => ProfileSeg {
             kind: Kind::Arc,
             role,
@@ -490,7 +502,14 @@ mod tests {
     #[test]
     fn a_tube_is_a_loop_without_the_axis() {
         // Ø30 / Ø20 x 40 from z -40 to 0.
-        let s = [line([-15.0, 0.0], [-10.0, 0.0]), line([10.0, 0.0], [15.0, 0.0]), line([15.0, 0.0], [15.0, -40.0]), line([-15.0, -40.0], [-10.0, -40.0]), line([10.0, -40.0], [15.0, -40.0]), line([10.0, 0.0], [10.0, -40.0])];
+        let s = [
+            line([-15.0, 0.0], [-10.0, 0.0]),
+            line([10.0, 0.0], [15.0, 0.0]),
+            line([15.0, 0.0], [15.0, -40.0]),
+            line([-15.0, -40.0], [-10.0, -40.0]),
+            line([10.0, -40.0], [15.0, -40.0]),
+            line([10.0, 0.0], [10.0, -40.0]),
+        ];
         let l = loops(&s, &|_| false).unwrap();
         assert_eq!(l.len(), 1);
         assert!(l[0].iter().all(|g| g.role != Role::Axis));

@@ -12,8 +12,8 @@
 use std::collections::HashMap;
 
 use cad_values::Vec3;
-use solidcraft_engine::geom::Vec3Geom;
 use solidcraft_engine::Sel;
+use solidcraft_engine::geom::Vec3Geom;
 
 use crate::SolveApp;
 use crate::dialogs::Kind;
@@ -192,7 +192,8 @@ fn edges_for(app: &SolveApp, sel: &Sel, last: Option<&Sel>, shift: bool, ctrl: b
         let all_in = !sels.is_empty() && sels.iter().all(|s| already.iter().any(|x| crate::selection::same_item(x, s)));
         return Some((sels, !all_in));
     }
-    if shift && let Some(Sel::Edge { body: last_body, index: from, .. }) = last
+    if shift
+        && let Some(Sel::Edge { body: last_body, index: from, .. }) = last
         && last_body == body
     {
         let face = face_for(app, body, *index, axis, Some(*from))?;
@@ -299,7 +300,9 @@ mod tests {
 
     #[test]
     fn a_single_closed_edge_is_its_own_ring() {
-        let circle: Vec<Vec3> = (0..=16).map(|k| Vec3::new((k as f64 * std::f64::consts::TAU / 16.0).cos(), (k as f64 * std::f64::consts::TAU / 16.0).sin(), 0.0)).collect();
+        let circle: Vec<Vec3> = (0..=16)
+            .map(|k| Vec3::new((k as f64 * std::f64::consts::TAU / 16.0).cos(), (k as f64 * std::f64::consts::TAU / 16.0).sin(), 0.0))
+            .collect();
         let pieces = vec![Piece::of(7, &circle).unwrap()];
         let (order, closed) = ring_of(&pieces, 7);
         assert_eq!(order.len(), 1);

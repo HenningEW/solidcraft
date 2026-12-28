@@ -147,11 +147,16 @@ impl CamTurnSection {
     /// The structure of a section (the numbers are checked when they are evaluated).
     pub fn validate(&self, i: usize, direction_allowed: bool) -> Result<()> {
         let bad = |what: &str| Err(DocError::Invalid(format!("section {}: {what}", i + 1)));
-        let n = u8::from(self.from.is_some() || self.to.is_some()) + u8::from(self.piece_from.is_some() || self.piece_to.is_some()) + u8::from(self.angle_from.is_some() || self.angle_to.is_some());
+        let n = u8::from(self.from.is_some() || self.to.is_some())
+            + u8::from(self.piece_from.is_some() || self.piece_to.is_some())
+            + u8::from(self.angle_from.is_some() || self.angle_to.is_some());
         if n != 1 {
             return bad("name the stretch by lengths, by pieces or by angles (exactly one way)");
         }
-        if (self.from.is_some() != self.to.is_some()) || (self.piece_from.is_some() != self.piece_to.is_some()) || (self.angle_from.is_some() != self.angle_to.is_some()) {
+        if (self.from.is_some() != self.to.is_some())
+            || (self.piece_from.is_some() != self.piece_to.is_some())
+            || (self.angle_from.is_some() != self.angle_to.is_some())
+        {
             return bad("give both ends of the stretch");
         }
         if self.direction.is_none() && self.feed.is_none() {
@@ -458,7 +463,15 @@ pub struct CamTurnDrillParams {
 impl CamTurnDrillParams {
     pub fn validate(&self) -> Result<()> {
         check(&self.depth, "depth")?;
-        for (e, label) in [(&self.z, "z"), (&self.peck, "peck"), (&self.chip_retract, "chip retract"), (&self.dwell, "dwell"), (&self.feed, "feed"), (&self.speed, "speed"), (&self.clearance, "clearance")] {
+        for (e, label) in [
+            (&self.z, "z"),
+            (&self.peck, "peck"),
+            (&self.chip_retract, "chip retract"),
+            (&self.dwell, "dwell"),
+            (&self.feed, "feed"),
+            (&self.speed, "speed"),
+            (&self.clearance, "clearance"),
+        ] {
             check_opt(e, label)?;
         }
         Ok(())
@@ -528,7 +541,17 @@ fn de_expr_len<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Expr, D::
 impl CamTurnThreadParams {
     pub fn validate(&self) -> Result<()> {
         check(&self.length, "length")?;
-        for (e, label) in [(&self.diameter, "diameter"), (&self.pitch, "pitch"), (&self.z, "z"), (&self.depth, "depth"), (&self.flank_reserve, "flank reserve"), (&self.run_in, "run-in"), (&self.run_out, "run-out"), (&self.rpm, "rpm"), (&self.clearance, "clearance")] {
+        for (e, label) in [
+            (&self.diameter, "diameter"),
+            (&self.pitch, "pitch"),
+            (&self.z, "z"),
+            (&self.depth, "depth"),
+            (&self.flank_reserve, "flank reserve"),
+            (&self.run_in, "run-in"),
+            (&self.run_out, "run-out"),
+            (&self.rpm, "rpm"),
+            (&self.clearance, "clearance"),
+        ] {
             check_opt(e, label)?;
         }
         if self.starts > 8 || self.passes > 200 || self.spring_passes.is_some_and(|n| n > 20) {
@@ -609,7 +632,9 @@ pub enum CamDrivenShape {
         #[serde(default, deserialize_with = "de_opt_expr", skip_serializing_if = "Option::is_none")]
         angle: Option<Expr>,
     },
-    Polygon { corners: Vec<CamFacePoint> },
+    Polygon {
+        corners: Vec<CamFacePoint>,
+    },
 }
 
 /// The most places (holes, corners, line points) one driven operation holds.

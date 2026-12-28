@@ -464,7 +464,9 @@ pub fn for_operation(app: &SolveApp, setup: Option<&str>, name: &str) -> Result<
         c.chosen = 0;
     }
     let params = match op {
-        CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => serde_json::to_value(params),
+        CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => {
+            serde_json::to_value(params)
+        }
         CamOperation::TurnGroove { params, .. } => serde_json::to_value(params),
         CamOperation::TurnPart { params, .. } => serde_json::to_value(params),
         CamOperation::TurnDrill { params, .. } => serde_json::to_value(params),
@@ -534,8 +536,22 @@ pub fn command(c: &Turn) -> &'static str {
 /// The tab strip, the first thing the window shows. The window has no picks.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<Range<usize>> {
     let Kind::ManufactureTurn(c) = &mut d.kind else { return Vec::new() };
-    let labels = [tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
-    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &crate::dialogs_manufacture::TAB_TARGETS[..labels.len()], icons: &crate::dialogs_manufacture::TAB_ICONS[..labels.len()], selected: &mut c.tab })]);
+    let labels = [
+        tr!(app, "manufacture.tab.tool"),
+        tr!(app, "manufacture.tab.geometry"),
+        tr!(app, "manufacture.tab.heights"),
+        tr!(app, "manufacture.tab.steps"),
+        tr!(app, "manufacture.tab.options"),
+    ];
+    host.show([Field::control(
+        "manufacture_tabs",
+        Control::Tabs {
+            labels: &labels,
+            targets: &crate::dialogs_manufacture::TAB_TARGETS[..labels.len()],
+            icons: &crate::dialogs_manufacture::TAB_ICONS[..labels.len()],
+            selected: &mut c.tab,
+        },
+    )]);
     Vec::new()
 }
 
@@ -649,7 +665,10 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool {
     if let Some((css, limit)) = machine_info(app, c) {
         let mode = if css { tr!(app, "manufacture.turn.css_on") } else { tr!(app, "manufacture.turn.css_off") };
         let limit = limit.map_or_else(|| tr!(app, "manufacture.turn.no_limit").to_owned(), |l| format!("{l:.0} rev/min"));
-        host.show([Field::value("manufacture_turn_css", tr!(app, "manufacture.turn.spindle_mode"), mode), Field::value("manufacture_turn_machine_limit", tr!(app, "manufacture.turn.machine_limit"), &limit)]);
+        host.show([
+            Field::value("manufacture_turn_css", tr!(app, "manufacture.turn.spindle_mode"), mode),
+            Field::value("manufacture_turn_machine_limit", tr!(app, "manufacture.turn.machine_limit"), &limit),
+        ]);
     }
     let machine = app.session.doc.machining.setup(&c.setup).and_then(|s| s.machine.clone());
     entered |= coolant_rows(app, host, machine.as_deref(), &mut c.coolant);
@@ -660,11 +679,13 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool
     let mut entered = false;
     if c.kind.has_side() {
         let sides = [tr!(app, "manufacture.turn.outside"), tr!(app, "manufacture.turn.inside")];
-        entered |= host.show([Field::binary("manufacture_turn_side", tr!(app, "manufacture.turn.side"), &mut c.inside, sides).with_help(tr!(app, "manufacture.turn.side_help"))]);
+        entered |= host.show([Field::binary("manufacture_turn_side", tr!(app, "manufacture.turn.side"), &mut c.inside, sides)
+            .with_help(tr!(app, "manufacture.turn.side_help"))]);
     }
     if c.kind.follows_contour() {
         let directions = [tr!(app, "manufacture.turn.forward"), tr!(app, "manufacture.turn.backward")];
-        entered |= host.show([Field::binary("manufacture_turn_direction", tr!(app, "manufacture.turn.direction"), &mut c.backward, directions).with_help(tr!(app, "manufacture.turn.direction_help"))]);
+        entered |= host.show([Field::binary("manufacture_turn_direction", tr!(app, "manufacture.turn.direction"), &mut c.backward, directions)
+            .with_help(tr!(app, "manufacture.turn.direction_help"))]);
         let all = tr!(app, "manufacture.turn.whole_contour");
         entered |= host.show([
             Field::expr("manufacture_turn_contour_from", tr!(app, "manufacture.turn.contour_from"), &mut c.contour_from, all),
@@ -713,7 +734,8 @@ fn section_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
     let feeds = [tr!(app, "manufacture.turn.as_operation"), tr!(app, "manufacture.turn.feed_absolute"), tr!(app, "manufacture.turn.feed_percent")];
     let mut remove = None;
     for (i, sec) in c.sections.iter_mut().enumerate() {
-        let ids: Vec<String> = ["range", "from", "to", "direction", "feed_mode", "feed", "actions"].iter().map(|k| format!("manufacture_turn_section{i}_{k}")).collect();
+        let ids: Vec<String> =
+            ["range", "from", "to", "direction", "feed_mode", "feed", "actions"].iter().map(|k| format!("manufacture_turn_section{i}_{k}")).collect();
         let title = tr!(app, "manufacture.turn.section", number = &(i + 1).to_string()).to_owned();
         let unit = ["mm", "", "deg"][sec.range.min(2)];
         let mut drop_it = false;
@@ -730,7 +752,10 @@ fn section_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
         if show_feed {
             fields.push(Field::expr(&ids[5], tr!(app, "manufacture.turn.section_feed_value"), &mut sec.feed, if absolute { "mm/rev" } else { "%" }));
         }
-        fields.push(Field::control(&target, Control::Actions { buttons: vec![(&target, tr!(app, "manufacture.turn.remove_section"), true, &mut drop_it)] }));
+        fields.push(Field::control(
+            &target,
+            Control::Actions { buttons: vec![(&target, tr!(app, "manufacture.turn.remove_section"), true, &mut drop_it)] },
+        ));
         entered |= host.show(fields);
         if drop_it {
             remove = Some(i);
@@ -740,7 +765,12 @@ fn section_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
         c.sections.remove(i);
     }
     let mut add = false;
-    host.show([Field::control("manufacture_turn_section_add", Control::Actions { buttons: vec![("manufacture:turn:section:add", tr!(app, "manufacture.turn.add_section"), c.sections.len() < 64, &mut add)] })]);
+    host.show([Field::control(
+        "manufacture_turn_section_add",
+        Control::Actions {
+            buttons: vec![("manufacture:turn:section:add", tr!(app, "manufacture.turn.add_section"), c.sections.len() < 64, &mut add)],
+        },
+    )]);
     if add {
         c.sections.push(SectionUi::new());
     }
@@ -762,14 +792,25 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Turn) -> bool 
         TurnKind::Face | TurnKind::Rough | TurnKind::Finish => {
             if c.kind == TurnKind::Rough {
                 let strategies = [tr!(app, "manufacture.turn.longitudinal"), tr!(app, "manufacture.turn.contour_parallel")];
-                entered |= host.show([Field::choice("manufacture_turn_strategy", tr!(app, "manufacture.turn.strategy"), &mut c.strategy, &strategies)]);
+                entered |=
+                    host.show([Field::choice("manufacture_turn_strategy", tr!(app, "manufacture.turn.strategy"), &mut c.strategy, &strategies)]);
             }
-            let reliefs = [tr!(app, "manufacture.turn.relief_ignore"), tr!(app, "manufacture.turn.relief_follow"), tr!(app, "manufacture.turn.relief_offset_mode")];
-            entered |= host.show([Field::choice("manufacture_turn_relief", tr!(app, "manufacture.turn.relief"), &mut c.relief, &reliefs).with_help(tr!(app, "manufacture.turn.relief_help"))]);
+            let reliefs = [
+                tr!(app, "manufacture.turn.relief_ignore"),
+                tr!(app, "manufacture.turn.relief_follow"),
+                tr!(app, "manufacture.turn.relief_offset_mode"),
+            ];
+            entered |= host.show([Field::choice("manufacture_turn_relief", tr!(app, "manufacture.turn.relief"), &mut c.relief, &reliefs)
+                .with_help(tr!(app, "manufacture.turn.relief_help"))]);
             if c.relief == 2 {
                 entered |= number_rows(app, host, c, table(c.kind, OPTIONS));
             }
-            let kinds = [tr!(app, "manufacture.turn.lead_auto"), tr!(app, "manufacture.turn.lead_none"), tr!(app, "manufacture.turn.lead_arc"), tr!(app, "manufacture.turn.lead_line")];
+            let kinds = [
+                tr!(app, "manufacture.turn.lead_auto"),
+                tr!(app, "manufacture.turn.lead_none"),
+                tr!(app, "manufacture.turn.lead_arc"),
+                tr!(app, "manufacture.turn.lead_line"),
+            ];
             let automatic = tr!(app, "manufacture.automatic");
             entered |= host.show([
                 Field::choice("manufacture_turn_lead_in", tr!(app, "manufacture.turn.lead_in"), &mut c.lead_in.kind, &kinds),
@@ -812,7 +853,9 @@ pub(crate) fn convert(app: &SolveApp, r: &Row, text: &str) -> Result<Value, Stri
         Vk::Angle => json!(crate::length_input::expression(doc, &t, ValueKind::Angle)),
         Vk::Plain => json!(t),
         Vk::Count => {
-            let n = number(&t).filter(|n| n.fract() == 0.0 && (0.0..=1000.0).contains(n)).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(r.label)).to_owned())?;
+            let n = number(&t)
+                .filter(|n| n.fract() == 0.0 && (0.0..=1000.0).contains(n))
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(r.label)).to_owned())?;
             json!(n as u32)
         }
     })
@@ -835,7 +878,10 @@ pub(crate) fn write_rows(app: &SolveApp, values: &BTreeMap<&'static str, String>
 
 /// A whole number of a contour piece.
 fn piece(app: &SolveApp, text: &str) -> Result<u32, String> {
-    number(text).filter(|n| n.fract() == 0.0 && (0.0..=1.0e6).contains(n)).map(|n| n as u32).ok_or_else(|| tr!(app, "manufacture.turn.piece_number").to_owned())
+    number(text)
+        .filter(|n| n.fract() == 0.0 && (0.0..=1.0e6).contains(n))
+        .map(|n| n as u32)
+        .ok_or_else(|| tr!(app, "manufacture.turn.piece_number").to_owned())
 }
 
 /// The pieces of the contour as `[first, last]`; both empty: none.
@@ -992,12 +1038,18 @@ mod tests {
             ("sketch.line", json!({"points": [[0, 0], [12.5, 0], [12.5, -20], [20, -20], [20, -50], [0, -50]], "closed": true})),
             ("sketch.finish", json!({})),
             ("solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"})),
-            ("machining.machines.save", json!({"id": "lathe-t", "name": "Lathe T", "post": "haas-lathe", "technologies": {"turning": true},
-                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}})),
+            (
+                "machining.machines.save",
+                json!({"id": "lathe-t", "name": "Lathe T", "post": "haas-lathe", "technologies": {"turning": true},
+                "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "driven_tools": true, "c_axis": true, "turrets": 1, "stations_per_turret": 12}}),
+            ),
         ] {
             h.app.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
-        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"].as_array().and_then(|l| l.iter().find(|m| m["id"] == "lathe-t").cloned()).expect("the saved lathe is listed");
+        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"]
+            .as_array()
+            .and_then(|l| l.iter().find(|m| m["id"] == "lathe-t").cloned())
+            .expect("the saved lathe is listed");
         h.app.manufacture.machines = vec![machine];
         h.app
             .run(
@@ -1014,12 +1066,32 @@ mod tests {
             t
         };
         h.app.manufacture.library = vec![
-            tool(1, "turning_tool", json!({"cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93, "shank_width": 20, "shank_height": 20}}})),
-            tool(2, "grooving_tool", json!({"cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.2}, "groove_width": 3.0, "holder": {"style": "blade"}}})),
-            tool(3, "parting_tool", json!({"cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}})),
+            tool(
+                1,
+                "turning_tool",
+                json!({"cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93, "shank_width": 20, "shank_height": 20}}}),
+            ),
+            tool(
+                2,
+                "grooving_tool",
+                json!({"cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.2}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+            ),
+            tool(
+                3,
+                "parting_tool",
+                json!({"cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+            ),
             tool(4, "drill", json!({"diameter": 8, "flute_length": 40, "flutes": 2, "cutting_speed": 30, "feed_per_tooth": 0.04})),
-            tool(5, "thread_turning_tool", json!({"cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}})),
-            tool(6, "drill", json!({"diameter": 6, "flute_length": 30, "flutes": 2, "cutting_speed": 40, "feed_per_tooth": 0.05, "spindle_rpm": 2000, "feed": 200, "driven": true})),
+            tool(
+                5,
+                "thread_turning_tool",
+                json!({"cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}}),
+            ),
+            tool(
+                6,
+                "drill",
+                json!({"diameter": 6, "flute_length": 30, "flutes": 2, "cutting_speed": 40, "feed_per_tooth": 0.05, "spindle_rpm": 2000, "feed": 200, "driven": true}),
+            ),
         ];
     }
 
@@ -1052,11 +1124,18 @@ mod tests {
         lathe(&mut h);
         let c = open(&h, "ui.manufacture.op.turn_rough");
         assert_eq!((c.relief, c.values["relief_offset"].as_str(), c.inside, c.backward, c.setup.as_str()), (2, "3 deg", false, false, "Turn"));
-        assert_eq!(c.tools.iter().map(|t| t.number()).collect::<Vec<_>>(), [1], "only a turning tool faces, roughs and finishes: the command refuses grooving, parting and thread tools");
+        assert_eq!(
+            c.tools.iter().map(|t| t.number()).collect::<Vec<_>>(),
+            [1],
+            "only a turning tool faces, roughs and finishes: the command refuses grooving, parting and thread tools"
+        );
         let made = commands(&h.app, &c, &[]).unwrap();
         assert_eq!(made.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["machining.tool.define", "machining.turn.rough"]);
         let p = &made[1].1;
-        assert_eq!((p["relief"].as_str(), p["relief_offset"].as_str(), p["side"].as_str(), p["direction"].as_str(), p["strategy"].as_str()), (Some("follow_offset"), Some("3 deg"), Some("outside"), Some("forward"), Some("longitudinal")));
+        assert_eq!(
+            (p["relief"].as_str(), p["relief_offset"].as_str(), p["side"].as_str(), p["direction"].as_str(), p["strategy"].as_str()),
+            (Some("follow_offset"), Some("3 deg"), Some("outside"), Some("forward"), Some("longitudinal"))
+        );
         assert!(p.get("depth").is_none() && p.get("feed").is_none() && p.get("speed").is_none(), "empty fields are left to the planner: {p}");
         for (id, params) in made {
             h.app.run(&id, params).unwrap();
@@ -1095,8 +1174,15 @@ mod tests {
         let stored = h.app.session.doc.machining.setup("Turn").unwrap().operations.iter().find(|o| o.name() == c.name).cloned().unwrap();
         let CamOperation::TurnRough { params, tool, .. } = &stored else { panic!("{stored:?}") };
         assert_eq!(*tool, 1);
-        assert_eq!((params.relief, params.strategy, params.side, params.direction), (CamTurnRelief::Follow, CamTurnStrategy::ContourParallel, CamTurnSide::Outside, CamTurnDirection::Forward));
-        assert_eq!((params.depth.as_ref().map(|e| e.as_str()), params.rpm_limit.as_ref().map(|e| e.as_str()), params.allowance.as_ref().map(|e| e.as_str())), (Some("ap"), Some("2500"), Some("0.5")), "a bare number stays bare in a design in millimetres");
+        assert_eq!(
+            (params.relief, params.strategy, params.side, params.direction),
+            (CamTurnRelief::Follow, CamTurnStrategy::ContourParallel, CamTurnSide::Outside, CamTurnDirection::Forward)
+        );
+        assert_eq!(
+            (params.depth.as_ref().map(|e| e.as_str()), params.rpm_limit.as_ref().map(|e| e.as_str()), params.allowance.as_ref().map(|e| e.as_str())),
+            (Some("ap"), Some("2500"), Some("0.5")),
+            "a bare number stays bare in a design in millimetres"
+        );
         assert_eq!((params.lead_in.kind, params.lead_out.kind), (CamTurnLeadKind::Line, CamTurnLeadKind::None));
         assert_eq!(params.sections.len(), 2);
         let (again, _) = for_operation(&h.app, Some("Turn"), &c.name).unwrap();
@@ -1158,7 +1244,8 @@ mod tests {
         d.values.insert("dwell", "0.5".into());
         roundtrip(&mut h, d);
         let mut t = open(&h, "ui.manufacture.op.turn_thread");
-        for (k, v) in [("diameter", "25"), ("pitch", "1.5"), ("z", "-1"), ("length", "15"), ("passes", "7"), ("spring_passes", "2"), ("starts", "1")] {
+        for (k, v) in [("diameter", "25"), ("pitch", "1.5"), ("z", "-1"), ("length", "15"), ("passes", "7"), ("spring_passes", "2"), ("starts", "1")]
+        {
             t.values.insert(k, v.into());
         }
         t.infeed = 1;
@@ -1272,7 +1359,10 @@ mod tests {
         let mut h = Harness::new();
         lathe(&mut h);
         h.app.run("machining.machines.save", json!({"id": "mill-c", "name": "Mill C"})).unwrap();
-        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"].as_array().and_then(|l| l.iter().find(|m| m["id"] == "mill-c").cloned()).expect("listed");
+        let machine = h.app.run("machining.machines.list", json!({})).unwrap()["machines"]
+            .as_array()
+            .and_then(|l| l.iter().find(|m| m["id"] == "mill-c").cloned())
+            .expect("listed");
         h.app.manufacture.machines.push(machine);
         h.app.run("machining.setup", json!({"name": "Mill", "machine": "mill-c"})).unwrap();
         h.app.run("machining.setup", json!({"name": "Turn 2", "machine": "lathe-t", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 20, "round_up": 0}})).unwrap();

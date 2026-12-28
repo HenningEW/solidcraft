@@ -11,7 +11,9 @@
 
 use cad_values::Vec3;
 use serde_json::{Value, json};
-use solidcraft_doc::machining::{CamApproach, CamOperation, CamOrientation, CamOrientationSource, CamOutput, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem};
+use solidcraft_doc::machining::{
+    CamApproach, CamOperation, CamOrientation, CamOrientationSource, CamOutput, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem,
+};
 use solidcraft_machining::kinematics as kin;
 use solidcraft_machining::{Machine, Orientation, PathOutput};
 
@@ -41,14 +43,21 @@ fn eval_deg(s: &Session, e: &solidcraft_doc::Expr, key: &str) -> std::result::Re
 fn machine_with_axes(setup: &CamSetup) -> std::result::Result<Machine, String> {
     let machine = for_setup(setup).ok_or("a tilted operation needs a machine with rotary axes: choose one in the setup")?;
     if !machine.rotary.can_tilt() {
-        return Err(format!("machine `{}` has no rotary axes set up for a tilted plane: tick 3+2 or the 4th axis and describe the axes in the machine window", machine.name));
+        return Err(format!(
+            "machine `{}` has no rotary axes set up for a tilted plane: tick 3+2 or the 4th axis and describe the axes in the machine window",
+            machine.name
+        ));
     }
     Ok(machine)
 }
 
 /// A direction in model coordinates as the setup's own work coordinates.
 pub(super) fn to_setup(frame: &WorkFrame, n: Vec3) -> [f64; 3] {
-    [n.x * frame.x.x + n.y * frame.x.y + n.z * frame.x.z, n.x * frame.y.x + n.y * frame.y.y + n.z * frame.y.z, n.x * frame.z.x + n.y * frame.z.y + n.z * frame.z.z]
+    [
+        n.x * frame.x.x + n.y * frame.x.y + n.z * frame.x.z,
+        n.x * frame.y.x + n.y * frame.y.y + n.z * frame.y.z,
+        n.x * frame.z.x + n.y * frame.z.y + n.z * frame.z.z,
+    ]
 }
 
 /// The angles (degrees, in the machine's axis order) and what to tell about them.
@@ -159,7 +168,11 @@ pub(super) fn plan_in(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::
 }
 
 /// [`plan_in`] for an orientation `own` that is not in an operation yet: the operation's, else the setup's default.
-pub(super) fn plan_with(s: &Session, setup: &CamSetup, own: Option<&CamOrientation>) -> std::result::Result<Option<(CamSetup, Orientation, Vec<String>)>, String> {
+pub(super) fn plan_with(
+    s: &Session,
+    setup: &CamSetup,
+    own: Option<&CamOrientation>,
+) -> std::result::Result<Option<(CamSetup, Orientation, Vec<String>)>, String> {
     // A lathe with driven tools: every milling operation works in a plane of the workpiece (the end face unless it says
     // otherwise), also the one without an orientation, so this never returns `None` there and `output: polar` is not lost.
     if super::machining_mill_turn::applies(setup).is_some() {
@@ -210,13 +223,19 @@ pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> 
         None | Some(Value::Null) => {}
         Some(Value::Object(a)) => {
             for (axis, value) in a {
-                out.angles.push(solidcraft_doc::machining::CamAxisAngle { axis: axis.to_ascii_uppercase(), angle: angle(&format!("angle {axis}"), value)? });
+                out.angles.push(solidcraft_doc::machining::CamAxisAngle {
+                    axis: axis.to_ascii_uppercase(),
+                    angle: angle(&format!("angle {axis}"), value)?,
+                });
             }
         }
         Some(Value::Array(list)) => {
             for item in list {
                 let axis = str_(item, "axis").ok_or_else(|| bad(cmd, "an angle needs `axis`"))?;
-                out.angles.push(solidcraft_doc::machining::CamAxisAngle { axis: axis.to_ascii_uppercase(), angle: angle("angle", item.get("angle").unwrap_or(&Value::Null))? });
+                out.angles.push(solidcraft_doc::machining::CamAxisAngle {
+                    axis: axis.to_ascii_uppercase(),
+                    angle: angle("angle", item.get("angle").unwrap_or(&Value::Null))?,
+                });
             }
         }
         Some(_) => return Err(bad(cmd, "`orientation.angles` must be {A: degrees, …} or [{axis, angle}]")),
@@ -301,13 +320,15 @@ fn face_orientation(s: &Session, p: &Value) -> Result<Value> {
         }
     }
     let found = kin::solve_fixed(&machine.rotary.chain(), in_setup, &fixed).map_err(|e| bad(cmd, e.to_string()))?;
-    reply["solutions"] = json!(found
-        .iter()
-        .map(|f| json!({
-            "angles": names.iter().zip(&f.angles).map(|(n, a)| json!({"axis": n, "degrees": a})).collect::<Vec<_>>(),
-            "within_limits": f.within_limits, "singular": f.singular,
-        }))
-        .collect::<Vec<_>>());
+    reply["solutions"] = json!(
+        found
+            .iter()
+            .map(|f| json!({
+                "angles": names.iter().zip(&f.angles).map(|(n, a)| json!({"axis": n, "degrees": a})).collect::<Vec<_>>(),
+                "within_limits": f.within_limits, "singular": f.singular,
+            }))
+            .collect::<Vec<_>>()
+    );
     if found.is_empty() {
         reply["note"] = json!("the rotary axes cannot turn the tool to that face");
     }
@@ -339,14 +360,22 @@ mod tests {
     fn mill() -> Session {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
-        run(&mut s, "machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 1}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 1}),
+        );
         // The machine list is the test run's own (never the user's).
         run(
             &mut s,
             "machining.machines.save",
             json!({"id": "mini", "name": "Minimill", "post": "linuxcnc", "rotary": {"positioned": true, "fourth": true, "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120, "max": 120}]}}),
         );
-        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Top", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}),
+        );
         s
     }
 
@@ -390,7 +419,11 @@ mod tests {
                 {"name": "A", "direction": [1, 0, 0], "kind": "table", "offset": [0, 0, -20]},
                 {"name": "B", "direction": "y", "kind": "head"}]}}),
         );
-        run(&mut s, "machining.setup", json!({"name": "Tri", "machine": "tri", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Tri", "machine": "tri", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}),
+        );
         let at = json!({"setup": "Tri", "body": "Block", "at": [20, 30, 5]});
         assert!(s.execute("machining.orientation.from_face", &at).is_err(), "three free axes cannot be solved");
         let mut held = at.clone();
@@ -398,15 +431,28 @@ mod tests {
         let r = run(&mut s, "machining.orientation.from_face", held);
         let sols = r["solutions"].as_array().unwrap();
         assert_eq!(sols.len(), 2, "{r}");
-        let angle = |sol: &Value, axis: &str| sol["angles"].as_array().unwrap().iter().find(|a| a["axis"] == axis).unwrap()["degrees"].as_f64().unwrap();
+        let angle =
+            |sol: &Value, axis: &str| sol["angles"].as_array().unwrap().iter().find(|a| a["axis"] == axis).unwrap()["degrees"].as_f64().unwrap();
         assert!(angle(&sols[0], "C").abs() < 1e-9 && (angle(&sols[0], "A") + 90.0).abs() < 1e-9 && angle(&sols[0], "B").abs() < 1e-9, "{r}");
         assert!((angle(&sols[1], "A") - 90.0).abs() < 1e-9 && (angle(&sols[1], "B").abs() - 180.0).abs() < 1e-9, "{r}");
         let mut bad = at.clone();
         bad["fixed"] = json!({"Q": 1});
         assert!(s.execute("machining.orientation.from_face", &bad).is_err());
         // An axis name the post would take for something else is refused when the machine is saved.
-        assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "X", "direction": "x"}]}})).is_err());
-        assert!(s.execute("machining.machines.save", &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "A", "direction": [0, 0, 0]}]}})).is_err());
+        assert!(
+            s.execute(
+                "machining.machines.save",
+                &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "X", "direction": "x"}]}})
+            )
+            .is_err()
+        );
+        assert!(
+            s.execute(
+                "machining.machines.save",
+                &json!({"id": "bad", "name": "Bad", "rotary": {"positioned": true, "axes": [{"name": "A", "direction": [0, 0, 0]}]}})
+            )
+            .is_err()
+        );
     }
 
     /// Polar output (X/C) is a field of the operation's orientation: refused for a machine that cannot do it, kept for one
@@ -416,18 +462,30 @@ mod tests {
     fn polar_output_needs_a_machine_that_can_and_is_kept_with_the_operation() {
         let mut s = mill();
         let outer = json!([[2, 2], [38, 2], [38, 8], [2, 8]]);
-        let op = |s: &mut Session, setup: &str, name: &str, orientation: Value| s.execute("machining.op.contour", &json!({"setup": setup, "name": name, "tool": 1, "outer": outer, "side": "on", "bottom": -1, "stepdown": 1, "orientation": orientation}));
+        let op = |s: &mut Session, setup: &str, name: &str, orientation: Value| {
+            s.execute("machining.op.contour", &json!({"setup": setup, "name": name, "tool": 1, "outer": outer, "side": "on", "bottom": -1, "stepdown": 1, "orientation": orientation}))
+        };
         let err = op(&mut s, "Top", "P", json!({"angles": {"A": -90}, "output": "polar"})).unwrap_err().to_string();
         assert!(err.contains("polar"), "{err}");
-        assert!(op(&mut s, "Top", "U", json!({"source": "untilted", "output": "polar"})).is_err(), "upright polar is refused too on a machine that cannot");
+        assert!(
+            op(&mut s, "Top", "U", json!({"source": "untilted", "output": "polar"})).is_err(),
+            "upright polar is refused too on a machine that cannot"
+        );
         run(
             &mut s,
             "machining.machines.save",
             json!({"id": "turnmill", "name": "Turnmill", "post": "linuxcnc", "rotary": {"positioned": true, "fourth": true, "polar": true, "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120, "max": 120}]}}),
         );
-        run(&mut s, "machining.setup", json!({"name": "Pol", "machine": "turnmill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Pol", "machine": "turnmill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}),
+        );
         let r = op(&mut s, "Pol", "P", json!({"angles": {"A": -90}, "output": "polar"})).unwrap();
-        assert!(r.to_string().contains("polar output") && r.to_string().contains("lathe with driven tools"), "the planner says where the conversion is made: {r}");
+        assert!(
+            r.to_string().contains("polar output") && r.to_string().contains("lathe with driven tools"),
+            "the planner says where the conversion is made: {r}"
+        );
         assert!(op(&mut s, "Pol", "U", json!({"source": "untilted", "output": "polar"})).is_ok());
         let saved = serde_json::to_value(s.doc.machining.setup("Pol").unwrap()).unwrap();
         assert!(saved.to_string().contains("\"output\":\"polar\""), "{saved}");
@@ -441,18 +499,27 @@ mod tests {
         let mut s = mill();
         // In the tilted plane the +Y face is the stock's top at z 30 (the part is 10 deep there, y 0 to 10): 1 mm into it.
         let outline = json!([[2, 2], [38, 2], [38, 8], [2, 8]]);
-        run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1}),
+        );
         let reply = run(
             &mut s,
             "machining.op.contour",
             json!({"setup": "Top", "name": "Side", "tool": 1, "outer": outline, "side": "on", "top": 30, "bottom": 29, "clearance": 40, "retract": 35, "stepdown": 1, "orientation": {"face": {"body": "Block", "at": [20, 30, 5]}}}),
         );
         assert!(reply["error"].is_null(), "{reply}");
-        run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright again", "tool": 1, "outer": [[4, 4], [36, 4], [36, 26], [4, 26]], "side": "on", "bottom": -2, "stepdown": 1}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Upright again", "tool": 1, "outer": [[4, 4], [36, 4], [36, 26], [4, 26]], "side": "on", "bottom": -2, "stepdown": 1}),
+        );
         let posted = run(&mut s, "machining.post", json!({"setup": "Top", "posts_dir": POSTS}));
         let code = posted["code"].as_str().unwrap();
         let all = lines(code);
-        let angle_lines: Vec<usize> = all.iter().enumerate().filter(|(_, l)| l.starts_with("G0 A") || l.starts_with("G0 A-")).map(|(i, _)| i).collect();
+        let angle_lines: Vec<usize> =
+            all.iter().enumerate().filter(|(_, l)| l.starts_with("G0 A") || l.starts_with("G0 A-")).map(|(i, _)| i).collect();
         assert_eq!(angle_lines.len(), 2, "A turns once and returns once:\n{code}");
         assert!(all[angle_lines[0]].contains("A-90"), "{code}");
         assert!(all[angle_lines[1]].contains("A0"), "{code}");
@@ -460,7 +527,12 @@ mod tests {
             assert!(all[i - 1].contains("G53"), "retract before turning the table:\n{code}");
         }
         // Nothing before the first turn mentions an angle word: the upright operation is unchanged.
-        assert!(!all[..angle_lines[0]].iter().any(|l| l.split_whitespace().any(|w| w.starts_with('A') && w.len() > 1 && w[1..].chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.'))), "{code}");
+        assert!(
+            !all[..angle_lines[0]].iter().any(|l| l
+                .split_whitespace()
+                .any(|w| w.starts_with('A') && w.len() > 1 && w[1..].chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.'))),
+            "{code}"
+        );
         assert_eq!(posted["readback"]["within"], json!(true), "{posted}");
         // The shown toolpath of the tilted operation says how it is tilted and that its material removal is simulated (with the tilted tool axis).
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
@@ -468,8 +540,16 @@ mod tests {
         assert_eq!(shown["operations"][1]["tilt"]["simulated"], json!(true), "{shown}");
         assert!((shown["operations"][1]["tilt"]["angles"][0]["degrees"].as_f64().unwrap() + 90.0).abs() < 1e-9, "{shown}");
         // An upright program through the same machine has no angle words at all.
-        run(&mut s, "machining.setup", json!({"name": "Flat", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
-        run(&mut s, "machining.op.contour", json!({"setup": "Flat", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Flat", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}),
+        );
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Flat", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1}),
+        );
         let flat = run(&mut s, "machining.post", json!({"setup": "Flat", "posts_dir": POSTS}));
         assert!(!flat["code"].as_str().unwrap().contains("G53"), "{flat}");
     }
@@ -479,10 +559,22 @@ mod tests {
     #[test]
     fn the_setup_default_is_inherited_overridden_and_the_travel_is_checked() {
         let mut s = mill();
-        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}, "default_orientation": {"angles": {"A": -90}}}));
-        let first = run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Inherits", "tool": 1, "outer": [[2, 2], [38, 2], [38, 8], [2, 8]], "side": "on", "top": 30, "bottom": 29, "clearance": 40, "retract": 35, "stepdown": 1}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Top", "machine": "mini", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}, "default_orientation": {"angles": {"A": -90}}}),
+        );
+        let first = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Inherits", "tool": 1, "outer": [[2, 2], [38, 2], [38, 8], [2, 8]], "side": "on", "top": 30, "bottom": 29, "clearance": 40, "retract": 35, "stepdown": 1}),
+        );
         assert!(first["error"].is_null(), "{first}");
-        run(&mut s, "machining.op.contour", json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1, "orientation": null}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Upright", "tool": 1, "outer": [[2, 2], [38, 2], [38, 28], [2, 28]], "side": "on", "bottom": -1, "stepdown": 1, "orientation": null}),
+        );
         let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
         assert_eq!(shown["operations"][0]["tilt"]["simulated"], json!(true), "{shown}");
         assert!(shown["operations"][1]["tilt"].is_null(), "{shown}");
@@ -523,7 +615,9 @@ mod tests {
             assert!(outcome.is_ok(), "panicked on {bad}");
         }
         for at in [json!([0, 0]), json!("x"), json!([1e300, 0, 0]), json!(null)] {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute("machining.orientation.from_face", &json!({"setup": "Top", "body": "Block", "at": at}))));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                s.execute("machining.orientation.from_face", &json!({"setup": "Top", "body": "Block", "at": at}))
+            }));
             assert!(r.is_ok(), "panicked on {at}");
         }
     }

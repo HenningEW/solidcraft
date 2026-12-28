@@ -16,10 +16,10 @@
 #![forbid(unsafe_code)]
 
 mod auto;
-mod chamfer;
-mod chipfeed;
 mod chain;
+mod chamfer;
 mod check;
+mod chipfeed;
 mod clear;
 mod coolant;
 mod cutting;
@@ -60,52 +60,60 @@ mod stiffness;
 mod thin;
 mod thread;
 mod tool;
+mod trochoid;
 mod turn_drill;
 pub mod turn_driven;
 mod turn_geom;
 pub mod turn_groove;
 mod turn_pen;
-pub mod turn_thread;
-mod turn_relief;
 mod turn_plan;
 pub mod turn_profile;
+mod turn_relief;
+pub mod turn_thread;
 pub mod turn_tool;
 pub mod turning;
-mod trochoid;
 pub mod workholding;
 
 pub use auto::{AutoData, AutoNote, MachineLimits, Typed, rough_data, rough_stepdown};
+pub use chain::{Chain, contour_chains};
+pub use chamfer::{ChamferPlan, chamfer, plan as chamfer_plan};
 pub use check::{verify, verify_linked};
+pub use chipfeed::{ChipFeed, ChipFeeds, MOST_FASTER};
 pub use clear::{ClearParams, Cleared, Strategy, clear};
-pub use dexel::{Band, Collision, DexelError, Dexels, MAX_COLUMNS, SimReport, SurfaceMesh, ToolShape};
-pub use entry::{Entry, EntryKind};
-pub use field::Field;
-pub use rough::{RoughLevel, Roughed, rough};
+pub use coolant::{Coolant, Coolants};
 pub use cutting::{Cutting, chip_thickness, feed_for_chip, feed_for_roughness, roughness_of_feed, solve};
+pub use cycle::{CHIP_RETRACT, Cycle, CycleKind, PECK_CLEARANCE, expand as expand_cycle};
+pub use dexel::{Band, Collision, DexelError, Dexels, MAX_COLUMNS, SimReport, SurfaceMesh, ToolShape};
+pub use drill::{check_tool as check_drill_tool, drill, hole_depth, tip_length, tool_warning as drill_tool_warning};
+pub use entry::{Entry, EntryKind};
+pub use face::face;
+pub use field::Field;
 pub use gcode::{emit, parse, work_offset_code};
 pub use gcode_turn::{Spin, TurnRead, parse_turn};
-pub use limit::{Gate, Limit, ToolPosition, Trimmed, trim as trim_to_limit};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};
-pub use coolant::{Coolant, Coolants};
-pub use machine::{AxisDirection, MACHINES_FORMAT, MAX_MACHINES, LatheCaps, MAX_ROTARY_AXES, MAX_STATIONS, MAX_TURRETS, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_axis_name, valid_key};
+pub use limit::{Gate, Limit, ToolPosition, Trimmed, trim as trim_to_limit};
 pub use load::{LoadReport, deepest_engagement, engagement_for, feed_factor, mean_chip, overload};
+pub use machine::{
+    AxisDirection, LatheCaps, MACHINES_FORMAT, MAX_MACHINES, MAX_ROTARY_AXES, MAX_STATIONS, MAX_TURRETS, Machine, MachineLibrary, RotaryAxis,
+    RotaryCaps, RotaryKind, Technologies, valid_axis_name, valid_key,
+};
 pub use material::{CuttingRange, MATERIALS_FORMAT, MAX_MATERIALS, Material, MaterialGroup, MaterialLibrary, Start, valid_material_id};
 pub use offset::offset_regions;
-pub use chipfeed::{ChipFeed, ChipFeeds, MOST_FASTER};
-pub use chamfer::{ChamferPlan, chamfer, plan as chamfer_plan};
-pub use cycle::{CHIP_RETRACT, Cycle, CycleKind, PECK_CLEARANCE, expand as expand_cycle};
-pub use drill::{check_tool as check_drill_tool, drill, hole_depth, tip_length, tool_warning as drill_tool_warning};
-pub use face::face;
-pub use chain::{Chain, contour_chains};
-pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor_external, minor_internal, teeth_of, thread_mill};
 pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
-pub use params::{AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Lead, LeadKind, PathSide, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy, Feeds, Heights, Linking, PocketParams, Side, SidePasses};
+pub use params::{
+    AdaptiveParams, ChamferParams, Compensation, ContourOptions, ContourParams, Cut, DepthMode, DrillHole, DrillParams, FaceParams, FaceStrategy,
+    Feeds, Heights, Lead, LeadKind, Linking, PathSide, PocketParams, Side, SidePasses,
+};
 pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep, arc_sweep_xz};
-pub use post::{CommentStyle, LathePost, LiveCodes, LineNumbers, Post, RotaryPost, Units};
-pub use program::{OpTechnology, PathOutput, DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, Operation, Orientation, Program, TiltAxis};
+pub use post::{CommentStyle, LathePost, LineNumbers, LiveCodes, Post, RotaryPost, Units};
+pub use program::{
+    DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, OpTechnology, Operation, Orientation, PathOutput, Program, TiltAxis,
+};
 pub use readback::{Readback, allowed_deviation, readback, turn_mismatches};
-pub use thin::{ThinLimits, Thinned, thin_path};
+pub use rough::{RoughLevel, Roughed, rough};
 pub use stiffness::{CORE, MAX_DEFLECTION, ToolMaterial, bending_length, core_moment, deflection, force_limit, stiffness};
+pub use thin::{ThinLimits, Thinned, thin_path};
+pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor_external, minor_internal, teeth_of, thread_mill};
 pub use tool::{CuttingPreset, MAX_PRESETS, Tool, ToolKind};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -137,16 +145,19 @@ pub(crate) fn invalid<T>(why: impl Into<String>) -> Result<T> {
 mod tests;
 
 pub use turn_drill::{DrillKind as TurnDrillKind, DrillParams as TurnDrillParams, DrillRequest as TurnDrillRequest, plan_drill as plan_turn_drill};
-pub use turn_thread::{Infeed as ThreadInfeed, ThreadParams as TurnThreadParams, ThreadRequest as TurnThreadRequest, bore_for as thread_bore, core_of as thread_core, iso_depth as thread_iso_depth, pass_depths as thread_pass_depths, plan_thread as plan_turn_thread};
 pub use turn_groove::{GrooveParams, GrooveRequest, PartParams, PartRequest, columns as groove_columns, plan_groove, plan_part};
 pub use turn_pen::Base as TurnBase;
 pub use turn_plan::{Dir, RoughStrategy, Section, SectionFeed, SectionRange, TurnKind, TurnParams, TurnPlan, TurnRequest, plan as plan_turning};
 pub use turn_relief::{Kind as ReliefKind, Relief, ReliefNote};
+pub use turn_thread::{
+    Infeed as ThreadInfeed, ThreadParams as TurnThreadParams, ThreadRequest as TurnThreadRequest, bore_for as thread_bore, core_of as thread_core,
+    iso_depth as thread_iso_depth, pass_depths as thread_pass_depths, plan_thread as plan_turn_thread,
+};
 
 #[cfg(test)]
 mod turn_driven_tests;
 #[cfg(test)]
-mod turn_tests;
-#[cfg(test)]
 mod turn_sim;
 pub mod turn_simulate;
+#[cfg(test)]
+mod turn_tests;

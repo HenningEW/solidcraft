@@ -155,10 +155,11 @@ impl Shape {
 
     /// The corners of the box around the boundary.
     pub fn bounds(&self) -> (Vec2, Vec2) {
-        self.pieces().map(Piece::bounds).fold(
-            (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)),
-            |(lo, hi), (a, b)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y))),
-        )
+        self.pieces()
+            .map(Piece::bounds)
+            .fold((Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)), |(lo, hi), (a, b)| {
+                (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y)))
+            })
     }
 
     /// Whether a tool of radius `r` centred on `p` stays inside the regions without cutting the boundary.

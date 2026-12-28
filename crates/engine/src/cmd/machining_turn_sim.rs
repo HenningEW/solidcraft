@@ -17,7 +17,9 @@ use super::machining::live_setup;
 use super::machining_turn::turn_geometry;
 use super::machining_turn_ops::{build, len};
 use crate::params::{bad, bool_, num, str_};
-use crate::schema::machining::{TurnCutterOutline, TurnSimCollision, TurnSimDeviation, TurnSimOp, TurnSimRegion, TurnSimRun, TurnSimulateParams, TurnSimulateResult};
+use crate::schema::machining::{
+    TurnCutterOutline, TurnSimCollision, TurnSimDeviation, TurnSimOp, TurnSimRegion, TurnSimRun, TurnSimulateParams, TurnSimulateResult,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -79,7 +81,12 @@ fn kind_of(op: &CamOperation) -> &'static str {
 }
 
 /// The cutter an operation's tool makes, and the side it works on.
-fn cutter_of(op: &CamOperation, tool: &Tool, path: &solidcraft_machining::Toolpath, holder_length: f64) -> std::result::Result<(CutterSpec, TurnSide), String> {
+fn cutter_of(
+    op: &CamOperation,
+    tool: &Tool,
+    path: &solidcraft_machining::Toolpath,
+    holder_length: f64,
+) -> std::result::Result<(CutterSpec, TurnSide), String> {
     let data = tool.turning.as_ref();
     let blade = |axial: bool| -> std::result::Result<CutterSpec, String> {
         let d = data.ok_or_else(|| format!("tool {} has no insert data", tool.number))?;
@@ -95,11 +102,14 @@ fn cutter_of(op: &CamOperation, tool: &Tool, path: &solidcraft_machining::Toolpa
         }
         CamOperation::TurnGroove { params, .. } => Ok((blade(params.orientation == CamGrooveOrientation::Axial)?, side(params.side))),
         CamOperation::TurnPart { .. } => Ok((blade(false)?, TurnSide::Outside)),
-        CamOperation::TurnDrill { .. } => Ok((CutterSpec::Drill { diameter: tool.diameter, tip_angle: tool.tip_angle.unwrap_or(118.0) }, TurnSide::Outside)),
+        CamOperation::TurnDrill { .. } => {
+            Ok((CutterSpec::Drill { diameter: tool.diameter, tip_angle: tool.tip_angle.unwrap_or(118.0) }, TurnSide::Outside))
+        }
         CamOperation::TurnThread { params, .. } => {
             let lead = path.moves.iter().find_map(|m| if let Move::Thread { lead, .. } = m { Some(*lead) } else { None }).unwrap_or(1.0);
             let pitch = lead / f64::from(params.starts.max(1));
-            let angle = data.and_then(|d| d.thread_profile).unwrap_or(solidcraft_machining::turning::ThreadProfile::IsoMetric).angle().unwrap_or(60.0);
+            let angle =
+                data.and_then(|d| d.thread_profile).unwrap_or(solidcraft_machining::turning::ThreadProfile::IsoMetric).angle().unwrap_or(60.0);
             Ok((CutterSpec::Thread { angle, pitch }, side(params.side)))
         }
         _ => Err("not a turning operation".into()),
@@ -174,7 +184,9 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let params: TurnSimulateParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let setup = live_setup(s, &params.setup).map_err(|e| bad(cmd, e))?;
     let geo = turn_geometry(s, &setup, None).map_err(|e| bad(cmd, e))?;
-    let (_, rect) = geo.stock.ok_or_else(|| bad(cmd, "the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup"))?;
+    let (_, rect) = geo.stock.ok_or_else(|| {
+        bad(cmd, "the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")
+    })?;
     let mut warnings = geo.warnings.clone();
     let cell = length(s, p, "cell", 0.01, 100.0).map_err(|e| bad(cmd, e))?.unwrap_or_else(|| Options::cell_for(rect.z1 - rect.z0));
     let tolerance = length(s, p, "tolerance", 0.0, 10.0).map_err(|e| bad(cmd, e))?.unwrap_or(0.05);
@@ -197,7 +209,8 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let chuck_at_max = setup.workholding.as_ref().is_some_and(|h| h.end == HoldEnd::Max);
     let free = setup.workholding.as_ref().map_or(Some((rect.z0, rect.z1)), |h| h.free(&rect));
     let mut lathe = Lathe::new(&rect, zones.clone(), Options { cell, tolerance }).map_err(|e| bad(cmd, e.to_string()))?;
-    let stock_run = runs_json(&lathe.runs(0.0, 1)).into_iter().next().unwrap_or(TurnSimRun { z_from: rect.z0, z_to: rect.z1, rings: vec![[rect.r0, rect.r1]] });
+    let stock_run =
+        runs_json(&lathe.runs(0.0, 1)).into_iter().next().unwrap_or(TurnSimRun { z_from: rect.z0, z_to: rect.z1, rings: vec![[rect.r0, rect.r1]] });
     let mut ops_json: Vec<TurnSimOp> = Vec::new();
     let mut collisions_json: Vec<TurnSimCollision> = Vec::new();
     let mut seen = 0usize;
@@ -261,9 +274,14 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                         }
                         (_, tool) => {
-                            let mut note = String::from("not simulated: the column model holds solids of revolution, work off the axis is not in it (the stock is unchanged here)");
+                            let mut note = String::from(
+                                "not simulated: the column model holds solids of revolution, work off the axis is not in it (the stock is unchanged here)",
+                            );
                             if let (Some(tool), CamOperation::TurnDriven { params, .. }) = (tool, op) {
-                                if matches!(params.kind, solidcraft_doc::machining::CamDrivenKind::FaceDrill | solidcraft_doc::machining::CamDrivenKind::LateralDrill) {
+                                if matches!(
+                                    params.kind,
+                                    solidcraft_doc::machining::CamDrivenKind::FaceDrill | solidcraft_doc::machining::CamDrivenKind::LateralDrill
+                                ) {
                                     // n holes: the cylinder pi r^2 x depth and the cone of the point, pi r^2 x r / tan(half the tip angle) / 3.
                                     let (r, half) = (0.5 * tool.diameter, 0.5 * tool.tip_angle.unwrap_or(118.0).to_radians());
                                     let cone = r * cad_geom::det::cos(half) / cad_geom::det::sin(half);
@@ -342,7 +360,13 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             regions: d
                 .regions
                 .iter()
-                .map(|r| TurnSimRegion { kind: if r.kind == Deviating::Rest { "rest" } else { "overcut" }.into(), z_from: r.z_from, z_to: r.z_to, max: r.max, at: r.at })
+                .map(|r| TurnSimRegion {
+                    kind: if r.kind == Deviating::Rest { "rest" } else { "overcut" }.into(),
+                    z_from: r.z_from,
+                    z_to: r.z_to,
+                    max: r.max,
+                    at: r.at,
+                })
                 .collect(),
             regions_truncated: d.regions_truncated,
         }
@@ -395,9 +419,21 @@ mod tests {
             holder["shank_width"] = json!(w);
             holder["shank_height"] = json!(w);
         }
-        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": holder}}));
-        run(&mut s, "machining.tool.define", json!({"number": 2, "kind": "grooving_tool", "cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
-        run(&mut s, "machining.tool.define", json!({"number": 5, "kind": "thread_turning_tool", "cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": holder}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 2, "kind": "grooving_tool", "cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 5, "kind": "thread_turning_tool", "cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}}),
+        );
         s
     }
 
@@ -439,7 +475,11 @@ mod tests {
         };
         assert!(close(&serde_json::json!(extent_r(&ops[0], "holder")), 20.0, 1e-6), "{}", ops[0]["cutter"]);
         assert!(!ops[0]["cutter"]["body"].as_array().unwrap().is_empty());
-        assert!(ops[3]["cutter"]["holder"].as_array().unwrap().is_empty() && !ops[3]["cutter"]["body"].as_array().unwrap().is_empty(), "{}", ops[3]["cutter"]);
+        assert!(
+            ops[3]["cutter"]["holder"].as_array().unwrap().is_empty() && !ops[3]["cutter"]["body"].as_array().unwrap().is_empty(),
+            "{}",
+            ops[3]["cutter"]
+        );
         let shaft = ops[1]["removed_volume"].as_f64().unwrap() + ops[2]["removed_volume"].as_f64().unwrap();
         let ideal = pi * 484.0 * 50.0 - pi * (12.5 * 12.5 * 20.0 + 400.0 * 30.0);
         // The insert keeps clear of the held end: the nose centre stops 0.8 (its radius) + 0.1 mm before the grip at z -50, the nose circle's
@@ -503,7 +543,11 @@ mod tests {
     #[test]
     fn a_thread_is_cut_by_its_profile_and_left_out_of_the_comparison() {
         let mut s = worked("right");
-        run(&mut s, "machining.turn.thread", json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}));
+        run(
+            &mut s,
+            "machining.turn.thread",
+            json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}),
+        );
         let r = run(&mut s, "machining.turn.simulate", json!({"setup": "Turn"}));
         let t = &ops_of(&r)[3];
         assert_eq!(t["simulated"], true, "{t}");
@@ -521,7 +565,11 @@ mod tests {
     fn the_numbers_are_expressions_and_hostile_ones_are_refused() {
         let mut s = worked("right");
         run(&mut s, "parameters.add", json!({"name": "c", "expression": "0.5 mm"}));
-        let r = run(&mut s, "machining.turn.simulate", json!({"setup": "Turn", "cell": "c / 2", "tolerance": "0.1 mm", "allowance": "c", "holder_length": 30}));
+        let r = run(
+            &mut s,
+            "machining.turn.simulate",
+            json!({"setup": "Turn", "cell": "c / 2", "tolerance": "0.1 mm", "allowance": "c", "holder_length": 30}),
+        );
         assert!((r["cell"].as_f64().unwrap() - 0.25).abs() < 1e-9, "{}", r["cell"]);
         assert!((r["deviation"]["allowance"].as_f64().unwrap() - 0.5).abs() < 1e-9);
         // The default allowance after a finishing is 0.
@@ -557,7 +605,11 @@ mod tests {
     #[test]
     fn a_drill_makes_the_bore_of_the_profile() {
         let mut s = worked("right");
-        run(&mut s, "machining.tool.define", json!({"number": 4, "kind": "drill", "diameter": 8, "flute_length": 40, "flutes": 2, "cutting_speed": 30, "feed_per_tooth": 0.04}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 4, "kind": "drill", "diameter": 8, "flute_length": 40, "flutes": 2, "cutting_speed": 30, "feed_per_tooth": 0.04}),
+        );
         run(&mut s, "machining.turn.drill", json!({"setup": "Turn", "name": "Drill", "tool": 4, "depth": 20}));
         let r = run(&mut s, "machining.turn.simulate", json!({"setup": "Turn"}));
         let d = ops_of(&r).iter().find(|o| o["name"] == "Drill").unwrap();

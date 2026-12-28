@@ -1,7 +1,7 @@
 //! Loading a post and running a program through it.
 
-use serde_json::{Map, Value, json};
 use cad_values::Vec3;
+use serde_json::{Map, Value, json};
 use solidcraft_machining::{CamError, CompMode, Move, Operation, Program, Tool, ToolKind, Units, arc_sweep, arc_sweep_xz, work_offset_code};
 
 use crate::engine::{HOST, Sandbox};
@@ -57,7 +57,12 @@ fn tool_json(tool: &Tool, per: f64) -> Value {
             map.insert("turning".into(), turning_json(turning, per));
         }
         // Where the tool sits on a lathe, only what is set.
-        for (key, value) in [("turret", tool.turret.map(f64::from)), ("station", tool.station.map(f64::from)), ("offsetX", tool.offset_x.map(|v| v / per)), ("offsetZ", tool.offset_z.map(|v| v / per))] {
+        for (key, value) in [
+            ("turret", tool.turret.map(f64::from)),
+            ("station", tool.station.map(f64::from)),
+            ("offsetX", tool.offset_x.map(|v| v / per)),
+            ("offsetZ", tool.offset_z.map(|v| v / per)),
+        ] {
             if let Some(v) = value {
                 map.insert(key.into(), json!(v));
             }
@@ -139,7 +144,10 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
                 })
             })
             .collect();
-        put("rotary", json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "tcp": m.rotary.tcp, "polar": m.rotary.polar, "axes": axes}));
+        put(
+            "rotary",
+            json!({"positioned": m.rotary.positioned, "fourth": m.rotary.fourth, "simultaneous": m.rotary.simultaneous, "tcp": m.rotary.tcp, "polar": m.rotary.polar, "axes": axes}),
+        );
     }
     put("maxSpindleRpm", json!(m.max_spindle_rpm));
     put("toolPositions", json!(m.tool_positions));
@@ -155,8 +163,13 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
     without_nulls(Value::Object(map))
 }
 
-
-fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: Option<&solidcraft_machining::Orientation>, per: f64) -> Result<String, CamError> {
+fn operation_json(
+    index: usize,
+    op: &Operation,
+    previous: Option<u32>,
+    before: Option<&solidcraft_machining::Orientation>,
+    per: f64,
+) -> Result<String, CamError> {
     op.tool.validate()?;
     if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
         return Err(CamError::Invalid(format!("operation `{}`: the spindle speed must be above 0", op.name)));
@@ -186,19 +199,40 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: O
                     return Err(unsafe_input(format!("operation `{}` has an arc centre that is not a finite number", op.name)));
                 }
                 moves.push(json!([
-                    2, c(to.x), c(to.y), c(to.z), c(feed), c(center.x), c(center.y), u8::from(ccw),
-                    c(center.x - from.x), c(center.y - from.y), arc_sweep(from, to, center, ccw)
+                    2,
+                    c(to.x),
+                    c(to.y),
+                    c(to.z),
+                    c(feed),
+                    c(center.x),
+                    c(center.y),
+                    u8::from(ccw),
+                    c(center.x - from.x),
+                    c(center.y - from.y),
+                    arc_sweep(from, to, center, ccw)
                 ]));
             }
             Move::ArcXz { to, center, ccw, feed } => {
                 let Some(from) = pos else { return Err(unsafe_input("an arc before the first positioning move".into())) };
                 if !center.x.is_finite() || !center.y.is_finite() || to.y.abs() > 1e-9 {
-                    return Err(unsafe_input(format!("operation `{}` has a turning arc with a centre that is not a finite number, or outside the X-Z plane", op.name)));
+                    return Err(unsafe_input(format!(
+                        "operation `{}` has a turning arc with a centre that is not a finite number, or outside the X-Z plane",
+                        op.name
+                    )));
                 }
                 // [6, x, y, z, feed, centre X, centre Z, ccw, I (radius), K, sweep (from +X towards +Z)]
                 moves.push(json!([
-                    6, c(to.x), c(to.y), c(to.z), c(feed), c(center.x), c(center.y), u8::from(ccw),
-                    c(center.x - from.x), c(center.y - from.z), arc_sweep_xz(from, to, center, ccw)
+                    6,
+                    c(to.x),
+                    c(to.y),
+                    c(to.z),
+                    c(feed),
+                    c(center.x),
+                    c(center.y),
+                    u8::from(ccw),
+                    c(center.x - from.x),
+                    c(center.y - from.z),
+                    arc_sweep_xz(from, to, center, ccw)
                 ]));
             }
             Move::Thread { to, lead } => {
@@ -357,7 +391,11 @@ pub(crate) fn encode(
     // not turn with it, so a post that writes the angles as axis words would move the tool to the wrong place: refused until the tool tip is computed.
     if info.orientation_event
         && info.angle_words
-        && program.operations.iter().filter_map(|op| op.orientation.as_ref()).any(|o| o.axes.iter().any(|a| a.kind == solidcraft_machining::RotaryKind::Head))
+        && program
+            .operations
+            .iter()
+            .filter_map(|op| op.orientation.as_ref())
+            .any(|o| o.axes.iter().any(|a| a.kind == solidcraft_machining::RotaryKind::Head))
     {
         return Err(CamError::Unsupported(
             "a rotary axis that swivels the tool (a head axis) is not written by a post that gives the angles as axis words: the coordinates of the tilted plane would be wrong for it (use a post that sets a tilted plane by a control function, or a table axis)".into(),
@@ -386,7 +424,8 @@ pub(crate) fn encode(
     }
     let text = sandbox.run("post script", "__host.end()")?.unwrap_or_default();
     let marks = sandbox.run("post script", "__host.marks()")?.unwrap_or_default();
-    let marks: Vec<[usize; 2]> = serde_json::from_str(&marks).map_err(|e| CamError::Invalid(format!("the post's line marks could not be read: {e}")))?;
+    let marks: Vec<[usize; 2]> =
+        serde_json::from_str(&marks).map_err(|e| CamError::Invalid(format!("the post's line marks could not be read: {e}")))?;
     Ok((printable(&text), marks))
 }
 

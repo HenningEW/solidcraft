@@ -73,7 +73,9 @@ impl ChipFeed {
         for m in &mut path.moves {
             let target = m.target();
             match m {
-                Move::Feed { to, feed } | Move::Arc { to, feed, .. } if (*feed - self.given).abs() < 1e-9 && at.is_some_and(|p| (p.z - to.z).abs() < 1e-9) => {
+                Move::Feed { to, feed } | Move::Arc { to, feed, .. }
+                    if (*feed - self.given).abs() < 1e-9 && at.is_some_and(|p| (p.z - to.z).abs() < 1e-9) =>
+                {
                     *feed = solved.feed;
                     changed += 1;
                 }

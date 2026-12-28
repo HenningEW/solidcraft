@@ -161,6 +161,20 @@ impl PostInfo {
             Some(Value::Bool(b)) => *b,
             Some(_) => return bad("`angleWords` must be true or false"),
         };
-        Ok(PostInfo { name, description, extension, units, decimals, line_numbers, comment, properties, lathe, mills, feed_decimals, orientation_event, angle_words })
+        Ok(PostInfo {
+            name,
+            description,
+            extension,
+            units,
+            decimals,
+            line_numbers,
+            comment,
+            properties,
+            lathe,
+            mills,
+            feed_decimals,
+            orientation_event,
+            angle_words,
+        })
     }
 }

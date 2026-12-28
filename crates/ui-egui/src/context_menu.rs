@@ -915,11 +915,9 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
             let plugin = crate::plugin_workspaces::active_id(app).is_some();
             let manufacturing = crate::manufacture::active(app);
             let mut items = vec![
-                act("ui.workspace.design", "Design", "ws_design").with(json!({"workspace":"design"})).key(if rendering || drawing || plugin || manufacturing {
-                    ""
-                } else {
-                    "current"
-                }),
+                act("ui.workspace.design", "Design", "ws_design")
+                    .with(json!({"workspace":"design"}))
+                    .key(if rendering || drawing || plugin || manufacturing { "" } else { "current" }),
                 act("ui.workspace.drawing", "Drawing", "ws_drawing")
                     .with(json!({"workspace":"drawing"}))
                     .key(if drawing { "current" } else { "" })

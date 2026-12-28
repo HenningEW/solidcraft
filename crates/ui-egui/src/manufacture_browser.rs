@@ -8,8 +8,8 @@ use solidcraft_engine::doc::machining::{CamDrillCycle, CamDrivenKind, CamOperati
 
 use crate::SolveApp;
 use crate::browser::Actions;
-use crate::ui_kit::Mark;
 use crate::ui_kit::Item;
+use crate::ui_kit::Mark;
 use crate::ui_kit::browser::{Event, Node, NodeMenu, Rows};
 
 /// What a CAM row stands for.
@@ -124,7 +124,11 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
     }
     let cam = &app.session.doc.machining;
     let machines = &app.manufacture.machines;
-    let model = cam_rows(cam, |n| tr!(app, "manufacture.zero_n", n = &n.to_string()).to_string(), |id| machines.iter().find(|m| m["id"].as_str() == Some(id)).and_then(|m| m["name"].as_str()).map(str::to_owned));
+    let model = cam_rows(
+        cam,
+        |n| tr!(app, "manufacture.zero_n", n = &n.to_string()).to_string(),
+        |id| machines.iter().find(|m| m["id"].as_str() == Some(id)).and_then(|m| m["name"].as_str()).map(str::to_owned),
+    );
     let mut skip_ops = false;
     let mut commands: Vec<(String, serde_json::Value)> = Vec::new();
     let mut edit: Option<Target> = None;
@@ -181,7 +185,8 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             mark: if picked(app, &row.target) { Mark::Here } else { Mark::None },
             ..Default::default()
         };
-        let hit = rows.row(Node { id: crate::browser::node_id(&row.key), key: &row.key, row: ui_row, menu: NodeMenu::Items(&items), ..Node::default() });
+        let hit =
+            rows.row(Node { id: crate::browser::node_id(&row.key), key: &row.key, row: ui_row, menu: NodeMenu::Items(&items), ..Node::default() });
         for event in hit.events {
             match event {
                 Event::Fold { .. } => crate::browser::toggle(app, &row.key, true),
@@ -289,7 +294,11 @@ mod tests {
         let mut s = Session::new(Default::default());
         run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "flat_endmill", "diameter": 4, "flute_length": 10}));
         run(&mut s, "machining.setup", json!({"name": "Setup 1", "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}}));
-        run(&mut s, "machining.op.contour", json!({"setup": "Setup 1", "name": "1 Contour", "tool": 1, "outer": [[5, 5], [20, 5], [20, 15], [5, 15]], "bottom": -2}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Setup 1", "name": "1 Contour", "tool": 1, "outer": [[5, 5], [20, 5], [20, 15], [5, 15]], "bottom": -2}),
+        );
         run(&mut s, "machining.op.face", json!({"setup": "Setup 1", "name": "2 Face", "tool": 1, "bottom": -1}));
         s
     }

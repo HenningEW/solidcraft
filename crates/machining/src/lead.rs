@@ -185,17 +185,15 @@ pub(crate) fn fit_lead(
         let shape = make(scale);
         if fits(&shape, allowed) {
             if scale < 1.0 {
-                notes.push(format!(
-                    "the {name} did not fit and was made smaller: {:.3} mm instead of {:.3} mm",
-                    lead.size * scale,
-                    lead.size
-                ));
+                notes.push(format!("the {name} did not fit and was made smaller: {:.3} mm instead of {:.3} mm", lead.size * scale, lead.size));
             }
             return Ok(Some(shape));
         }
     }
     if control {
-        return invalid(format!("the {name} does not fit on the tool's side of the contour: make it smaller (at least the tool radius) or pick another place"));
+        return invalid(format!(
+            "the {name} does not fit on the tool's side of the contour: make it smaller (at least the tool radius) or pick another place"
+        ));
     }
     notes.push(format!("the {name} does not fit on the tool's side of the contour and was left out: the tool goes straight onto the wall"));
     Ok(None)
@@ -529,7 +527,12 @@ mod tests {
     use crate::params::{Feeds, Heights};
 
     fn cut() -> Cut {
-        Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom: -1.0 }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown: 1.0, link: Default::default() }
+        Cut {
+            heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom: -1.0 },
+            feeds: Feeds { cut: 600.0, plunge: 200.0 },
+            stepdown: 1.0,
+            link: Default::default(),
+        }
     }
 
     #[test]

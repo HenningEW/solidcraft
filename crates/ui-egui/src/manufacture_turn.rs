@@ -92,7 +92,12 @@ pub(crate) fn revolve(runs: &[TurnRun], frame: &Frame, class: &dyn Fn(f64, f64) 
                 push(&mut quads, [point(ro, i, run.z0), point(ro, i + 1, run.z0), point(ro, i + 1, run.z1), point(ro, i, run.z1)], nout, class_here);
                 if ri > 1e-9 {
                     let nin = normal(-0.5 * (cos[i] + cos[i + 1]), -0.5 * (sin[i] + sin[i + 1]), 0.0);
-                    push(&mut quads, [point(ri, i, run.z0), point(ri, i, run.z1), point(ri, i + 1, run.z1), point(ri, i + 1, run.z0)], nin, class_here);
+                    push(
+                        &mut quads,
+                        [point(ri, i, run.z0), point(ri, i, run.z1), point(ri, i + 1, run.z1), point(ri, i + 1, run.z0)],
+                        nin,
+                        class_here,
+                    );
                 }
             }
         }
@@ -130,7 +135,8 @@ pub(crate) fn material(reply: &Value, frame: Frame, ops: &[(String, Vec<[f64; 4]
     if stock.is_empty() {
         return None;
     }
-    let by_name = |name: &str| reply["operations"].as_array().into_iter().flatten().find(|o| o["name"] == name && o["simulated"].as_bool() == Some(true));
+    let by_name =
+        |name: &str| reply["operations"].as_array().into_iter().flatten().find(|o| o["name"] == name && o["simulated"].as_bool() == Some(true));
     let regions: Vec<TurnRegion> = reply["deviation"]["regions"]
         .as_array()
         .into_iter()
@@ -171,7 +177,11 @@ pub(crate) fn material(reply: &Value, frame: Frame, ops: &[(String, Vec<[f64; 4]
         let Some(k) = ops.iter().position(|(n, _)| c["operation"] == n.as_str()) else { continue };
         let at = [c["at"][0].as_f64().unwrap_or(0.0), c["at"][1].as_f64().unwrap_or(0.0)];
         let hit = Hit { op: k, point: nearest(&ops[k].1, at), at: [at[0], 0.0, at[1]] };
-        let (lines, marks) = if c["kind"] == "rapid_in_material" { (&mut totals.rapid_lines, &mut totals.rapid_marks) } else { (&mut totals.shank_lines, &mut totals.shank_marks) };
+        let (lines, marks) = if c["kind"] == "rapid_in_material" {
+            (&mut totals.rapid_lines, &mut totals.rapid_marks)
+        } else {
+            (&mut totals.shank_lines, &mut totals.shank_marks)
+        };
         *lines += 1;
         if marks.len() < MOST_MARKERS {
             marks.push(hit);
@@ -216,7 +226,8 @@ mod tests {
         let mesh = revolve(&runs, &frame(), &|_, _| Class::Stock);
         // Outside, bore and two ring faces.
         assert_eq!(mesh.quads.len(), 4 * 48);
-        let inward = mesh.quads.iter().filter(|q| q.p.iter().all(|p| (f64::from(p[0]).hypot(f64::from(p[1])) - 8.0).abs() < 1e-3)).collect::<Vec<_>>();
+        let inward =
+            mesh.quads.iter().filter(|q| q.p.iter().all(|p| (f64::from(p[0]).hypot(f64::from(p[1])) - 8.0).abs() < 1e-3)).collect::<Vec<_>>();
         assert_eq!(inward.len(), 48);
         for q in inward {
             let c = [q.p.iter().map(|p| p[0]).sum::<f32>() / 4.0, q.p.iter().map(|p| p[1]).sum::<f32>() / 4.0];
@@ -227,7 +238,8 @@ mod tests {
     #[test]
     fn the_quads_stay_within_the_limit_and_say_so() {
         // 20 000 runs of at least 8 outer quads each are over the limit of 100 000 whatever the angular steps.
-        let runs: Vec<TurnRun> = (0..20000).map(|i| TurnRun { z0: f64::from(i), z1: f64::from(i) + 1.0, rings: vec![(0.0, 10.0 + f64::from(i % 2))] }).collect();
+        let runs: Vec<TurnRun> =
+            (0..20000).map(|i| TurnRun { z0: f64::from(i), z1: f64::from(i) + 1.0, rings: vec![(0.0, 10.0 + f64::from(i % 2))] }).collect();
         let mesh = revolve(&runs, &frame(), &|_, _| Class::Stock);
         assert!(mesh.quads.len() <= MOST_QUADS);
         assert!(mesh.truncated);

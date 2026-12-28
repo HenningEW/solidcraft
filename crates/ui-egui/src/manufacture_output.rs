@@ -49,7 +49,11 @@ fn starting_post(app: &SolveApp, setup: &str) -> String {
     let machine = setup.machine.as_deref().and_then(|id| app.manufacture.machines.iter().find(|m| m["id"].as_str() == Some(id)));
     let wanted = setup.post.clone().or_else(|| machine.and_then(|m| m["post"].as_str().filter(|p| !p.is_empty()).map(str::to_owned)));
     let have = |name: &str| app.manufacture.posts.iter().any(|p| p["name"].as_str() == Some(name));
-    wanted.filter(|w| have(w)).or_else(|| have("linuxcnc").then(|| "linuxcnc".to_owned())).or_else(|| app.manufacture.posts.first().and_then(|p| p["name"].as_str().map(str::to_owned))).unwrap_or_default()
+    wanted
+        .filter(|w| have(w))
+        .or_else(|| have("linuxcnc").then(|| "linuxcnc".to_owned()))
+        .or_else(|| app.manufacture.posts.first().and_then(|p| p["name"].as_str().map(str::to_owned)))
+        .unwrap_or_default()
 }
 
 /// The ribbon button: open the window on the setup the Browser picked, else the first.
@@ -69,7 +73,16 @@ pub(crate) fn open(app: &mut SolveApp) {
     // A machine list that cannot be read only leaves the machine's post out.
     let _ = crate::manufacture_machines::refresh(app);
     let trouble = refresh_posts(app).err();
-    let mut output = Output { setups, setup, post_for: setup, posts: app.manufacture.posts.clone(), post: 0, path: String::new(), proposed: String::new(), trouble };
+    let mut output = Output {
+        setups,
+        setup,
+        post_for: setup,
+        posts: app.manufacture.posts.clone(),
+        post: 0,
+        path: String::new(),
+        proposed: String::new(),
+        trouble,
+    };
     output.take_starting_post(app);
     output.propose_path(app);
     app.dialog = Some(Dialog::new(Kind::ManufacturePost(Box::new(output)), Vec::new()));
@@ -81,7 +94,11 @@ pub(crate) fn open(app: &mut SolveApp) {
 #[cfg(not(target_arch = "wasm32"))]
 fn default_path(app: &SolveApp, setup: &str, extension: &str) -> String {
     let design = app.session.path.as_ref().map(std::path::PathBuf::from);
-    let Some(folder) = design.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from)) else {
+    let Some(folder) = design
+        .as_ref()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from))
+    else {
         return String::new();
     };
     let stem = design.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "solidcraft".to_owned(), |s| s.to_string_lossy().into_owned());
@@ -191,7 +208,9 @@ mod tests {
         for name in ["Top", "Back"] {
             h.app.run("machining.setup", json!({"name": name, "stock": {"min": [0, 0, -10], "max": [40, 30, 0]}})).unwrap();
         }
-        h.app.run("machining.op.contour", json!({"setup": "Back", "name": "Outside", "tool": 1, "outer": [[5,5],[30,5],[30,20],[5,20]], "bottom": -2})).unwrap();
+        h.app
+            .run("machining.op.contour", json!({"setup": "Back", "name": "Outside", "tool": 1, "outer": [[5,5],[30,5],[30,20],[5,20]], "bottom": -2}))
+            .unwrap();
         h.app.manufacture.picked = Some(("Back".into(), None));
         open(&mut h.app);
         let Some(Dialog { kind: Kind::ManufacturePost(mut c), .. }) = h.app.dialog.take() else { panic!("not the G-code window") };

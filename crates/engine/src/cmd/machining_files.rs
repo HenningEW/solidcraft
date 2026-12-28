@@ -29,7 +29,8 @@ impl Library {
                 Ok(path)
             }
             None => {
-                let dir = crate::plugin::user_storage::settings_dir().ok_or_else(|| bad(cmd, format!("there is no settings folder for the {}; pass `path`", self.what)))?;
+                let dir = crate::plugin::user_storage::settings_dir()
+                    .ok_or_else(|| bad(cmd, format!("there is no settings folder for the {}; pass `path`", self.what)))?;
                 refuse_users_folder(cmd, &dir)?;
                 Ok(dir.join(self.file))
             }
@@ -121,7 +122,8 @@ mod tests {
         assert!(refuse_users_folder("test", &real.join("machining-machines.json")).is_err(), "the user's folder is refused");
         assert!(refuse_users_folder("test", &own).is_ok());
         let mut s = crate::Session::default();
-        s.execute("machining.machines.save", &json!({"id": "guard-test-machine", "name": "Guard test machine"})).expect("saved in the test's own folder");
+        s.execute("machining.machines.save", &json!({"id": "guard-test-machine", "name": "Guard test machine"}))
+            .expect("saved in the test's own folder");
         let users = std::fs::read_to_string(real.join("machining-machines.json")).unwrap_or_default();
         assert!(!users.contains("guard-test-machine"), "the user's machine list was written");
     }
@@ -143,7 +145,11 @@ mod tests {
         let back: Vec<u32> = LIBRARY.read("test", &path).expect("a whole file");
         assert_eq!(back.len(), 2);
         let _ = std::fs::remove_file(&path);
-        let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("solidcraft-write-test-{}.json.", std::process::id()))).count();
+        let leftovers = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("solidcraft-write-test-{}.json.", std::process::id())))
+            .count();
         assert_eq!(leftovers, 0, "no temporary file is left");
     }
 }

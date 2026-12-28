@@ -28,7 +28,7 @@ use cad_values::{Loop2, Region2, Vec2, Vec3};
 
 use crate::cycle::CycleKind;
 use crate::machine::Machine;
-use crate::params::{Cut, DepthMode, DrillHole, DrillParams, Feeds, Heights, Lead, PocketParams, Side, ContourOptions, ContourParams};
+use crate::params::{ContourOptions, ContourParams, Cut, DepthMode, DrillHole, DrillParams, Feeds, Heights, Lead, PocketParams, Side};
 use crate::path::{Move, Toolpath};
 use crate::program::{DrivenMode, DrivenWork};
 use crate::tool::Tool;
@@ -100,7 +100,10 @@ pub fn permit(tool: &Tool, machine: Option<&Machine>, y_offset: f64) -> Result<(
         return invalid(format!("tool {} is a {}: a driven operation needs a mill or a drill", tool.number, tool.kind.label()));
     }
     if !tool.driven {
-        return invalid(format!("tool {} is not a driven tool: define it with `driven: true` (a live tool in a turret station), a tool of the spindle line does not turn here", tool.number));
+        return invalid(format!(
+            "tool {} is not a driven tool: define it with `driven: true` (a live tool in a turret station), a tool of the spindle line does not turn here",
+            tool.number
+        ));
     }
     let Some(m) = machine else {
         return invalid("the setup has no machine: driven tools need a lathe with driven tools and a C axis (set the setup's machine)");
@@ -115,7 +118,10 @@ pub fn permit(tool: &Tool, machine: Option<&Machine>, y_offset: f64) -> Result<(
         return invalid(format!("machine `{}` has no C axis: a driven tool needs it to position or interpolate the workpiece", m.name));
     }
     if y_offset != 0.0 && !m.lathe.y_axis {
-        return invalid(format!("machine `{}` has no Y axis: a Y offset ({y_offset} mm) is not possible (drill and mill on the centre line, or use a machine with a Y axis)", m.name));
+        return invalid(format!(
+            "machine `{}` has no Y axis: a Y offset ({y_offset} mm) is not possible (drill and mill on the centre line, or use a machine with a Y axis)",
+            m.name
+        ));
     }
     Ok(())
 }
@@ -128,7 +134,9 @@ pub fn check_speed(rpm: f64, machine: Option<&Machine>) -> Result<()> {
     if let Some(max) = machine.and_then(Machine::milling_rpm_limit)
         && rpm > max
     {
-        return invalid(format!("the driven tool would run at {rpm:.0} rev/min, above the {max:.0} rev/min the machine's driven tools reach: lower the speed"));
+        return invalid(format!(
+            "the driven tool would run at {rpm:.0} rev/min, above the {max:.0} rev/min the machine's driven tools reach: lower the speed"
+        ));
     }
     Ok(())
 }
@@ -196,7 +204,9 @@ fn check_free(base: &DrivenBase, z_from: f64, z_to: f64, what: &str) -> Result<(
     let (lo, hi) = (z_from.min(z_to), z_from.max(z_to));
     let (a, b) = base.free_z.unwrap_or((base.stock.z0, base.stock.z1));
     if lo < a - 1e-6 || hi > b + 1e-6 {
-        return Err(CamError::Unsafe(format!("{what} reaches Z {lo:.3} to {hi:.3}, outside the free stretch {a:.3} to {b:.3} (the chuck holds the rest)")));
+        return Err(CamError::Unsafe(format!(
+            "{what} reaches Z {lo:.3} to {hi:.3}, outside the free stretch {a:.3} to {b:.3} (the chuck holds the rest)"
+        )));
     }
     Ok(())
 }
@@ -268,7 +278,10 @@ pub fn plan_face_drill(base: &DrivenBase, p: &FaceDrillParams) -> Result<DrivenP
         }
         let r = hypot(h[0], h[1]);
         if r + tr > s.r1 + 1e-6 {
-            return Err(CamError::Unsafe(format!("the hole at X{:.3} Y{:.3} reaches beyond the stock's radius {:.3} mm (its centre is {r:.3} mm from the axis, the drill's radius {tr:.3} mm)", h[0], h[1], s.r1)));
+            return Err(CamError::Unsafe(format!(
+                "the hole at X{:.3} Y{:.3} reaches beyond the stock's radius {:.3} mm (its centre is {r:.3} mm from the axis, the drill's radius {tr:.3} mm)",
+                h[0], h[1], s.r1
+            )));
         }
         if s.r0 > 0.0 && r - tr < s.r0 - 1e-6 {
             return Err(CamError::Unsafe(format!("the hole at X{:.3} Y{:.3} reaches into the stock's bore (radius {:.3} mm)", h[0], h[1], s.r0)));
@@ -294,7 +307,12 @@ pub fn plan_face_drill(base: &DrivenBase, p: &FaceDrillParams) -> Result<DrivenP
         return_to_r: false,
         expanded: true,
     };
-    let cut = Cut { heights: Heights { clearance: p.common.clearance, retract: p.common.retract, top: 0.0, bottom: -p.depth }, feeds: Feeds { cut: feed, plunge }, stepdown: p.depth, link: Default::default() };
+    let cut = Cut {
+        heights: Heights { clearance: p.common.clearance, retract: p.common.retract, top: 0.0, bottom: -p.depth },
+        feeds: Feeds { cut: feed, plunge },
+        stepdown: p.depth,
+        link: Default::default(),
+    };
     let (local, _cycles) = crate::drill::drill(&holes, base.tool, &params, &cut)?;
     // The tip reaches below the full-diameter depth by its point: the lowest the plan goes.
     let lowest = local.moves.iter().filter_map(Move::target).map(|t| t.z).fold(0.0_f64, f64::min);
@@ -306,15 +324,31 @@ pub fn plan_face_drill(base: &DrivenBase, p: &FaceDrillParams) -> Result<DrivenP
         warnings.push(w.to_owned());
     }
     let minutes = minutes_of(&path);
-    Ok(DrivenPlan { path, work: DrivenWork { mode: DrivenMode::Face, y_offset: 0.0, diameter: 2.0 * s.r1 }, rpm, feed, warnings, minutes, holes: p.holes.len() })
+    Ok(DrivenPlan {
+        path,
+        work: DrivenWork { mode: DrivenMode::Face, y_offset: 0.0, diameter: 2.0 * s.r1 },
+        rpm,
+        feed,
+        warnings,
+        minutes,
+        holes: p.holes.len(),
+    })
 }
 
 /// The shape a face milling works on, in the work coordinates of the face.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FaceShape {
-    Circle { center: [f64; 2], diameter: f64 },
+    Circle {
+        center: [f64; 2],
+        diameter: f64,
+    },
     /// A rectangle turned by `angle` degrees about its centre.
-    Rectangle { center: [f64; 2], width: f64, height: f64, angle: f64 },
+    Rectangle {
+        center: [f64; 2],
+        width: f64,
+        height: f64,
+        angle: f64,
+    },
     /// A closed polygon of straight edges.
     Polygon(Vec<[f64; 2]>),
 }
@@ -412,7 +446,11 @@ pub fn plan_face_mill(base: &DrivenBase, p: &FaceMillParams) -> Result<DrivenPla
     check_stock(base)?;
     permit(base.tool, base.machine, 0.0)?;
     let (rpm, feed, plunge) = data(base.tool, &p.common)?;
-    if !(p.depth > 0.0 && p.depth <= 1.0e4) || !(p.allowance.is_finite() && p.allowance >= 0.0) || p.stepdown.is_some_and(|k| !(k > 0.0 && k <= 1.0e4)) || p.stepover.is_some_and(|k| !(k > 0.0 && k <= 1.0e4)) {
+    if !(p.depth > 0.0 && p.depth <= 1.0e4)
+        || !(p.allowance.is_finite() && p.allowance >= 0.0)
+        || p.stepdown.is_some_and(|k| !(k > 0.0 && k <= 1.0e4))
+        || p.stepover.is_some_and(|k| !(k > 0.0 && k <= 1.0e4))
+    {
         return invalid("the depth, the stepdown and the stepover must be above 0, the allowance 0 or more");
     }
     let tr = base.tool.radius();
@@ -433,7 +471,14 @@ pub fn plan_face_mill(base: &DrivenBase, p: &FaceMillParams) -> Result<DrivenPla
     };
     let mut warnings = Vec::new();
     let local = if p.pocket {
-        let params = PocketParams { stepover: p.stepover.unwrap_or(0.4 * base.tool.diameter).min(base.tool.diameter), climb: p.climb, stock_to_leave: p.allowance, stock_to_leave_axial: 0.0, tolerance: 0.01, ramp_angle: 0.0 };
+        let params = PocketParams {
+            stepover: p.stepover.unwrap_or(0.4 * base.tool.diameter).min(base.tool.diameter),
+            climb: p.climb,
+            stock_to_leave: p.allowance,
+            stock_to_leave_axial: 0.0,
+            tolerance: 0.01,
+            ramp_angle: 0.0,
+        };
         crate::ops::pocket(&regions, base.tool, &params, &cut)?
     } else {
         let params = ContourParams {
@@ -538,8 +583,23 @@ pub fn plan_lateral_drill(base: &DrivenBase, p: &LateralDrillParams) -> Result<D
     } else {
         CycleKind::Drill
     };
-    let params = DrillParams { cycle, depth: DepthMode::FullDiameter, peck: p.peck.unwrap_or(0.0), chip_retract: 0.0, dwell: p.dwell, rpm, order: false, return_to_r: false, expanded: true };
-    let cut = Cut { heights: Heights { clearance: p.common.clearance, retract: p.common.retract, top: 0.0, bottom: -p.depth }, feeds: Feeds { cut: feed, plunge }, stepdown: p.depth, link: Default::default() };
+    let params = DrillParams {
+        cycle,
+        depth: DepthMode::FullDiameter,
+        peck: p.peck.unwrap_or(0.0),
+        chip_retract: 0.0,
+        dwell: p.dwell,
+        rpm,
+        order: false,
+        return_to_r: false,
+        expanded: true,
+    };
+    let cut = Cut {
+        heights: Heights { clearance: p.common.clearance, retract: p.common.retract, top: 0.0, bottom: -p.depth },
+        feeds: Feeds { cut: feed, plunge },
+        stepdown: p.depth,
+        link: Default::default(),
+    };
     let mut moves: Vec<Move> = Vec::new();
     for h in &p.holes {
         check_free(base, h[0] - tr, h[0] + tr, &format!("the hole at Z{:.3}", h[0]))?;
@@ -547,7 +607,10 @@ pub fn plan_lateral_drill(base: &DrivenBase, p: &LateralDrillParams) -> Result<D
         let (local, _) = crate::drill::drill(&hole, base.tool, &params, &cut)?;
         let lowest = local.moves.iter().filter_map(Move::target).map(|t| t.z).fold(0.0_f64, f64::min);
         if x_surf + lowest < 0.0 {
-            return Err(CamError::Unsafe(format!("the hole at Z{:.3} reaches {:.3} mm deep with its point, past the axis ({x_surf:.3} mm below the surface)", h[0], -lowest)));
+            return Err(CamError::Unsafe(format!(
+                "the hole at Z{:.3} reaches {:.3} mm deep with its point, past the axis ({x_surf:.3} mm below the surface)",
+                h[0], -lowest
+            )));
         }
         if s.r0 > 0.0 && x_surf + lowest < s.r0 {
             return Err(CamError::Unsafe(format!("the hole at Z{:.3} breaks into the stock's bore (radius {:.3} mm)", h[0], s.r0)));
@@ -567,7 +630,15 @@ pub fn plan_lateral_drill(base: &DrivenBase, p: &LateralDrillParams) -> Result<D
         warnings.push(w.to_owned());
     }
     let minutes = minutes_of(&path);
-    Ok(DrivenPlan { path, work: DrivenWork { mode: DrivenMode::Lateral, y_offset: p.y_offset, diameter: 2.0 * s.r1 }, rpm, feed, warnings, minutes, holes: p.holes.len() })
+    Ok(DrivenPlan {
+        path,
+        work: DrivenWork { mode: DrivenMode::Lateral, y_offset: p.y_offset, diameter: 2.0 * s.r1 },
+        rpm,
+        feed,
+        warnings,
+        minutes,
+        holes: p.holes.len(),
+    })
 }
 
 /// A groove or contour milled on the unrolled cylinder.
@@ -632,5 +703,13 @@ pub fn plan_lateral_mill(base: &DrivenBase, p: &LateralMillParams) -> Result<Dri
     }
     let path = Toolpath { moves };
     let minutes = minutes_of(&path);
-    Ok(DrivenPlan { path, work: DrivenWork { mode: DrivenMode::Lateral, y_offset: p.y_offset, diameter: 2.0 * s.r1 }, rpm, feed, warnings: Vec::new(), minutes, holes: 0 })
+    Ok(DrivenPlan {
+        path,
+        work: DrivenWork { mode: DrivenMode::Lateral, y_offset: p.y_offset, diameter: 2.0 * s.r1 },
+        rpm,
+        feed,
+        warnings: Vec::new(),
+        minutes,
+        holes: 0,
+    })
 }

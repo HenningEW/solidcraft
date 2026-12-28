@@ -42,7 +42,12 @@ fn tool(d: f64) -> Tool {
 }
 
 fn cut(top: f64, bottom: f64, stepdown: f64) -> Cut {
-    Cut { heights: Heights { clearance: 10.0, retract: 2.0, top, bottom }, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown, link: Default::default() }
+    Cut {
+        heights: Heights { clearance: 10.0, retract: 2.0, top, bottom },
+        feeds: Feeds { cut: 600.0, plunge: 200.0 },
+        stepdown,
+        link: Default::default(),
+    }
 }
 
 fn cutting_points(path: &Toolpath, below: f64) -> Vec<Vec3> {
@@ -220,7 +225,15 @@ fn contour_runs_round_the_part_with_the_wall_on_the_chosen_side() {
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
     let c = cut(0.0, -6.0, 3.0);
     let run = |climb: bool| {
-        let params = ContourParams { side: Side::Outside, climb, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+        let params = ContourParams {
+            side: Side::Outside,
+            climb,
+            stock_to_leave: 0.0,
+            tolerance: 0.01,
+            ramp_angle: 0.0,
+            stock_to_leave_axial: 0.0,
+            options: Default::default(),
+        };
         contour(&regions, &tool(6.0), &params, &c).unwrap()
     };
     let climb = run(true);
@@ -241,7 +254,15 @@ fn contour_runs_round_the_part_with_the_wall_on_the_chosen_side() {
         close(outside, 3.0, 1e-6);
     }
     // Inside an opening the tool must fit.
-    let inside = ContourParams { side: Side::Inside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+    let inside = ContourParams {
+        side: Side::Inside,
+        climb: true,
+        stock_to_leave: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     assert!(contour(&[rect(0.0, 0.0, 5.0, 5.0)], &tool(6.0), &inside, &c).is_err());
     let inner = contour(&regions, &tool(6.0), &inside, &c).unwrap();
     // The inset rectangle has sharp (mitered) corners: two exact laps plus the descents.
@@ -275,7 +296,15 @@ fn ramps_replace_plunges_into_material() {
     // then cuts it flat; the pass's own re-descent at the loop start lands
     // in the channel the ramp just cut.
     let c = cut(0.0, -6.0, 3.0);
-    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: ramp, stock_to_leave_axial: 0.0, options: Default::default() };
+    let params = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        tolerance: 0.01,
+        ramp_angle: ramp,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     let path = contour(&regions, &tool(6.0), &params, &c).unwrap();
     let (angle, _verticals) = steepest(&path, 0.0);
     assert!(angle <= ramp + 1e-6 && angle > 0.01, "{angle}");
@@ -408,7 +437,16 @@ fn drill_program() -> Program {
         comment: String::new(),
         work_offset: None,
         name: "Bracket (rev 2)".into(),
-        operations: vec![Operation { name: "Drill".into(), tool: t, spindle_rpm: 3000.0, coolant: Coolant::Water, path, cycles: Vec::new(), lathe: None, orientation: None }],
+        operations: vec![Operation {
+            name: "Drill".into(),
+            tool: t,
+            spindle_rpm: 3000.0,
+            coolant: Coolant::Water,
+            path,
+            cycles: Vec::new(),
+            lathe: None,
+            orientation: None,
+        }],
     }
 }
 
@@ -471,13 +509,30 @@ fn written_program_reads_back_as_the_same_path() {
     // post's arc handling is exercised both ways.
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];
-    let params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+    let params = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     let path = contour(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
     let program = Program {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Contour".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
+        operations: vec![Operation {
+            name: "Contour".into(),
+            tool: tool(6.0),
+            spindle_rpm: 12000.0,
+            coolant: Coolant::Off,
+            path: path.clone(),
+            cycles: Vec::new(),
+            lathe: None,
+            orientation: None,
+        }],
     };
     for arcs in [true, false] {
         let mut post = Post::rs274();
@@ -504,13 +559,23 @@ fn written_program_reads_back_as_the_same_path() {
 fn every_post_writes_within_its_own_precision() {
     let island = Loop2::circle(v(30.0, 20.0), 5.0);
     let regions = [Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![island] }];
-    let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 3.0f64.to_radians(), stock_to_leave_axial: 0.0 };
+    let params =
+        PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 3.0f64.to_radians(), stock_to_leave_axial: 0.0 };
     let path = pocket(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
     let mut program = Program {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "Pocket".into(), tool: tool(6.0), spindle_rpm: 12000.0, coolant: Coolant::Off, path: path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
+        operations: vec![Operation {
+            name: "Pocket".into(),
+            tool: tool(6.0),
+            spindle_rpm: 12000.0,
+            coolant: Coolant::Off,
+            path: path.clone(),
+            cycles: Vec::new(),
+            lathe: None,
+            orientation: None,
+        }],
     };
     let mut inch = Post::rs274();
     inch.units = Units::Inch;
@@ -571,7 +636,16 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
         comment: String::new(),
         work_offset: None,
         name: "p".into(),
-        operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: 1000.0, coolant: Coolant::Off, path: Toolpath { moves }, cycles: Vec::new(), lathe: None, orientation: None }],
+        operations: vec![Operation {
+            name: "o".into(),
+            tool: tool(6.0),
+            spindle_rpm: 1000.0,
+            coolant: Coolant::Off,
+            path: Toolpath { moves },
+            cycles: Vec::new(),
+            lathe: None,
+            orientation: None,
+        }],
     };
     let text = emit(&program, &Post::rs274()).unwrap();
     assert!(!text.contains("G2 ") && !text.contains("G3 "), "{text}");
@@ -625,12 +699,30 @@ fn hostile_values_are_errors_never_panics() {
         let _ = offset_regions(&[Region2 { outer: Loop2::circle(v(b, b), b), holes: vec![Loop2::circle(v(0.0, b), b)] }], b, 0.01);
         let t = Tool::new(1, ToolKind::FlatEndmill, b, b);
         let pocket_params = PocketParams { stepover: b, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b, stock_to_leave_axial: 0.0 };
-        let contour_params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: b, tolerance: b, ramp_angle: b, stock_to_leave_axial: 0.0, options: Default::default() };
-        let bad_cut = Cut { heights: Heights { clearance: b, retract: b, top: b, bottom: -b }, feeds: Feeds { cut: b, plunge: b }, stepdown: b, link: Default::default() };
+        let contour_params = ContourParams {
+            side: Side::Outside,
+            climb: true,
+            stock_to_leave: b,
+            tolerance: b,
+            ramp_angle: b,
+            stock_to_leave_axial: 0.0,
+            options: Default::default(),
+        };
+        let bad_cut = Cut {
+            heights: Heights { clearance: b, retract: b, top: b, bottom: -b },
+            feeds: Feeds { cut: b, plunge: b },
+            stepdown: b,
+            link: Default::default(),
+        };
         for c in [good_cut, bad_cut, Cut { stepdown: b, ..good_cut }] {
             for tl in [&t, &tool(6.0)] {
                 let _ = pocket(&regions, tl, &pocket_params, &c);
-                let _ = pocket(&regions, tl, &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &c);
+                let _ = pocket(
+                    &regions,
+                    tl,
+                    &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 },
+                    &c,
+                );
                 let _ = contour(&regions, tl, &contour_params, &c);
             }
         }
@@ -647,27 +739,59 @@ fn hostile_values_are_errors_never_panics() {
             comment: String::new(),
             work_offset: None,
             name: "x".into(),
-            operations: vec![Operation { name: "o".into(), tool: tool(6.0), spindle_rpm: b, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None, orientation: None }],
+            operations: vec![Operation {
+                name: "o".into(),
+                tool: tool(6.0),
+                spindle_rpm: b,
+                coolant: Coolant::Off,
+                path,
+                cycles: Vec::new(),
+                lathe: None,
+                orientation: None,
+            }],
         };
         let _ = emit(&program, &Post::rs274());
     }
     // Things that must be refused outright.
     assert!(
-        pocket(&regions, &tool(6.0), &PocketParams { stepover: 1e-9, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
-            .is_err()
+        pocket(
+            &regions,
+            &tool(6.0),
+            &PocketParams { stepover: 1e-9, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 },
+            &good_cut
+        )
+        .is_err()
     );
     assert!(
-        pocket(&regions, &tool(60.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
-            .is_err()
+        pocket(
+            &regions,
+            &tool(60.0),
+            &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 },
+            &good_cut
+        )
+        .is_err()
     );
     assert!(
-        pocket(&[], &tool(6.0), &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 }, &good_cut)
-            .is_err()
+        pocket(
+            &[],
+            &tool(6.0),
+            &PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 },
+            &good_cut
+        )
+        .is_err()
     );
     // A drill cuts only at its point: no contour or pocket with one.
     let drill = Tool::new(4, ToolKind::Drill, 6.0, 30.0);
     let square = [rect(0.0, 0.0, 20.0, 20.0)];
-    let side = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+    let side = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     assert!(contour(&square, &drill, &side, &good_cut).unwrap_err().to_string().contains("a drill cannot mill"));
     let lanes = PocketParams { stepover: 2.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     assert!(pocket(&square, &drill, &lanes, &good_cut).is_err());
@@ -864,7 +988,8 @@ fn conventional_clearing_walks_pockets_and_islands() {
     // direction (wrong-side steps are rejected and resumed, never
     // machined).
     let regions = [rect(0.0, 0.0, 40.0, 30.0)];
-    let pocket_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let pocket_params =
+        PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let adaptive_params = AdaptiveParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.0 };
     let c = cut(0.0, -5.0, 2.0);
     let conventional = pocket(&regions, &tool(6.0), &pocket_params, &c).unwrap();
@@ -878,7 +1003,8 @@ fn conventional_clearing_walks_pockets_and_islands() {
         outer: rect(0.0, 0.0, 60.0, 40.0).outer,
         holes: vec![Loop2::polygon(&[v(25.0, 15.0), v(35.0, 15.0), v(35.0, 25.0), v(25.0, 25.0)])],
     }];
-    let island_params = PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+    let island_params =
+        PocketParams { stepover: 2.5, climb: false, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let conventional_island = pocket(&island, &tool(6.0), &island_params, &cut(0.0, -2.0, 2.0)).unwrap();
     let climb_island = pocket(&island, &tool(6.0), &PocketParams { climb: true, ..island_params }, &cut(0.0, -2.0, 2.0)).unwrap();
     // Both walk the island: mirrored winding, floor coverage on par.
@@ -897,7 +1023,15 @@ fn a_circle_wall_comes_out_as_exact_arcs() {
     // half a turn is written as two halves, and the wall stays true arcs.
     let disc = [Region2 { outer: Loop2::circle(v(0.0, 0.0), 10.0), holes: vec![] }];
     for side in [Side::Outside, Side::Inside] {
-        let params = ContourParams { side, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+        let params = ContourParams {
+            side,
+            climb: true,
+            stock_to_leave: 0.0,
+            tolerance: 0.01,
+            ramp_angle: 0.0,
+            stock_to_leave_axial: 0.0,
+            options: Default::default(),
+        };
         let path = contour(&disc, &tool(4.0), &params, &cut(0.0, -2.0, 2.0)).unwrap();
         let wall_radius = if side == Side::Outside { 12.0 } else { 8.0 };
         let mut arcs = 0;
@@ -915,16 +1049,7 @@ fn a_circle_wall_comes_out_as_exact_arcs() {
 // Face milling.
 
 fn face_params(strategy: FaceStrategy) -> FaceParams {
-    FaceParams {
-        strategy,
-        stepover: 15.0,
-        angle: 0.0,
-        overrun: 10.0,
-        stock_to_leave: 0.0,
-        finish_stepdown: None,
-        climb: true,
-        tolerance: 0.01,
-    }
+    FaceParams { strategy, stepover: 15.0, angle: 0.0, overrun: 10.0, stock_to_leave: 0.0, finish_stepdown: None, climb: true, tolerance: 0.01 }
 }
 
 /// The horizontal cutting segments (from, to) at height `z`.
@@ -1264,7 +1389,15 @@ fn axial_stock_to_leave_raises_the_floor_of_every_milling_operation() {
     let region = rect(0.0, 0.0, 40.0, 30.0);
     let c = cut(0.0, -4.0, 2.0);
     let low = |p: &Toolpath| p.stats().lowest_z.unwrap();
-    let contour_params = ContourParams { side: Side::Outside, climb: true, stock_to_leave: 0.0, stock_to_leave_axial: 0.5, tolerance: 0.01, ramp_angle: 0.0, options: Default::default() };
+    let contour_params = ContourParams {
+        side: Side::Outside,
+        climb: true,
+        stock_to_leave: 0.0,
+        stock_to_leave_axial: 0.5,
+        tolerance: 0.01,
+        ramp_angle: 0.0,
+        options: Default::default(),
+    };
     close(low(&contour(&[region.clone()], &tool(6.0), &contour_params, &c).unwrap()), -3.5, 1e-9);
     let pocket_params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.5 };
     close(low(&pocket(&[region.clone()], &tool(6.0), &pocket_params, &c).unwrap()), -3.5, 1e-9);
@@ -1311,7 +1444,10 @@ fn leads_are_tangent_arcs_on_the_tool_side_with_the_plunge_at_their_start() {
                 // from the part or more, on the correct side.
                 close(arc_sweep(from, to, center, ccw).abs(), PI / 2.0, 1e-6);
                 for k in 0..=8 {
-                    let q = Vec2::new(center.x, center.y) + Vec2::from_angle(Vec2::new(from.x - center.x, from.y - center.y).angle() + arc_sweep(from, to, center, ccw) * f64::from(k) / 8.0) * 4.0;
+                    let q = Vec2::new(center.x, center.y)
+                        + Vec2::from_angle(
+                            Vec2::new(from.x - center.x, from.y - center.y).angle() + arc_sweep(from, to, center, ccw) * f64::from(k) / 8.0,
+                        ) * 4.0;
                     assert!(shape.dist(q) >= 3.0 - 1e-3, "lead gouges at {q:?}");
                     assert_eq!(shape.inside(q, 3.0), side == Side::Inside);
                 }
@@ -1347,7 +1483,8 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     let arc = Lead { kind: LeadKind::Arc, size: 4.0, extension: 0.0 };
     let options = ContourOptions { lead_in: arc, lead_out: arc, compensation: Compensation::Control, ..Default::default() };
     let p = contour_with(Side::Outside, options, 0.0, 0.0, &region, &tool(6.0)).unwrap();
-    let comp: Vec<(CompMode, u32)> = p.path.moves.iter().filter_map(|m| if let Move::Compensate { mode, d } = *m { Some((mode, d)) } else { None }).collect();
+    let comp: Vec<(CompMode, u32)> =
+        p.path.moves.iter().filter_map(|m| if let Move::Compensate { mode, d } = *m { Some((mode, d)) } else { None }).collect();
     // Climb round the outside: the tool is on the left of the programmed contour (G41), per pass.
     assert_eq!(comp.len(), 4);
     assert_eq!(comp[0], (CompMode::Left, 1));
@@ -1373,7 +1510,10 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     }
     assert!(on_wall >= 4, "{on_wall}");
     // Leads are required, and at least a tool radius.
-    assert!(contour_with(Side::Outside, ContourOptions { compensation: Compensation::Control, ..Default::default() }, 0.0, 0.0, &region, &tool(6.0)).is_err());
+    assert!(
+        contour_with(Side::Outside, ContourOptions { compensation: Compensation::Control, ..Default::default() }, 0.0, 0.0, &region, &tool(6.0))
+            .is_err()
+    );
     let small = Lead { kind: LeadKind::Arc, size: 2.0, extension: 0.0 };
     let options = ContourOptions { lead_in: small, lead_out: small, compensation: Compensation::Control, ..Default::default() };
     assert!(contour_with(Side::Outside, options, 0.0, 0.0, &region, &tool(6.0)).is_err());
@@ -1381,7 +1521,16 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     let program = Program {
         name: "comp".into(),
         comment: String::new(),
-        operations: vec![Operation { name: "c".into(), tool: tool(6.0), spindle_rpm: 3000.0, coolant: Coolant::Off, path: p.path.clone(), cycles: Vec::new(), lathe: None, orientation: None }],
+        operations: vec![Operation {
+            name: "c".into(),
+            tool: tool(6.0),
+            spindle_rpm: 3000.0,
+            coolant: Coolant::Off,
+            path: p.path.clone(),
+            cycles: Vec::new(),
+            lathe: None,
+            orientation: None,
+        }],
         work_offset: None,
     };
     let post = Post::rs274();
@@ -1512,11 +1661,21 @@ fn pocket_outside_clears_around_a_boss_and_keeps_the_stock_to_leave() {
     let path = pocket_outside(std::slice::from_ref(&boss), &stock, &tool(6.0), &params, &cut(0.0, -3.0, 3.0)).unwrap();
     assert_outside_ring(&path, -3.0, 3.0 + 0.01, true);
     let leave = PocketParams { stock_to_leave: 0.5, ..params };
-    let path = adaptive_outside(&[boss.clone()], &stock, &tool(6.0), &AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01, stock_to_leave_axial: 0.0 }, &cut(0.0, -2.0, 2.0)).unwrap();
+    let path = adaptive_outside(
+        &[boss.clone()],
+        &stock,
+        &tool(6.0),
+        &AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01, stock_to_leave_axial: 0.0 },
+        &cut(0.0, -2.0, 2.0),
+    )
+    .unwrap();
     for p in cutting_points(&path, 0.0) {
         assert!(dist_to_rect(v(p.x, p.y), (10.0, 10.0, 50.0, 40.0)) >= 3.5 - 0.01, "cut into the stock to leave at {p:?}");
     }
-    assert!(pocket_outside(&[boss], &rect(20.0, 20.0, 30.0, 30.0), &tool(6.0), &leave, &cut(0.0, -2.0, 2.0)).is_err(), "a part outside the stock is refused");
+    assert!(
+        pocket_outside(&[boss], &rect(20.0, 20.0, 30.0, 30.0), &tool(6.0), &leave, &cut(0.0, -2.0, 2.0)).is_err(),
+        "a part outside the stock is refused"
+    );
 }
 
 fn linked(mut c: Cut, stay_down: bool, lift: f64, lift_feed: bool) -> Cut {
@@ -1553,7 +1712,11 @@ fn stay_down_and_lifted_links_replace_retracts_without_leaving_the_region() {
     let shape = Shape::from_regions(&regions, 0.01).unwrap();
     let params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
     let base = pocket(&regions, &tool(6.0), &params, &cut(0.0, -4.0, 2.0)).unwrap();
-    assert_eq!(base, pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), false, 0.0, false)).unwrap(), "no linking option: the old path");
+    assert_eq!(
+        base,
+        pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), false, 0.0, false)).unwrap(),
+        "no linking option: the old path"
+    );
     for (stay, lift, feed) in [(true, 0.0, false), (false, 1.0, false), (true, 1.0, false), (true, 1.0, true)] {
         let path = pocket(&regions, &tool(6.0), &params, &linked(cut(0.0, -4.0, 2.0), stay, lift, feed)).unwrap();
         assert!(retracts(&path, 2.0) < retracts(&base, 2.0), "stay {stay} lift {lift}: {} !< {}", retracts(&path, 2.0), retracts(&base, 2.0));
@@ -1737,8 +1900,14 @@ fn hmax_comes_from_the_preset_then_the_tool_then_the_feed_per_tooth() {
 #[test]
 fn contour_side_passes_step_in_and_spring() {
     use crate::params::SidePasses;
-    let region = Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
-    let cut = Cut { heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 }, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: 4.0, link: Default::default() };
+    let region =
+        Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
+    let cut = Cut {
+        heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 },
+        feeds: Feeds { cut: 1000.0, plunge: 200.0 },
+        stepdown: 4.0,
+        link: Default::default(),
+    };
     let tool = Tool::new(1, ToolKind::FlatEndmill, 6.0, 20.0);
     for connect in [false, true] {
         let side_passes = SidePasses { count: 3, step: 2.0, finish: 0.5, connect, spring: 2, spring_feed: Some(333.0) };
@@ -1786,12 +1955,26 @@ fn contour_side_passes_step_in_and_spring() {
 /// Stock to leave only moves the path further out or in; it still goes all the way round.
 #[test]
 fn a_contour_with_stock_to_leave_goes_all_the_way_round() {
-    let region = Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
-    let cut = Cut { heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 }, feeds: Feeds { cut: 1000.0, plunge: 200.0 }, stepdown: 4.0, link: Default::default() };
+    let region =
+        Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 30.0), Vec2::new(0.0, 30.0)]), holes: vec![] };
+    let cut = Cut {
+        heights: Heights { clearance: 10.0, retract: 3.0, top: 0.0, bottom: -4.0 },
+        feeds: Feeds { cut: 1000.0, plunge: 200.0 },
+        stepdown: 4.0,
+        link: Default::default(),
+    };
     for (leave, diameter, ramp_angle) in [(0.2, 6.0, 0.0), (0.5, 10.0, 0.0), (2.5, 6.0, 0.0), (0.5, 6.0, 0.05)] {
         for side in [Side::Outside, Side::Inside] {
             let tool = Tool::new(1, ToolKind::FlatEndmill, diameter, 20.0);
-            let params = ContourParams { side, climb: true, stock_to_leave: leave, stock_to_leave_axial: 0.0, tolerance: 0.01, ramp_angle, options: Default::default() };
+            let params = ContourParams {
+                side,
+                climb: true,
+                stock_to_leave: leave,
+                stock_to_leave_axial: 0.0,
+                tolerance: 0.01,
+                ramp_angle,
+                options: Default::default(),
+            };
             let path = contour_notes(std::slice::from_ref(&region), &tool, &params, &cut).unwrap().path;
             let (mut length, mut lifts, mut at) = (0.0, 0, None::<Vec3>);
             for m in &path.moves {
@@ -1800,7 +1983,9 @@ fn a_contour_with_stock_to_leave_goes_all_the_way_round() {
                     let level = (from.z + 4.0).abs() < 1e-9;
                     match m {
                         Move::Rapid { .. } if level && to.z > from.z => lifts += 1,
-                        Move::Feed { .. } | Move::Arc { .. } if level && (to.z - from.z).abs() < 1e-9 => length += crate::lead::run_length(from, std::slice::from_ref(m)),
+                        Move::Feed { .. } | Move::Arc { .. } if level && (to.z - from.z).abs() < 1e-9 => {
+                            length += crate::lead::run_length(from, std::slice::from_ref(m))
+                        }
                         _ => {}
                     }
                 }
@@ -1821,7 +2006,15 @@ fn a_contour_with_stock_to_leave_goes_all_the_way_round() {
 // ---- 3+2: tilted work planes ----------------------------------------------------------------
 
 fn a_axis() -> crate::RotaryAxis {
-    crate::RotaryAxis { name: "A".into(), direction: crate::AxisDirection::X, kind: crate::RotaryKind::Table, endless: false, min: -120.0, max: 120.0, offset: [0.0; 3] }
+    crate::RotaryAxis {
+        name: "A".into(),
+        direction: crate::AxisDirection::X,
+        kind: crate::RotaryKind::Table,
+        endless: false,
+        min: -120.0,
+        max: 120.0,
+        offset: [0.0; 3],
+    }
 }
 
 fn plain_op(name: &str, z: f64, orientation: Option<crate::Orientation>) -> Operation {
@@ -1897,7 +2090,15 @@ fn readback_catches_a_wrong_missing_or_misplaced_angle() {
 
 #[test]
 fn changes_between_tilts_name_only_the_axes_that_turn() {
-    let b = crate::RotaryAxis { name: "B".into(), direction: crate::AxisDirection::Y, kind: crate::RotaryKind::Head, endless: false, min: -90.0, max: 90.0, offset: [0.0; 3] };
+    let b = crate::RotaryAxis {
+        name: "B".into(),
+        direction: crate::AxisDirection::Y,
+        kind: crate::RotaryKind::Head,
+        endless: false,
+        min: -90.0,
+        max: 90.0,
+        offset: [0.0; 3],
+    };
     let one = crate::Orientation::build(&[a_axis(), b.clone()], &[30.0, 10.0], None).unwrap();
     let two = crate::Orientation::build(&[a_axis(), b], &[30.0, 20.0], None).unwrap();
     let c = crate::Orientation::changes(Some(&one), Some(&two));
@@ -1953,7 +2154,15 @@ fn rotary_caps_validate() {
 }
 
 fn free_axis(name: &str, direction: [f64; 3], kind: crate::RotaryKind) -> crate::RotaryAxis {
-    crate::RotaryAxis { name: name.into(), direction: crate::AxisDirection(direction), kind, endless: false, min: -360.0, max: 360.0, offset: [0.0; 3] }
+    crate::RotaryAxis {
+        name: name.into(),
+        direction: crate::AxisDirection(direction),
+        kind,
+        endless: false,
+        min: -360.0,
+        max: 360.0,
+        offset: [0.0; 3],
+    }
 }
 
 #[test]

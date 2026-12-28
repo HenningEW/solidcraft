@@ -37,9 +37,7 @@ impl Sandbox {
     /// Makes `text` the value of the global variable `name`.
     pub(crate) fn set_text(&mut self, name: &'static str, text: &str) -> Result<(), CamError> {
         let value = JsValue::from(JsString::from(text));
-        self.ctx
-            .register_global_property(JsString::from(name), value, Attribute::all())
-            .map_err(|e| failed("post sandbox", e))
+        self.ctx.register_global_property(JsString::from(name), value, Attribute::all()).map_err(|e| failed("post sandbox", e))
     }
 
     /// Runs `source` to its end, within the budget; returns the text it evaluates to, if any.

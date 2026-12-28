@@ -191,7 +191,12 @@ pub(crate) fn planning_seconds(app: &SolveApp) -> Option<f64> {
 
 /// The names of the operations of `setup` that are hidden in the Browser.
 pub(crate) fn hidden_ops(app: &SolveApp, setup: &str) -> Vec<String> {
-    app.manufacture.shown.iter().filter(|op| op.setup == setup && !painted(app).iter().any(|p| p.setup == op.setup && p.name == op.name)).map(|op| op.name.clone()).collect()
+    app.manufacture
+        .shown
+        .iter()
+        .filter(|op| op.setup == setup && !painted(app).iter().any(|p| p.setup == op.setup && p.name == op.name))
+        .map(|op| op.name.clone())
+        .collect()
 }
 
 /// Whether the shown setup's tool axis is the model's Z.
@@ -281,7 +286,11 @@ fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
     let _ = crate::manufacture_materials::refresh(app);
     // A lathe operation has its own window; it is never loaded into the milling one.
     let turning = app.session.doc.machining.setup(setup).and_then(|s| s.operations.iter().find(|o| o.name() == name)).is_some_and(|o| o.is_turning());
-    let opened = if turning { crate::dialogs_manufacture_turn::for_operation(app, Some(setup), name) } else { crate::dialogs_manufacture::for_operation_in(app, Some(setup), name) };
+    let opened = if turning {
+        crate::dialogs_manufacture_turn::for_operation(app, Some(setup), name)
+    } else {
+        crate::dialogs_manufacture::for_operation_in(app, Some(setup), name)
+    };
     match opened {
         Ok((kind, inputs)) => {
             app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
@@ -302,8 +311,8 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         "materials" => crate::manufacture_materials::toggle(app),
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
-        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" | "op.turn_face" | "op.turn_rough" | "op.turn_finish" | "op.turn_groove" | "op.turn_part"
-        | "op.turn_drill" | "op.turn_thread" => {
+        "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" | "op.turn_face"
+        | "op.turn_rough" | "op.turn_finish" | "op.turn_groove" | "op.turn_part" | "op.turn_drill" | "op.turn_thread" => {
             let _ = refresh_library(app);
             let _ = crate::manufacture_machines::refresh(app);
             let _ = crate::manufacture_materials::refresh(app);
@@ -440,7 +449,10 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
     let fill = sc.color(crate::viewport::c4(base.gamma_multiply(46.0 / 255.0)));
     let edge = sc.color(crate::viewport::c4(base.gamma_multiply(220.0 / 255.0)));
     let frame = frame_preview(app);
-    let corner = |i: usize| in_model(frame, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }]).map(|v| v as f32);
+    let corner = |i: usize| {
+        in_model(frame, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }])
+            .map(|v| v as f32)
+    };
     // Each face as its four corners (bit 0 is X, 1 is Y, 2 is Z).
     const FACES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
     for q in FACES {
@@ -516,17 +528,35 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     let t = solidcraft_theme::Tokens::get();
     if let Some(seconds) = planning_seconds(app) {
         let note = tr!(app, "manufacture.planning", seconds = &format!("{seconds:.0}"));
-        painter.text(painter.clip_rect().left_top() + vec2(t.space_12, t.space_12), egui::Align2::LEFT_TOP, note, egui::FontId::proportional(t.font_small), t.warning);
+        painter.text(
+            painter.clip_rect().left_top() + vec2(t.space_12, t.space_12),
+            egui::Align2::LEFT_TOP,
+            note,
+            egui::FontId::proportional(t.font_small),
+            t.warning,
+        );
     }
     if let Some((at, offset)) = zero_preview(app)
         && let Some(p) = proj.on_screen_at(at)
     {
-        painter.text(p + vec2(t.space_6, t.space_6), egui::Align2::LEFT_TOP, tr!(app, "manufacture.zero_n", n = &(offset - 53).to_string()), egui::FontId::proportional(t.font_small), t.form_ink);
+        painter.text(
+            p + vec2(t.space_6, t.space_6),
+            egui::Align2::LEFT_TOP,
+            tr!(app, "manufacture.zero_n", n = &(offset - 53).to_string()),
+            egui::FontId::proportional(t.font_small),
+            t.form_ink,
+        );
     }
     for level in shown_levels(app) {
         if let Some(p) = proj.on_screen_at(level.corners[1]) {
             let colour = if level.cuts { t.accent } else { t.warning };
-            painter.text(p + vec2(t.space_6, 0.0), egui::Align2::LEFT_CENTER, app.tr_by_id(level.label), egui::FontId::proportional(t.font_small), colour);
+            painter.text(
+                p + vec2(t.space_6, 0.0),
+                egui::Align2::LEFT_CENTER,
+                app.tr_by_id(level.label),
+                egui::FontId::proportional(t.font_small),
+                colour,
+            );
         }
     }
     let marker = Stroke::new(1.6, t.accent);
@@ -547,7 +577,9 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
         }
     }
     let (feed, rapid, plunge) = (Stroke::new(1.8, t.accent), Stroke::new(1.0, t.warning), Stroke::new(2.2, t.principal_axis_1));
-    let picked = |op: &ShownOp| app.manufacture.picked.as_ref().is_some_and(|(setup, name)| *setup == op.setup && name.as_ref().is_none_or(|name| *name == op.name));
+    let picked = |op: &ShownOp| {
+        app.manufacture.picked.as_ref().is_some_and(|(setup, name)| *setup == op.setup && name.as_ref().is_none_or(|name| *name == op.name))
+    };
     for op in &ops {
         // The picked row's toolpath is drawn heavier.
         let heavier = |stroke: Stroke| if picked(op) { Stroke::new(stroke.width + 1.6, stroke.color) } else { stroke };

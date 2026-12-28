@@ -284,7 +284,8 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
                     plain(&op.name)
                 )));
             };
-            values.words = changes.iter().filter_map(|a| Some((a.name.chars().next()?, format!("{}{}", a.name, number(a.degrees, rotary.decimals))))).collect();
+            values.words =
+                changes.iter().filter_map(|a| Some((a.name.chars().next()?, format!("{}{}", a.name, number(a.degrees, rotary.decimals))))).collect();
             values.angles = values.words.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>().join(" ");
             w.comment(&format!("{}: rotary axes {}", op.name, values.angles));
             w.template(&rotary.retract, &values)?;

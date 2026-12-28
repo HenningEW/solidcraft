@@ -278,11 +278,11 @@ pub use joints::posed_joints;
 pub use joints::reach_from;
 pub use joints::reach_preview;
 pub use machining::{DesignMaterial, design_material, face_heights, setup_material};
-pub use machining_orient::{Axes as OrientationAxes, orientation_axes};
 pub use machining_heights::{PlannedHeights, planned_heights};
-pub use machining_tilt::orientation_from_face;
 pub use machining_holes::hole_selection;
+pub use machining_orient::{Axes as OrientationAxes, orientation_axes};
 pub use machining_rough::planned_rough;
+pub use machining_tilt::orientation_from_face;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use motion::drives_solved;
@@ -363,11 +363,11 @@ mod machining;
 mod machining_files;
 mod machining_heights;
 mod machining_holes;
-mod machining_orient;
 mod machining_library;
 mod machining_machines;
 mod machining_materials;
 mod machining_mill_turn;
+mod machining_orient;
 mod machining_posts;
 mod machining_rough;
 mod machining_thread;

@@ -213,10 +213,20 @@ pub(crate) fn pocket(region: &Region2, tool: &Tool, params: &ClearParams, entry:
     }
     let least = ways.iter().map(|w| w.2.left).fold(f64::INFINITY, f64::min);
     ways.retain(|w| w.2.left <= least + LEFT);
-    ways.into_iter().min_by(|a, b| a.2.minutes.total_cmp(&b.2.minutes)).ok_or_else(|| why.unwrap_or_else(|| CamError::Invalid("the tool does not fit the pocket".into())))
+    ways.into_iter()
+        .min_by(|a, b| a.2.minutes.total_cmp(&b.2.minutes))
+        .ok_or_else(|| why.unwrap_or_else(|| CamError::Invalid("the tool does not fit the pocket".into())))
 }
 
-pub(crate) fn trochoidal(region: &Region2, r: f64, angle: f64, params: &ClearParams, entry: &Entry, cut: &Cut, material: Option<&Stock>) -> Result<Toolpath> {
+pub(crate) fn trochoidal(
+    region: &Region2,
+    r: f64,
+    angle: f64,
+    params: &ClearParams,
+    entry: &Entry,
+    cut: &Cut,
+    material: Option<&Stock>,
+) -> Result<Toolpath> {
     if params.climb {
         let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
         return Ok(Toolpath { moves: trochoid::clear(&shape, r, angle, cut, entry, material)? });
@@ -255,18 +265,45 @@ mod tests {
     }
 
     fn cut() -> Cut {
-        Cut { heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom: -15.0 }, feeds: Feeds { cut: 1000.0, plunge: 300.0 }, stepdown: 15.0, link: Default::default() }
+        Cut {
+            heights: Heights { clearance: 10.0, retract: 2.0, top: 0.0, bottom: -15.0 },
+            feeds: Feeds { cut: 1000.0, plunge: 300.0 },
+            stepdown: 15.0,
+            link: Default::default(),
+        }
     }
 
     fn shapes() -> Vec<(&'static str, Region2)> {
         vec![
             ("Tasche 80x50", rect(80.0, 50.0)),
-            ("Tasche mit Insel", Region2 { outer: rect(80.0, 60.0).outer, holes: vec![poly(&[(30.0, 22.0), (50.0, 22.0), (50.0, 38.0), (30.0, 38.0)])] }),
+            (
+                "Tasche mit Insel",
+                Region2 { outer: rect(80.0, 60.0).outer, holes: vec![poly(&[(30.0, 22.0), (50.0, 22.0), (50.0, 38.0), (30.0, 38.0)])] },
+            ),
             ("L-Tasche", Region2 { outer: poly(&[(0.0, 0.0), (80.0, 0.0), (80.0, 22.0), (25.0, 22.0), (25.0, 60.0), (0.0, 60.0)]), holes: vec![] }),
             ("Nut 20", rect(80.0, 20.0)),
             ("Nut 15", rect(80.0, 15.0)),
             ("Nut 12", rect(80.0, 12.0)),
-            ("Hantel", Region2 { outer: poly(&[(0.0, 0.0), (30.0, 0.0), (30.0, 9.0), (60.0, 9.0), (60.0, 0.0), (90.0, 0.0), (90.0, 30.0), (60.0, 30.0), (60.0, 21.0), (30.0, 21.0), (30.0, 30.0), (0.0, 30.0)]), holes: vec![] }),
+            (
+                "Hantel",
+                Region2 {
+                    outer: poly(&[
+                        (0.0, 0.0),
+                        (30.0, 0.0),
+                        (30.0, 9.0),
+                        (60.0, 9.0),
+                        (60.0, 0.0),
+                        (90.0, 0.0),
+                        (90.0, 30.0),
+                        (60.0, 30.0),
+                        (60.0, 21.0),
+                        (30.0, 21.0),
+                        (30.0, 30.0),
+                        (0.0, 30.0),
+                    ]),
+                    holes: vec![],
+                },
+            ),
         ]
     }
 
@@ -276,11 +313,25 @@ mod tests {
         let mut bad = Vec::new();
         for (name, region) in shapes() {
             for strategy in [Strategy::Trochoidal, Strategy::Adaptive, Strategy::Auto] {
-                let params = ClearParams { strategy, stock_to_leave: 0.2, max_angle: Some(37.0_f64.to_radians()), acceleration: Some(1000.0), max_feed: Some(4000.0), ..Default::default() };
+                let params = ClearParams {
+                    strategy,
+                    stock_to_leave: 0.2,
+                    max_angle: Some(37.0_f64.to_radians()),
+                    acceleration: Some(1000.0),
+                    max_feed: Some(4000.0),
+                    ..Default::default()
+                };
                 match clear(std::slice::from_ref(&region), &tool, &params, &Entry::default(), &cut()) {
                     Ok(c) => {
                         let (s, l) = c.pockets[0];
-                        println!("{name:17} {strategy:?}->{s:?}: peak {:.0}° free {:.0}% left {:.1}% {:.1} min, {} moves", l.peak.to_degrees(), l.free * 100.0, l.left * 100.0, l.minutes, c.path.moves.len());
+                        println!(
+                            "{name:17} {strategy:?}->{s:?}: peak {:.0}° free {:.0}% left {:.1}% {:.1} min, {} moves",
+                            l.peak.to_degrees(),
+                            l.free * 100.0,
+                            l.left * 100.0,
+                            l.minutes,
+                            c.path.moves.len()
+                        );
                         if strategy != Strategy::Adaptive && l.left > 0.03 {
                             bad.push(format!("{name} {strategy:?} leaves {}", l.left));
                         }
@@ -303,7 +354,13 @@ mod tests {
         for (machine, acceleration, max_feed) in [("langsam", 300.0, 3000.0), ("schnell", 5000.0, 15000.0)] {
             let mut last = f64::INFINITY;
             for degrees in [20.0_f64, 30.0, 40.0, 55.0] {
-                let params = ClearParams { strategy: Strategy::Trochoidal, max_angle: Some(degrees.to_radians()), acceleration: Some(acceleration), max_feed: Some(max_feed), ..Default::default() };
+                let params = ClearParams {
+                    strategy: Strategy::Trochoidal,
+                    max_angle: Some(degrees.to_radians()),
+                    acceleration: Some(acceleration),
+                    max_feed: Some(max_feed),
+                    ..Default::default()
+                };
                 let minutes = clear(&[rect(80.0, 20.0)], &tool, &params, &Entry::default(), &cut()).unwrap().pockets[0].1.minutes;
                 println!("{machine} {degrees}: {minutes:.2} min");
                 assert!(minutes < last, "{machine} {degrees}: {minutes} after {last}");

@@ -102,7 +102,11 @@ impl Orientation {
         let (m, origin) = crate::kinematics::chain_pose(&chain, angles, pivot)?;
         crate::kinematics::check_travel(&chain, &names, angles)?;
         Ok(Orientation {
-            axes: axes.iter().zip(angles).map(|(a, d)| TiltAxis { name: a.name.clone(), degrees: *d, direction: a.direction.vector(), kind: a.kind }).collect(),
+            axes: axes
+                .iter()
+                .zip(angles)
+                .map(|(a, d)| TiltAxis { name: a.name.clone(), degrees: *d, direction: a.direction.vector(), kind: a.kind })
+                .collect(),
             tool_axis: crate::kinematics::column(&m, 2),
             frame: [crate::kinematics::column(&m, 0), crate::kinematics::column(&m, 1), crate::kinematics::column(&m, 2)],
             origin,
@@ -143,7 +147,10 @@ impl Orientation {
         let finite = self.axes.iter().all(|a| a.degrees.is_finite() && a.direction.iter().all(|v| v.is_finite()))
             && self.tool_axis.iter().chain(self.origin.iter()).chain(self.pivot.iter()).chain(self.frame.iter().flatten()).all(|v| v.is_finite());
         if !finite || self.axes.is_empty() || self.axes.len() > crate::kinematics::MAX_CHAIN {
-            return Err(crate::CamError::Unsafe(format!("a tilted work plane has 1 to {} rotary axes and finite numbers", crate::kinematics::MAX_CHAIN)));
+            return Err(crate::CamError::Unsafe(format!(
+                "a tilted work plane has 1 to {} rotary axes and finite numbers",
+                crate::kinematics::MAX_CHAIN
+            )));
         }
         if self.axes.iter().any(|a| !crate::machine::valid_axis_name(&a.name)) {
             return Err(crate::CamError::Unsafe("a rotary axis is named by one letter that is no other address word".into()));

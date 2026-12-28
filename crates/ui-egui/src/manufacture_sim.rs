@@ -325,12 +325,16 @@ impl Sim {
             (Some((frame, _)), Some(r)) => crate::manufacture_turn::material(r, *frame, &turn_ops, turn_times, incomplete),
             _ => None,
         };
-        let material = if lathe { turned } else { inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
-            let smallest = plan_ops.iter().map(|op| op.tool.diameter).fold(f64::INFINITY, f64::min);
-            let cell = mat::cell_for(smallest, [stock.1[0] - stock.0[0], stock.1[1] - stock.0[1]]);
-            let model = part_triangles(app, setup, &frame);
-            mat::Material::new(mat::Plan { frame, stock, cell, ops: plan_ops, model }, plan_times, incomplete)
-        }) };
+        let material = if lathe {
+            turned
+        } else {
+            inputs.filter(|_| !plan_ops.is_empty()).map(|(frame, stock)| {
+                let smallest = plan_ops.iter().map(|op| op.tool.diameter).fold(f64::INFINITY, f64::min);
+                let cell = mat::cell_for(smallest, [stock.1[0] - stock.0[0], stock.1[1] - stock.0[1]]);
+                let model = part_triangles(app, setup, &frame);
+                mat::Material::new(mat::Plan { frame, stock, cell, ops: plan_ops, model }, plan_times, incomplete)
+            })
+        };
         Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other, material })
     }
 
@@ -1182,13 +1186,21 @@ mod tests {
     fn manufacture_simulation_cuts_a_tilted_operation_with_its_axis() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10,"body_name":"Block"})).unwrap();
-        h.app.run("machining.tool.define", json!({"number":1,"diameter":6,"flute_length":20,"spindle_rpm":8000,"feed":600,"plunge_feed":200,"stepdown":1})).unwrap();
+        h.app
+            .run(
+                "machining.tool.define",
+                json!({"number":1,"diameter":6,"flute_length":20,"spindle_rpm":8000,"feed":600,"plunge_feed":200,"stepdown":1}),
+            )
+            .unwrap();
         h.app
             .run("machining.machines.save", json!({"id":"mini","name":"Minimill","post":"linuxcnc","rotary":{"positioned":true,"fourth":true,"axes":[{"name":"A","direction":"x","kind":"table","min":-120,"max":120}]}}))
             .unwrap();
         h.app.run("machining.setup", json!({"name":"Top","machine":"mini","work_origin":[0,0,10],"stock":{"min":[0,0,0],"max":[40,30,10]}})).unwrap();
         h.app
-            .run("machining.op.contour", json!({"setup":"Top","name":"Upright","tool":1,"outer":[[2,2],[38,2],[38,28],[2,28]],"side":"on","bottom":-1,"stepdown":1}))
+            .run(
+                "machining.op.contour",
+                json!({"setup":"Top","name":"Upright","tool":1,"outer":[[2,2],[38,2],[38,28],[2,28]],"side":"on","bottom":-1,"stepdown":1}),
+            )
             .unwrap();
         h.app
             .run("machining.op.contour", json!({"setup":"Top","name":"Side","tool":1,"outer":[[2,2],[38,2],[38,8],[2,8]],"side":"on","top":30,"bottom":29,"clearance":40,"retract":35,"stepdown":1,"orientation":{"angles":{"A":-90}}}))

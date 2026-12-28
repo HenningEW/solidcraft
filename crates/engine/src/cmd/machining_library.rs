@@ -61,7 +61,10 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
 fn remove_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.library.remove_tool";
     let path = resolve(cmd, p)?;
-    let number = num(p, "number").filter(|n| *n >= 1.0 && *n <= 9999.0 && n.fract() == 0.0).map(|n| n as u32).ok_or_else(|| bad(cmd, "`number` must be an integer 1…9999"))?;
+    let number = num(p, "number")
+        .filter(|n| *n >= 1.0 && *n <= 9999.0 && n.fract() == 0.0)
+        .map(|n| n as u32)
+        .ok_or_else(|| bad(cmd, "`number` must be an integer 1…9999"))?;
     let mut library = read(cmd, &path)?;
     if !library.remove(number) {
         return Err(bad(cmd, format!("no tool {number} in the library")));

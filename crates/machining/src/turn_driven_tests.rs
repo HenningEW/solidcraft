@@ -153,7 +153,12 @@ fn a_face_pocket_on_the_axis_is_refused_and_one_beside_it_is_milled_inside_its_s
         sections: Vec::new(),
     };
     // A line through the centre crosses the axis; so does the clearing of a pocket that holds it (its passes run through the middle).
-    let through = FaceMillParams { pocket: false, side: crate::params::Side::On, shape: FaceShape::Polygon(vec![[0.0, 0.0], [10.0, 5.0], [10.0, -5.0]]), ..p.clone() };
+    let through = FaceMillParams {
+        pocket: false,
+        side: crate::params::Side::On,
+        shape: FaceShape::Polygon(vec![[0.0, 0.0], [10.0, 5.0], [10.0, -5.0]]),
+        ..p.clone()
+    };
     let e = plan_face_mill(&base(&t, Some(&m)), &through).unwrap_err().to_string();
     assert!(e.contains("axis"), "{e}");
     assert!(plan_face_mill(&base(&t, Some(&m)), &p).unwrap_err().to_string().contains("axis"));
@@ -177,7 +182,14 @@ fn a_face_pocket_on_the_axis_is_refused_and_one_beside_it_is_milled_inside_its_s
 #[test]
 fn radial_holes_stand_on_the_surface_at_their_angle_and_z() {
     let (t, m) = (drill(), lathe(true));
-    let lat = LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 0.0], [-20.0, 120.0], [-30.0, 240.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 0.0 };
+    let lat = LateralDrillParams {
+        common: DrivenCommon::default(),
+        holes: vec![[-20.0, 0.0], [-20.0, 120.0], [-30.0, 240.0]],
+        depth: 5.0,
+        peck: None,
+        dwell: 0.0,
+        y_offset: 0.0,
+    };
     let plan = plan_lateral_drill(&base(&t, Some(&m)), &lat).unwrap();
     assert_eq!(plan.holes, 3);
     assert_eq!(plan.work.mode, DrivenMode::Lateral);
@@ -204,13 +216,22 @@ fn radial_holes_stand_on_the_surface_at_their_angle_and_z() {
 #[test]
 fn a_groove_on_the_cylinder_goes_down_in_levels_and_turns_at_each() {
     let (t, m) = (mill(), lathe(false));
-    let p = LateralMillParams { common: DrivenCommon::default(), points: vec![[-10.0, 0.0], [-30.0, 90.0]], depth: 2.0, stepdown: Some(1.0), y_offset: 0.0 };
+    let p = LateralMillParams {
+        common: DrivenCommon::default(),
+        points: vec![[-10.0, 0.0], [-30.0, 90.0]],
+        depth: 2.0,
+        stepdown: Some(1.0),
+        y_offset: 0.0,
+    };
     let plan = plan_lateral_mill(&base(&t, Some(&m)), &p).unwrap();
     let f = feeds(&plan);
     // Two levels, x 19 then 18: down on the spot, along, down, back.
     let at: Vec<(f64, f64, f64)> = f.iter().map(|v| (v.x, v.y, v.z)).collect();
     assert_eq!(at, vec![(19.0, 0.0, -10.0), (19.0, 90.0, -30.0), (18.0, 90.0, -30.0), (18.0, 0.0, -10.0)]);
-    assert!(matches!(plan.path.moves.iter().find(|m| matches!(m, Move::Feed { .. })), Some(Move::Feed { feed, .. }) if (*feed - 100.0).abs() < 1e-9), "the plunge feed first");
+    assert!(
+        matches!(plan.path.moves.iter().find(|m| matches!(m, Move::Feed { .. })), Some(Move::Feed { feed, .. }) if (*feed - 100.0).abs() < 1e-9),
+        "the plunge feed first"
+    );
     // Deeper than the radius is refused, and the held stretch.
     let deep = LateralMillParams { depth: 21.0, ..p.clone() };
     assert!(plan_lateral_mill(&base(&t, Some(&m)), &deep).is_err());
@@ -274,7 +295,14 @@ fn a_face_drilling_is_written_with_the_live_tool_the_face_plane_and_feed_per_min
 #[test]
 fn a_radial_drilling_is_written_with_c_and_y_and_reads_back_in_degrees() {
     let (t, m) = (drill(), lathe(true));
-    let lat = LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 0.0], [-20.0, 120.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 4.0 };
+    let lat = LateralDrillParams {
+        common: DrivenCommon::default(),
+        holes: vec![[-20.0, 0.0], [-20.0, 120.0]],
+        depth: 5.0,
+        peck: None,
+        dwell: 0.0,
+        y_offset: 4.0,
+    };
     let plan = plan_lateral_drill(&base(&t, Some(&m)), &lat).unwrap();
     let program = program_of(&plan, &t);
     let text = emit(&program, &lathe_post()).unwrap();
@@ -306,8 +334,23 @@ fn a_drill_path_in_a_side_plane_is_what_the_radial_drilling_plans() {
     let lat = LateralDrillParams { common: DrivenCommon::default(), holes: vec![[-20.0, 90.0]], depth: 5.0, peck: None, dwell: 0.0, y_offset: 0.0 };
     let d7 = plan_lateral_drill(&base(&t, Some(&m)), &lat).unwrap();
     let c = DrivenCommon::default();
-    let params = DrillParams { cycle: CycleKind::Drill, depth: DepthMode::FullDiameter, peck: 0.0, chip_retract: 0.0, dwell: 0.0, rpm: 3000.0, order: false, return_to_r: false, expanded: true };
-    let cut = Cut { heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -5.0 }, feeds: Feeds { cut: 300.0, plunge: 150.0 }, stepdown: 5.0, link: Default::default() };
+    let params = DrillParams {
+        cycle: CycleKind::Drill,
+        depth: DepthMode::FullDiameter,
+        peck: 0.0,
+        chip_retract: 0.0,
+        dwell: 0.0,
+        rpm: 3000.0,
+        order: false,
+        return_to_r: false,
+        expanded: true,
+    };
+    let cut = Cut {
+        heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -5.0 },
+        feeds: Feeds { cut: 300.0, plunge: 150.0 },
+        stepdown: 5.0,
+        link: Default::default(),
+    };
     let (local, _) = crate::drill::drill(&[DrillHole { x: 0.0, y: 0.0, top: 0.0, bottom: -5.0, through: false }], &t, &params, &cut).unwrap();
     // In the side plane the hole is at X' 20 (Z -20), on the centre line (Y' 0), the surface at Z' 20 (the radius).
     let plane = Toolpath {
@@ -336,8 +379,23 @@ fn a_drill_path_in_the_end_face_is_what_the_face_drilling_plans() {
     let holes = vec![[10.0, 0.0], [0.0, 12.0]];
     let d7 = plan_face_drill(&base(&t, Some(&m)), &face_drill(holes.clone())).unwrap();
     let c = DrivenCommon::default();
-    let params = DrillParams { cycle: CycleKind::Drill, depth: DepthMode::FullDiameter, peck: 0.0, chip_retract: 0.0, dwell: 0.0, rpm: 3000.0, order: false, return_to_r: false, expanded: true };
-    let cut = Cut { heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -8.0 }, feeds: Feeds { cut: 300.0, plunge: 150.0 }, stepdown: 8.0, link: Default::default() };
+    let params = DrillParams {
+        cycle: CycleKind::Drill,
+        depth: DepthMode::FullDiameter,
+        peck: 0.0,
+        chip_retract: 0.0,
+        dwell: 0.0,
+        rpm: 3000.0,
+        order: false,
+        return_to_r: false,
+        expanded: true,
+    };
+    let cut = Cut {
+        heights: Heights { clearance: c.clearance, retract: c.retract, top: 0.0, bottom: -8.0 },
+        feeds: Feeds { cut: 300.0, plunge: 150.0 },
+        stepdown: 8.0,
+        link: Default::default(),
+    };
     let hs: Vec<DrillHole> = holes.iter().map(|h| DrillHole { x: h[0], y: h[1], top: 0.0, bottom: -8.0, through: false }).collect();
     let (plane, _) = crate::drill::drill(&hs, &t, &params, &cut).unwrap();
     let stock = Stock { r0: 0.0, r1: 20.0, free: (-45.0, 0.0), z_face: 0.0, safe_radius: 25.0, safe_height: 5.0 };

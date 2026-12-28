@@ -154,10 +154,18 @@ mod tests {
         let count = |r: &Value| r["materials"].as_array().map_or(0, Vec::len);
         assert_eq!(count(&run(&mut s, "machining.materials.list", json!({"path": at}))), 8);
         assert!(!path.exists(), "listing writes nothing");
-        let saved = run(&mut s, "machining.materials.save", json!({"path": at, "name": "16MnCr5", "aliases": ["1.7131"], "group": "low_alloy_steel", "hardness": 180}));
+        let saved = run(
+            &mut s,
+            "machining.materials.save",
+            json!({"path": at, "name": "16MnCr5", "aliases": ["1.7131"], "group": "low_alloy_steel", "hardness": 180}),
+        );
         let new = saved["materials"].as_array().unwrap().iter().find(|m| m["id"] == "16mncr5").unwrap();
         assert_eq!((count(&saved), &new["kc1"], &new["group"]), (9, &json!(1725.0), &json!("low_alloy_steel")), "{new}");
-        let changed = run(&mut s, "machining.materials.save", json!({"path": at, "id": "16mncr5", "name": "16MnCr5", "kc1": 1600, "mc": 0.25, "speed": [300, 400], "feed_per_tooth": [0.01, 0.015], "width": [0.1, 0.12]}));
+        let changed = run(
+            &mut s,
+            "machining.materials.save",
+            json!({"path": at, "id": "16mncr5", "name": "16MnCr5", "kc1": 1600, "mc": 0.25, "speed": [300, 400], "feed_per_tooth": [0.01, 0.015], "width": [0.1, 0.12]}),
+        );
         assert_eq!(count(&changed), 9);
         for bad in [
             json!({"name": "16MnCr5"}),

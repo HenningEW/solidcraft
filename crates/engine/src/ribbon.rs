@@ -14,7 +14,10 @@ pub const TURNING_TAB: &str = "CAM TURNING";
 /// The first setup whose machine turns: its machine (the design's own copy of it) has the technology `turning`.
 /// The design's copy is read, not the machine list file, so this is cheap enough to ask for every frame.
 pub fn turning_setup(settings: &solidcraft_doc::machining::CamSettings) -> Option<&solidcraft_doc::machining::CamSetup> {
-    settings.setups.iter().find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str())))
+    settings
+        .setups
+        .iter()
+        .find(|setup| setup.machine_data.as_ref().is_some_and(|m| m.technologies.turning && setup.machine.as_deref() == Some(m.id.as_str())))
 }
 
 /// Whether a turning operation can go to `setup`: its machine turns, or it has no machine yet (the machine is chosen later,
@@ -29,7 +32,10 @@ pub fn can_turn(setup: &solidcraft_doc::machining::CamSetup) -> bool {
 /// The setup a new turning operation goes to: the `picked` one (by name) when it can turn, else the first whose machine turns,
 /// else the first with no machine. `None` when every setup is on a machine that cannot turn: a milling machine's setup is
 /// never taken, and nothing jumps to another setup unasked when the picked one fits.
-pub fn turning_target<'a>(settings: &'a solidcraft_doc::machining::CamSettings, picked: Option<&str>) -> Option<&'a solidcraft_doc::machining::CamSetup> {
+pub fn turning_target<'a>(
+    settings: &'a solidcraft_doc::machining::CamSettings,
+    picked: Option<&str>,
+) -> Option<&'a solidcraft_doc::machining::CamSetup> {
     picked
         .and_then(|name| settings.setup(name))
         .filter(|setup| can_turn(setup))
@@ -110,7 +116,13 @@ pub const SECTIONS: &[Section] = &[
         tab: MILLING_TAB,
         panel: "2D",
         promoted: 6,
-        ids: &["ui.manufacture.op.rough", "ui.manufacture.op.face", "ui.manufacture.op.contour", "ui.manufacture.op.pocket", "ui.manufacture.op.chamfer"],
+        ids: &[
+            "ui.manufacture.op.rough",
+            "ui.manufacture.op.face",
+            "ui.manufacture.op.contour",
+            "ui.manufacture.op.pocket",
+            "ui.manufacture.op.chamfer",
+        ],
     },
     Section { tab: MILLING_TAB, panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
     simulation_section(MILLING_TAB),
@@ -123,7 +135,13 @@ pub const SECTIONS: &[Section] = &[
         tab: TURNING_TAB,
         panel: "TURNING",
         promoted: 5,
-        ids: &["ui.manufacture.op.turn_face", "ui.manufacture.op.turn_rough", "ui.manufacture.op.turn_finish", "ui.manufacture.op.turn_groove", "ui.manufacture.op.turn_part"],
+        ids: &[
+            "ui.manufacture.op.turn_face",
+            "ui.manufacture.op.turn_rough",
+            "ui.manufacture.op.turn_finish",
+            "ui.manufacture.op.turn_groove",
+            "ui.manufacture.op.turn_part",
+        ],
     },
     Section { tab: TURNING_TAB, panel: "HOLES", promoted: 2, ids: &["ui.manufacture.op.turn_drill", "ui.manufacture.op.turn_thread"] },
     simulation_section(TURNING_TAB),
@@ -996,15 +1014,25 @@ mod tests {
             assert!((spec.enabled)(&session).is_err(), "{id} needs a setup");
         }
         session.doc_mut().machining.setups.push(setup("Mill", Some(("mill", false))));
-        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_err(), "the only setup is on a machine that cannot turn");
+        assert!(
+            (crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_err(),
+            "the only setup is on a machine that cannot turn"
+        );
         session.doc_mut().machining.setups.push(setup("Plain", None));
-        assert!((crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_ok(), "a setup without a machine takes it");
+        assert!(
+            (crate::find_command("ui.manufacture.op.turn_face").expect("turn face").enabled)(&session).is_ok(),
+            "a setup without a machine takes it"
+        );
     }
 
     #[test]
     fn the_shared_sections_are_the_same_in_every_technology_tab() {
         let shared = |tab: &str| -> Vec<(&'static str, usize, &'static [&'static str])> {
-            SECTIONS.iter().filter(|s| s.tab == tab && ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"].contains(&s.panel)).map(|s| (s.panel, s.promoted, s.ids)).collect()
+            SECTIONS
+                .iter()
+                .filter(|s| s.tab == tab && ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"].contains(&s.panel))
+                .map(|s| (s.panel, s.promoted, s.ids))
+                .collect()
         };
         let first = shared(TECHNOLOGY_TABS[0]);
         assert_eq!(first.iter().map(|s| s.0).collect::<Vec<_>>(), ["SETUP", "SIMULATION", "OUTPUT", "TOOLS"]);

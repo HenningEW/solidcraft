@@ -74,7 +74,8 @@ pub fn chamfer(regions: &[Region2], tool: &Tool, params: &ChamferParams, cut: &C
     // The stand-in: a flat mill as wide as the tool axis is far from the edge (or the edge itself
     // when the tool axis runs on it).
     let on_edge = p.offset < 1e-6;
-    let mut stand_in = Tool::new(tool.number, ToolKind::FlatEndmill, if on_edge { 1.0e-3 } else { p.offset * 2.0 }, p.depth + params.tip_offset + 1.0);
+    let mut stand_in =
+        Tool::new(tool.number, ToolKind::FlatEndmill, if on_edge { 1.0e-3 } else { p.offset * 2.0 }, p.depth + params.tip_offset + 1.0);
     stand_in.flutes = tool.flutes;
     let heights = Heights { clearance: cut.heights.clearance, retract: cut.heights.retract, top: p.tip_z, bottom: p.tip_z };
     if heights.clearance < heights.retract || heights.retract < heights.top {
@@ -82,6 +83,14 @@ pub fn chamfer(regions: &[Region2], tool: &Tool, params: &ChamferParams, cut: &C
     }
     let run = Cut { heights, feeds: Feeds { cut: cut.feeds.cut, plunge: cut.feeds.plunge }, stepdown: 1.0, link: Default::default() };
     let side = if on_edge { Side::On } else { params.side };
-    let contour_params = ContourParams { side, climb: params.climb, stock_to_leave: 0.0, tolerance: params.tolerance, ramp_angle: 0.0, stock_to_leave_axial: 0.0, options: Default::default() };
+    let contour_params = ContourParams {
+        side,
+        climb: params.climb,
+        stock_to_leave: 0.0,
+        tolerance: params.tolerance,
+        ramp_angle: 0.0,
+        stock_to_leave_axial: 0.0,
+        options: Default::default(),
+    };
     contour(regions, &stand_in, &contour_params, &run)
 }

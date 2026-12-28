@@ -156,7 +156,12 @@ impl ContourRef {
                 }
                 SectionRange::Pieces { from, to } => {
                     if from > to || to >= self.pieces {
-                        return invalid(format!("section {}: the contour has {} pieces (0 to {})", i + 1, self.pieces, self.pieces.saturating_sub(1)));
+                        return invalid(format!(
+                            "section {}: the contour has {} pieces (0 to {})",
+                            i + 1,
+                            self.pieces,
+                            self.pieces.saturating_sub(1)
+                        ));
                     }
                 }
                 SectionRange::Angle { from, to } => {
@@ -380,7 +385,11 @@ mod tests {
         assert!(apply(&lap(), &c, &far, &[600.0]).is_err());
         let piece = [sec(SectionRange::Pieces { from: 0, to: 4 }, SectionFeed::Percent(50.0))];
         assert!(apply(&lap(), &c, &piece, &[600.0]).is_err());
-        let dir = [Section { range: SectionRange::Length { from: 0.0, to: 5.0 }, direction: Some(crate::Dir::Backward), feed: Some(SectionFeed::Percent(50.0)) }];
+        let dir = [Section {
+            range: SectionRange::Length { from: 0.0, to: 5.0 },
+            direction: Some(crate::Dir::Backward),
+            feed: Some(SectionFeed::Percent(50.0)),
+        }];
         assert!(apply(&lap(), &c, &dir, &[600.0]).is_err());
         let zero = [sec(SectionRange::Length { from: 0.0, to: 5.0 }, SectionFeed::Percent(0.0))];
         assert!(apply(&lap(), &c, &zero, &[600.0]).is_err());
@@ -408,7 +417,10 @@ mod tests {
         let arcs: Vec<_> = p.moves.iter().filter_map(|m| if let Move::Arc { to, feed, .. } = *m { Some((to, feed)) } else { None }).collect();
         assert_eq!(arcs.len(), 2, "{arcs:?}");
         let ang = 5.0 / 10.0;
-        assert!((arcs[0].0.x - 10.0 * cad_geom::det::cos(ang)).abs() < 0.01 && (arcs[0].0.y - 10.0 * cad_geom::det::sin(ang)).abs() < 0.01, "{arcs:?}");
+        assert!(
+            (arcs[0].0.x - 10.0 * cad_geom::det::cos(ang)).abs() < 0.01 && (arcs[0].0.y - 10.0 * cad_geom::det::sin(ang)).abs() < 0.01,
+            "{arcs:?}"
+        );
         assert!((arcs[0].1 - 500.0).abs() < 1e-9 && (arcs[1].1 - 200.0).abs() < 1e-9);
         assert_eq!(a.highest, Some((1, 200.0)));
     }

@@ -8,11 +8,11 @@
 //! geometry the type needs; 2. Cutting data) and top to bottom on each tab. The cutting rows
 //! fill themselves from the ones typed (see [`crate::cutting_fields`]).
 
+use crate::ui_kit::tool_figure::ToolFigure;
 use egui::vec2;
 use serde_json::{Value, json};
 use solidcraft_machining::Cutting;
 use solidcraft_machining::silhouette::{Profile, Shape, outline};
-use crate::ui_kit::tool_figure::ToolFigure;
 
 use crate::SolveApp;
 use crate::cutting_fields::CuttingFields;
@@ -40,19 +40,149 @@ const TAB_ICONS: [&str; 2] = ["cam_tab_tool", "cam_tab_cutting"];
 
 /// The kinds a tool can be, in the order the type list shows them.
 const KINDS: &[Kind] = &[
-    Kind { id: "flat_endmill", label: "manufacture.flat_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "bull_endmill", label: "manufacture.bull_endmill", corner_radius: true, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "ball_endmill", label: "manufacture.ball_endmill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: true, thread: false, turn: false },
-    Kind { id: "chamfer_mill", label: "manufacture.chamfer_mill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: true, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "face_mill", label: "manufacture.face_mill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "drill", label: "manufacture.drill", corner_radius: false, tip_angle: Some(118.0), tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "spot_drill", label: "manufacture.spot_drill", corner_radius: false, tip_angle: Some(90.0), tip_diameter: false, pitch: false, ball: false, thread: false, turn: false },
-    Kind { id: "tap", label: "manufacture.tap", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false, thread: false, turn: false },
-    Kind { id: "thread_mill", label: "manufacture.thread_mill", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false, thread: true, turn: false },
-    Kind { id: "turning_tool", label: "manufacture.turning_tool", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: true },
-    Kind { id: "grooving_tool", label: "manufacture.grooving_tool", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: true },
-    Kind { id: "parting_tool", label: "manufacture.parting_tool", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: false, ball: false, thread: false, turn: true },
-    Kind { id: "thread_turning_tool", label: "manufacture.thread_turning_tool", corner_radius: false, tip_angle: None, tip_diameter: false, pitch: true, ball: false, thread: false, turn: true },
+    Kind {
+        id: "flat_endmill",
+        label: "manufacture.flat_endmill",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "bull_endmill",
+        label: "manufacture.bull_endmill",
+        corner_radius: true,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "ball_endmill",
+        label: "manufacture.ball_endmill",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: true,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "chamfer_mill",
+        label: "manufacture.chamfer_mill",
+        corner_radius: false,
+        tip_angle: Some(90.0),
+        tip_diameter: true,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "face_mill",
+        label: "manufacture.face_mill",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "drill",
+        label: "manufacture.drill",
+        corner_radius: false,
+        tip_angle: Some(118.0),
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "spot_drill",
+        label: "manufacture.spot_drill",
+        corner_radius: false,
+        tip_angle: Some(90.0),
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "tap",
+        label: "manufacture.tap",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: true,
+        ball: false,
+        thread: false,
+        turn: false,
+    },
+    Kind {
+        id: "thread_mill",
+        label: "manufacture.thread_mill",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: true,
+        ball: false,
+        thread: true,
+        turn: false,
+    },
+    Kind {
+        id: "turning_tool",
+        label: "manufacture.turning_tool",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: true,
+    },
+    Kind {
+        id: "grooving_tool",
+        label: "manufacture.grooving_tool",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: true,
+    },
+    Kind {
+        id: "parting_tool",
+        label: "manufacture.parting_tool",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: false,
+        thread: false,
+        turn: true,
+    },
+    Kind {
+        id: "thread_turning_tool",
+        label: "manufacture.thread_turning_tool",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: true,
+        ball: false,
+        thread: false,
+        turn: true,
+    },
 ];
 
 /// The keys of a tool as `machining.tool.define` takes them: what a library tool is copied with.
@@ -177,17 +307,24 @@ impl CutDraft {
 
     /// Write the typed and worked out values into `params`, or say which one is no number.
     fn write(&self, app: &SolveApp, size: (Option<f64>, Option<u32>), params: &mut Value) -> Result<(), String> {
-        for (key, value, what) in
-            [("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed"), ("hmax", &self.hmax, "manufacture.hmax"), ("stepdown", &self.stepdown, "manufacture.stepdown"), ("stepover", &self.stepover, "manufacture.stepover"),
-             ("entry_speed", &self.entry_speed, "manufacture.entry_speed"), ("entry_feed_per_tooth", &self.entry_feed_per_tooth, "manufacture.entry_feed_per_tooth"), ("entry_angle", &self.entry_angle, "manufacture.entry_angle")]
-        {
+        for (key, value, what) in [
+            ("plunge_feed", &self.plunge_feed, "manufacture.plunge_feed"),
+            ("hmax", &self.hmax, "manufacture.hmax"),
+            ("stepdown", &self.stepdown, "manufacture.stepdown"),
+            ("stepover", &self.stepover, "manufacture.stepover"),
+            ("entry_speed", &self.entry_speed, "manufacture.entry_speed"),
+            ("entry_feed_per_tooth", &self.entry_feed_per_tooth, "manufacture.entry_feed_per_tooth"),
+            ("entry_angle", &self.entry_angle, "manufacture.entry_angle"),
+        ] {
             if !value.trim().is_empty() {
                 params[key] = json!(positive(app, value, app.tr_by_id(what))?);
             }
         }
         let cutting = self.cut.values(size.0, size.1);
         // The rows round what they show (to these decimals): an untouched value keeps its own.
-        for (key, value, decimals) in [("cutting_speed", cutting.vc, 1), ("feed_per_tooth", cutting.fz, 4), ("spindle_rpm", cutting.n, 0), ("feed", cutting.vf, 1)] {
+        for (key, value, decimals) in
+            [("cutting_speed", cutting.vc, 1), ("feed_per_tooth", cutting.fz, 4), ("spindle_rpm", cutting.n, 0), ("feed", cutting.vf, 1)]
+        {
             if let Some(value) = value {
                 let half = 0.5 * 10f64.powi(-decimals) + 1e-9;
                 let kept = self.stored[key].as_f64().filter(|stored| (stored - value).abs() <= half);
@@ -537,7 +674,19 @@ impl Draft {
             Value::Object(stored) if stored.get("kind").and_then(Value::as_str) == Some(kind.id) => {
                 let mut kept = stored.clone();
                 kept.retain(|key, value| !value.is_null() && TOOL_KEYS.contains(&key.as_str()));
-                for key in CUT_KEYS.iter().copied().chain(["coolant", "flutes", "overall_length", "shank_diameter", "overhang", "tool_material", "turning", "turret", "station", "offset_x", "offset_z"]) {
+                for key in CUT_KEYS.iter().copied().chain([
+                    "coolant",
+                    "flutes",
+                    "overall_length",
+                    "shank_diameter",
+                    "overhang",
+                    "tool_material",
+                    "turning",
+                    "turret",
+                    "station",
+                    "offset_x",
+                    "offset_z",
+                ]) {
                     kept.remove(key);
                 }
                 // A turning tool's size is worked out from its shank and insert when it is saved.
@@ -612,7 +761,9 @@ impl Draft {
             params[key] = if matches!(key, "flutes" | "turret" | "station") { json!(parsed as u64) } else { json!(parsed) };
         }
         // The offsets are measured values: zero and negative ones are real.
-        for (key, value, what) in [("offset_x", &self.offset_x, "manufacture.library.offset_x"), ("offset_z", &self.offset_z, "manufacture.library.offset_z")] {
+        for (key, value, what) in
+            [("offset_x", &self.offset_x, "manufacture.library.offset_x"), ("offset_z", &self.offset_z, "manufacture.library.offset_z")]
+        {
             if let Some(v) = maybe(app, value, app.tr_by_id(what))? {
                 params[key] = json!(v);
             }
@@ -723,8 +874,14 @@ impl Window {
 }
 
 /// The columns of the cutting data under the table.
-const CUTTING_COLUMNS: [&str; 6] =
-    ["manufacture.material", "manufacture.library.col_vc", "manufacture.library.col_fz", "manufacture.hmax", "manufacture.library.col_n", "manufacture.library.col_vf"];
+const CUTTING_COLUMNS: [&str; 6] = [
+    "manufacture.material",
+    "manufacture.library.col_vc",
+    "manufacture.library.col_fz",
+    "manufacture.hmax",
+    "manufacture.library.col_n",
+    "manufacture.library.col_vf",
+];
 
 /// The cutting data of one tool as the table under the list shows it: the general set first, then one
 /// row per preset, only those that hold data. Each row says which set of the editor it is.
@@ -881,13 +1038,21 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
     let rows = listed(app, &app.manufacture.library, &window.filter, window.sort);
     let selected = window.selected;
     let sort = window.sort;
-    let cutting = selected.and_then(|n| app.manufacture.library.iter().find(|tool| tool["number"].as_u64() == Some(n))).map(|tool| cutting_rows(app, tool)).unwrap_or_default();
+    let cutting = selected
+        .and_then(|n| app.manufacture.library.iter().find(|tool| tool["number"].as_u64() == Some(n)))
+        .map(|tool| cutting_rows(app, tool))
+        .unwrap_or_default();
     let cutting_titles: Vec<String> = CUTTING_COLUMNS.iter().map(|id| app.tr_by_id(id).to_owned()).collect();
-    let cutting_columns: Vec<ui_kit::Column> = cutting_titles.iter().zip([2.4, 0.8, 0.8, 0.8, 0.8, 0.8]).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
+    let cutting_columns: Vec<ui_kit::Column> =
+        cutting_titles.iter().zip([2.4, 0.8, 0.8, 0.8, 0.8, 0.8]).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let (filter, message, path) = (&mut window.filter, &window.message, &window.path);
     let title = tr!(app, "cmd.ui_manufacture_tool_library");
-    let (new, edit, duplicate, delete) =
-        (tr!(app, "manufacture.library.new"), tr!(app, "manufacture.library.edit"), tr!(app, "manufacture.library.duplicate"), tr!(app, "manufacture.library.delete"));
+    let (new, edit, duplicate, delete) = (
+        tr!(app, "manufacture.library.new"),
+        tr!(app, "manufacture.library.edit"),
+        tr!(app, "manufacture.library.duplicate"),
+        tr!(app, "manufacture.library.delete"),
+    );
     let (mut pick, mut sort_click, mut edit_row, mut edit_set) = (None, None, None, None);
     let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_library"), "library", title)
@@ -902,85 +1067,101 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
                 let preview_width = t.form_card_width;
                 let list_width = (ui.available_width() - preview_width - t.space_12).max(t.form_card_width);
                 ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                ui.set_width(list_width);
-                if !path.is_empty() {
-                    ui.weak(path.as_str());
-                }
-                ui_kit::text_row(ui, tr!(app, "manufacture.library.filter"), filter, "");
-                ui.add_space(t.space_4);
-                egui::ScrollArea::vertical().max_height(ui_kit::table_row_height() * 10.0).auto_shrink([false, true]).show(ui, |ui| {
-                    ui_kit::table_custom(ui, "manufacture_tools", &columns, tr!(app, "manufacture.library.empty"), |ui, table| {
-                        table.headers(ui, |ui, column| {
-                            let arrow = if sort.0 != column { "" } else if sort.1 { " ▲" } else { " ▼" };
-                            let heading = egui::RichText::new(format!("{}{arrow}", titles[column])).strong().color(t.form_dim);
-                            if ui.add(egui::Label::new(heading).truncate().sense(egui::Sense::click())).clicked() {
-                                sort_click = Some(column);
-                            }
-                            true
-                        });
-                        for tool in &rows {
-                            let number = tool["number"].as_u64().unwrap_or_default();
-                            // A cell's text covers the row and takes the click before the row's own
-                            // response sees it, so the cells report it too.
-                            let (mut clicked, mut double_clicked) = (false, false);
-                            let response = table.row(ui, &format!("tool:{number}"), selected == Some(number), |row| {
-                                for column in 0..titles.len() {
-                                    let shown = row.cell(|ui| ui_kit::text(ui, &cell(app, tool, column), ui_kit::Text::Cell));
-                                    clicked |= shown.clicked();
-                                    double_clicked |= shown.double_clicked();
-                                }
-                            });
-                            if response.double_clicked() || double_clicked {
-                                edit_row = Some(number);
-                            } else if response.clicked() || clicked {
-                                pick = Some(number);
-                            }
+                    ui.vertical(|ui| {
+                        ui.set_width(list_width);
+                        if !path.is_empty() {
+                            ui.weak(path.as_str());
                         }
-                    });
-                });
-                if let Some(number) = selected {
-                    ui.add_space(t.space_4);
-                    ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_of_tool"));
-                    egui::ScrollArea::vertical().id_salt("manufacture_tool_cutting_scroll").max_height(ui_kit::table_row_height() * 6.0).auto_shrink([false, true]).show(ui, |ui| {
-                        ui_kit::table_custom(ui, "manufacture_tool_cutting", &cutting_columns, tr!(app, "manufacture.library.no_cutting"), |ui, table| {
-                            table.headers(ui, |ui, column| {
-                                let title = cutting_titles.get(column).map_or("", String::as_str);
-                                ui.add(egui::Label::new(egui::RichText::new(title).strong().color(t.form_dim)).truncate());
-                                true
-                            });
-                            for (set, cells) in &cutting {
-                                let mut double_clicked = false;
-                                let response = table.row(ui, &format!("cutting:{set}"), false, |row| {
-                                    for shown in cells {
-                                        double_clicked |= row.cell(|ui| ui_kit::text(ui, shown, ui_kit::Text::Cell)).double_clicked();
+                        ui_kit::text_row(ui, tr!(app, "manufacture.library.filter"), filter, "");
+                        ui.add_space(t.space_4);
+                        egui::ScrollArea::vertical().max_height(ui_kit::table_row_height() * 10.0).auto_shrink([false, true]).show(ui, |ui| {
+                            ui_kit::table_custom(ui, "manufacture_tools", &columns, tr!(app, "manufacture.library.empty"), |ui, table| {
+                                table.headers(ui, |ui, column| {
+                                    let arrow = if sort.0 != column {
+                                        ""
+                                    } else if sort.1 {
+                                        " ▲"
+                                    } else {
+                                        " ▼"
+                                    };
+                                    let heading = egui::RichText::new(format!("{}{arrow}", titles[column])).strong().color(t.form_dim);
+                                    if ui.add(egui::Label::new(heading).truncate().sense(egui::Sense::click())).clicked() {
+                                        sort_click = Some(column);
                                     }
+                                    true
                                 });
-                                if response.double_clicked() || double_clicked {
-                                    (edit_row, edit_set) = (Some(number), Some(*set));
+                                for tool in &rows {
+                                    let number = tool["number"].as_u64().unwrap_or_default();
+                                    // A cell's text covers the row and takes the click before the row's own
+                                    // response sees it, so the cells report it too.
+                                    let (mut clicked, mut double_clicked) = (false, false);
+                                    let response = table.row(ui, &format!("tool:{number}"), selected == Some(number), |row| {
+                                        for column in 0..titles.len() {
+                                            let shown = row.cell(|ui| ui_kit::text(ui, &cell(app, tool, column), ui_kit::Text::Cell));
+                                            clicked |= shown.clicked();
+                                            double_clicked |= shown.double_clicked();
+                                        }
+                                    });
+                                    if response.double_clicked() || double_clicked {
+                                        edit_row = Some(number);
+                                    } else if response.clicked() || clicked {
+                                        pick = Some(number);
+                                    }
                                 }
-                            }
+                            });
                         });
-                    });
-                }
-                if let Some((message, error)) = message {
-                    if *error {
-                        ui.colored_label(t.error, message);
-                    } else {
-                        ui.weak(message);
-                    }
-                }
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(preview_width);
-                    let chosen = selected.and_then(|n| app.manufacture.library.iter().find(|tool| tool["number"].as_u64() == Some(n)));
-                    match chosen {
-                        Some(tool) => preview(app, ui, &Draft::of(tool)),
-                        None => {
-                            ui_kit::text(ui, tr!(app, "manufacture.library.preview_pick"), ui_kit::Text::Hint("manufacture_tool_preview"));
+                        if let Some(number) = selected {
+                            ui.add_space(t.space_4);
+                            ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_of_tool"));
+                            egui::ScrollArea::vertical()
+                                .id_salt("manufacture_tool_cutting_scroll")
+                                .max_height(ui_kit::table_row_height() * 6.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui_kit::table_custom(
+                                        ui,
+                                        "manufacture_tool_cutting",
+                                        &cutting_columns,
+                                        tr!(app, "manufacture.library.no_cutting"),
+                                        |ui, table| {
+                                            table.headers(ui, |ui, column| {
+                                                let title = cutting_titles.get(column).map_or("", String::as_str);
+                                                ui.add(egui::Label::new(egui::RichText::new(title).strong().color(t.form_dim)).truncate());
+                                                true
+                                            });
+                                            for (set, cells) in &cutting {
+                                                let mut double_clicked = false;
+                                                let response = table.row(ui, &format!("cutting:{set}"), false, |row| {
+                                                    for shown in cells {
+                                                        double_clicked |= row.cell(|ui| ui_kit::text(ui, shown, ui_kit::Text::Cell)).double_clicked();
+                                                    }
+                                                });
+                                                if response.double_clicked() || double_clicked {
+                                                    (edit_row, edit_set) = (Some(number), Some(*set));
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                         }
-                    }
-                });
+                        if let Some((message, error)) = message {
+                            if *error {
+                                ui.colored_label(t.error, message);
+                            } else {
+                                ui.weak(message);
+                            }
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(preview_width);
+                        let chosen = selected.and_then(|n| app.manufacture.library.iter().find(|tool| tool["number"].as_u64() == Some(n)));
+                        match chosen {
+                            Some(tool) => preview(app, ui, &Draft::of(tool)),
+                            None => {
+                                ui_kit::text(ui, tr!(app, "manufacture.library.preview_pick"), ui_kit::Text::Hint("manufacture_tool_preview"));
+                            }
+                        }
+                    });
                 });
             },
             |ui| {
@@ -1013,28 +1194,37 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
     let kind_names: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let (draft, tab, error) = (&mut editor.draft, &mut editor.tab, &editor.error);
     let at = ctx.content_rect().center() + vec2(t.space_24 * 2.0, t.space_24 * 2.0);
-    ui_kit::Window::new(egui::Id::unique("sc_manufacture_tool_editor"), "hole", title).fields().cards(2.8).placed(egui::Align2::CENTER_CENTER, at).show(ctx, true, |ui| {
-        // The fields on the left, the tool as they describe it on the right, changing as they are typed.
-        let preview_width = t.form_card_width;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - preview_width - t.space_12).max(t.form_card_width));
-                ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
-                if *tab == 0 {
-                    tool_page(app, ui, draft, &kind_names);
-                } else {
-                    cutting_page(app, ui, draft);
-                }
-                if let Some(error) = error {
-                    ui.colored_label(t.error, error);
-                }
+    ui_kit::Window::new(egui::Id::unique("sc_manufacture_tool_editor"), "hole", title)
+        .fields()
+        .cards(2.8)
+        .placed(egui::Align2::CENTER_CENTER, at)
+        .show(ctx, true, |ui| {
+            // The fields on the left, the tool as they describe it on the right, changing as they are typed.
+            let preview_width = t.form_card_width;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - preview_width - t.space_12).max(t.form_card_width));
+                    ui_kit::segmented(
+                        ui,
+                        tab,
+                        &tabs,
+                        ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() },
+                    );
+                    if *tab == 0 {
+                        tool_page(app, ui, draft, &kind_names);
+                    } else {
+                        cutting_page(app, ui, draft);
+                    }
+                    if let Some(error) = error {
+                        ui.colored_label(t.error, error);
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(preview_width);
+                    preview(app, ui, draft);
+                });
             });
-            ui.vertical(|ui| {
-                ui.set_width(preview_width);
-                preview(app, ui, draft);
-            });
-        });
-    })
+        })
 }
 
 /// The side view of the tool the draft describes, or a note while its numbers are not usable yet.
@@ -1067,7 +1257,12 @@ fn preview(app: &SolveApp, ui: &mut egui::Ui, d: &Draft) {
                 diameter_label: &format!("\u{2300} {}", d.diameter.trim()),
                 flute_label: d.flute_length.trim(),
             };
-            ui_kit::tool_figure::tool_figure(ui, tr!(app, "manufacture.library.preview"), &figure, vec2(ui.available_width(), t.control_height * 10.0));
+            ui_kit::tool_figure::tool_figure(
+                ui,
+                tr!(app, "manufacture.library.preview"),
+                &figure,
+                vec2(ui.available_width(), t.control_height * 10.0),
+            );
         }
         None => {
             ui_kit::text(ui, tr!(app, "manufacture.library.preview_empty"), ui_kit::Text::Hint("manufacture_tool_preview"));
@@ -1262,7 +1457,8 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
             }
         }
         ui_kit::text_row(ui, tr!(app, "manufacture.library.preset_name"), &mut d.name, "");
-        ui_kit::checkbox(ui, tr!(app, "manufacture.library.preset_trochoidal"), &mut d.trochoidal).on_hover_text(tr!(app, "manufacture.library.preset_trochoidal_help"));
+        ui_kit::checkbox(ui, tr!(app, "manufacture.library.preset_trochoidal"), &mut d.trochoidal)
+            .on_hover_text(tr!(app, "manufacture.library.preset_trochoidal_help"));
     }
     d.cut.update(diameter, flutes);
     let calculated = tr!(app, "manufacture.calculated");
@@ -1336,7 +1532,10 @@ mod tests {
         draft.set_kind(kind_index("turning_tool"));
         draft.turn.code = "cnmg 12 04 08".into();
         draft.turn.fill_from_code("");
-        assert_eq!((draft.turn.shape, draft.turn.edge_length.as_str(), draft.turn.thickness.as_str(), draft.turn.insert_radius.as_str()), (3, "12", "4.76", "0.8"));
+        assert_eq!(
+            (draft.turn.shape, draft.turn.edge_length.as_str(), draft.turn.thickness.as_str(), draft.turn.insert_radius.as_str()),
+            (3, "12", "4.76", "0.8")
+        );
         // A typed number stays when the code is read again.
         draft.turn.thickness = "5".into();
         draft.turn.edge_length.clear();
@@ -1367,8 +1566,20 @@ mod tests {
         assert_eq!((params["cutting_speed"].as_f64(), params["feed_per_tooth"].as_f64()), (Some(200.0), Some(0.25)));
         assert!(params.get("spindle_rpm").is_none() && params.get("feed").is_none(), "{params}");
         assert_eq!(params["kind"], "turning_tool");
-        assert!(params.get("diameter").is_none() && params.get("flute_length").is_none() && params.get("flutes").is_none() && params.get("tool_material").is_none());
-        assert_eq!((params["turning"]["insert"]["shape"].as_str(), params["turning"]["holder"]["style"].as_str(), params["turning"]["holder"]["tip_orientation"].as_u64()), (Some("c"), Some("straight"), Some(3)));
+        assert!(
+            params.get("diameter").is_none()
+                && params.get("flute_length").is_none()
+                && params.get("flutes").is_none()
+                && params.get("tool_material").is_none()
+        );
+        assert_eq!(
+            (
+                params["turning"]["insert"]["shape"].as_str(),
+                params["turning"]["holder"]["style"].as_str(),
+                params["turning"]["holder"]["tip_orientation"].as_u64()
+            ),
+            (Some("c"), Some("straight"), Some(3))
+        );
         assert_eq!(params["turning"]["insert"]["code"], "CNMG 12 04 08");
         assert!(params["turning"]["holder"].get("internal").is_none(), "an unticked box writes nothing");
         let file = std::env::temp_dir().join(format!("sc-ui-turning-{}.json", std::process::id()));
@@ -1380,7 +1591,10 @@ mod tests {
         assert_eq!((tool["diameter"].as_f64(), tool["flute_length"].as_f64()), (Some(20.0), Some(12.0)));
         let again = Draft::of(&tool);
         assert_eq!(again.kind, kind_index("turning_tool"));
-        assert_eq!((again.turn.shape, again.turn.style, again.turn.hand, again.turn.edge_length.as_str(), again.offset_x.as_str(), again.turret.as_str()), (3, 1, 1, "12", "-0.12", "1"));
+        assert_eq!(
+            (again.turn.shape, again.turn.style, again.turn.hand, again.turn.edge_length.as_str(), again.offset_x.as_str(), again.turret.as_str()),
+            (3, 1, 1, "12", "-0.12", "1")
+        );
         // The same tool saved from the editor again is the same tool.
         let mut call = again.params(&h.app).unwrap();
         call["path"] = json!(file.to_string_lossy());
@@ -1483,7 +1697,8 @@ mod tests {
     #[test]
     fn manufacture_library_orders_numbers_by_value_and_filters() {
         let h = Harness::new();
-        let tools = vec![json!({"number": 10, "diameter": 3.0, "description": "Small"}), json!({"number": 2, "diameter": 12.0, "description": "Big"})];
+        let tools =
+            vec![json!({"number": 10, "diameter": 3.0, "description": "Small"}), json!({"number": 2, "diameter": 12.0, "description": "Big"})];
         let numbers = |rows: Vec<Value>| rows.iter().map(|t| t["number"].as_u64().unwrap_or_default()).collect::<Vec<_>>();
         assert_eq!(numbers(listed(&h.app, &tools, "", (0, true))), [2, 10]);
         assert_eq!(numbers(listed(&h.app, &tools, "", (2, false))), [2, 10]);

@@ -6,6 +6,7 @@
 //! tool taken from the tool library is copied into the design first (`machining.tool.define`), so
 //! the design keeps its own tool. Opened on an operation already in the setup, OK replaces it.
 
+use crate::SolveApp;
 use crate::cutting_fields::CuttingFields;
 use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind, shown_expr};
@@ -15,7 +16,6 @@ use crate::dialogs_manufacture_rough::{self as roughing, RoughUi};
 use crate::dialogs_manufacture_thread::{self as threading, ThreadUi};
 use crate::selection::{EDGES, FACES, PLANAR_FACES, SelInput};
 use crate::tool_form::{Control, Field};
-use crate::SolveApp;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
@@ -25,7 +25,14 @@ use solidcraft_machining::{Coolant, Coolants, Cutting};
 /// The tabs, left to right, by their stable names.
 /// The tabs' symbols, in the same order; the words stay the hover text.
 pub(crate) const TAB_ICONS: [&str; 6] = ["cam_tab_tool", "cam_tab_contours", "cam_tab_heights", "cam_tab_cutting", "cam_tab_options", "cam_tab_axes"];
-pub(crate) const TAB_TARGETS: [&str; 6] = ["manufacture:tab:tool", "manufacture:tab:geometry", "manufacture:tab:heights", "manufacture:tab:steps", "manufacture:tab:options", "manufacture:tab:orientation"];
+pub(crate) const TAB_TARGETS: [&str; 6] = [
+    "manufacture:tab:tool",
+    "manufacture:tab:geometry",
+    "manufacture:tab:heights",
+    "manufacture:tab:steps",
+    "manufacture:tab:options",
+    "manufacture:tab:orientation",
+];
 const TOOL: usize = 0;
 const GEOMETRY: usize = 1;
 const HEIGHTS: usize = 2;
@@ -107,7 +114,9 @@ impl OpKind {
     }
 
     fn of_button(id: &str) -> Option<OpKind> {
-        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer, OpKind::Thread].into_iter().find(|kind| kind.command_id() == id)
+        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer, OpKind::Thread]
+            .into_iter()
+            .find(|kind| kind.command_id() == id)
     }
 
     fn takes_stepover(self) -> bool {
@@ -516,7 +525,9 @@ impl Operation {
     /// The tool's catalog feed per tooth: the chosen preset's, else the general one.
     /// The chosen tool, or one of its cutting data for single materials, has an `hmax` of its own.
     fn has_hmax(&self) -> bool {
-        self.tools.get(self.chosen).is_some_and(|t| t.real("hmax").is_some() || t.tool["presets"].as_array().is_some_and(|p| p.iter().any(|p| p["hmax"].as_f64().is_some())))
+        self.tools
+            .get(self.chosen)
+            .is_some_and(|t| t.real("hmax").is_some() || t.tool["presets"].as_array().is_some_and(|p| p.iter().any(|p| p["hmax"].as_f64().is_some())))
     }
 
     fn catalog_fz(&self) -> Option<f64> {
@@ -532,7 +543,10 @@ impl Operation {
     /// data counts). Data for trochoidal milling is not for these operations.
     fn fitting_preset(&self) -> usize {
         let Some((material, _)) = &self.material else { return 0 };
-        self.presets().iter().position(|p| p["material"].as_str() == Some(material.as_str()) && p["trochoidal"].as_bool() != Some(true)).map_or(0, |i| i + 1)
+        self.presets()
+            .iter()
+            .position(|p| p["material"].as_str() == Some(material.as_str()) && p["trochoidal"].as_bool() != Some(true))
+            .map_or(0, |i| i + 1)
     }
 
     /// Choose the cutting data for the setup's material and take it.
@@ -561,7 +575,8 @@ impl Operation {
             }
         }
         let diameter = tool.real("diameter").unwrap_or_default();
-        let mut known = Cutting { vc: tool.real("cutting_speed"), fz: tool.real("feed_per_tooth"), n: tool.real("spindle_rpm"), vf: tool.real("feed") };
+        let mut known =
+            Cutting { vc: tool.real("cutting_speed"), fz: tool.real("feed_per_tooth"), n: tool.real("spindle_rpm"), vf: tool.real("feed") };
         if known.vf.is_none() && known.fz.is_none() {
             known.vf = Some(600.0);
         }
@@ -729,7 +744,11 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
 
 /// The inputs of a drilling window: the picked holes, single holes to add, holes to leave out.
 fn hole_inputs() -> Vec<SelInput> {
-    vec![SelInput::new("manufacture.hole_faces", FACES, true), SelInput::new("manufacture.hole_add", FACES, true), SelInput::new("manufacture.hole_remove", FACES, true)]
+    vec![
+        SelInput::new("manufacture.hole_faces", FACES, true),
+        SelInput::new("manufacture.hole_add", FACES, true),
+        SelInput::new("manufacture.hole_remove", FACES, true),
+    ]
 }
 
 /// The window opened on the operation `name` of the first setup, filled from what is stored. Only
@@ -756,7 +775,10 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         (CamGeometry::Faces { faces }, _) => (faces, &[]),
         (CamGeometry::Holes { seeds, .. }, CamOperation::Drill { .. } | CamOperation::Chamfer { .. } | CamOperation::Thread { .. }) => (&[], seeds),
         (CamGeometry::StockTop, CamOperation::Face { .. }) | (CamGeometry::Model, CamOperation::Rough { .. }) => (&[], &[]),
-        (CamGeometry::Edges { .. }, CamOperation::Contour { .. } | CamOperation::Pocket { .. } | CamOperation::Adaptive { .. } | CamOperation::Rough { .. }) => (&[], &[]),
+        (
+            CamGeometry::Edges { .. },
+            CamOperation::Contour { .. } | CamOperation::Pocket { .. } | CamOperation::Adaptive { .. } | CamOperation::Rough { .. },
+        ) => (&[], &[]),
         _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
     };
     let length = |e: &str| shown_expr(e, ValueKind::Length);
@@ -847,12 +869,8 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             d.same_diameter = seeds.iter().any(|s| s.same_diameter) || seeds.is_empty();
         }
         CamOperation::Chamfer { params, .. } => {
-            c.chamfer = ChamferUi {
-                width: length(&params.width),
-                tip_offset: length(&params.tip_offset),
-                angle: angle(&params.angle),
-                deburr: false,
-            };
+            c.chamfer =
+                ChamferUi { width: length(&params.width), tip_offset: length(&params.tip_offset), angle: angle(&params.angle), deburr: false };
             c.side = usize::from(params.side == CamSide::Inside);
             (c.conventional, c.tolerance) = (!params.climb, length(&params.tolerance));
             c.drill.same_diameter = seeds.iter().any(|s| s.same_diameter) || seeds.is_empty();
@@ -907,7 +925,8 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
             l.finish_allowance = params.finish_allowance.as_ref().map_or_else(|| "0 mm".into(), |e| length(e.as_str()));
             l.connect_passes = params.connect_passes;
             l.spring_passes = params.spring_passes.to_string();
-            l.spring_feed = params.spring_feed.as_ref().and_then(|e| s.doc.eval(e.as_str(), ValueKind::Length).ok()).map_or_else(String::new, |v| plain(Some(v)));
+            l.spring_feed =
+                params.spring_feed.as_ref().and_then(|e| s.doc.eval(e.as_str(), ValueKind::Length).ok()).map_or_else(String::new, |v| plain(Some(v)));
             l.control = params.compensation == solidcraft_engine::doc::machining::CamCompensation::Control;
             l.path_side = match params.path_side {
                 solidcraft_engine::doc::machining::CamPathSide::Left => 0,
@@ -966,7 +985,10 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
     if let CamGeometry::Edges { edges } = op.mill_geometry() {
         for edge in edges {
             let at = cad_values::Vec3::new(edge.at[0], edge.at[1], edge.at[2]);
-            inputs[1].items.extend(crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at, true).or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at)));
+            inputs[1].items.extend(
+                crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at, true)
+                    .or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at)),
+            );
         }
     }
     for face in faces {
@@ -989,7 +1011,10 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         }
         for edge in &limit.open {
             let at_edge = cad_values::Vec3::new(edge.at[0], edge.at[1], edge.at[2]);
-            inputs[at + 1].items.extend(crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at_edge, true).or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at_edge)));
+            inputs[at + 1].items.extend(
+                crate::dialogs::named_refill(s, Some(&edge.body), &edge.name, at_edge, true)
+                    .or_else(|| crate::dialogs::edge_sel_on(s, Some(&edge.body), at_edge)),
+            );
         }
         c.limit_tool = match limit.tool {
             solidcraft_engine::doc::machining::CamLimitTool::Inside => 0,
@@ -1020,7 +1045,13 @@ pub fn command(c: &Operation) -> &'static str {
 /// its tab, those of heights measured from a picked point on the Heights tab.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std::ops::Range<usize>> {
     let Kind::Manufacture(c) = &mut d.kind else { return Vec::new() };
-    let mut labels = vec![tr!(app, "manufacture.tab.tool"), tr!(app, "manufacture.tab.geometry"), tr!(app, "manufacture.tab.heights"), tr!(app, "manufacture.tab.steps"), tr!(app, "manufacture.tab.options")];
+    let mut labels = vec![
+        tr!(app, "manufacture.tab.tool"),
+        tr!(app, "manufacture.tab.geometry"),
+        tr!(app, "manufacture.tab.heights"),
+        tr!(app, "manufacture.tab.steps"),
+        tr!(app, "manufacture.tab.options"),
+    ];
     // The Orientation tab is there only when the setup's machine has rotary axes.
     let tilting = orient::offered(app, c);
     if tilting {
@@ -1028,7 +1059,10 @@ pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std
     } else if c.tab >= ORIENT {
         c.tab = TOOL;
     }
-    host.show([Field::control("manufacture_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS[..labels.len()], icons: &TAB_ICONS[..labels.len()], selected: &mut c.tab })]);
+    host.show([Field::control(
+        "manufacture_tabs",
+        Control::Tabs { labels: &labels, targets: &TAB_TARGETS[..labels.len()], icons: &TAB_ICONS[..labels.len()], selected: &mut c.tab },
+    )]);
     // The picks before the heights' points: the faces, the limit's two and the Orientation tab's face.
     let points = d.inputs.len().saturating_sub(levels::COUNT + 1);
     // A thread window's first pick is a hole's wall or a boss, by its type; a boss has no more.
@@ -1069,17 +1103,47 @@ impl Operation {
         };
         let l = &mut self.leads;
         for s in [
-            &mut self.clearance, &mut self.retract, &mut self.top, &mut self.bottom, &mut self.stepdown, &mut self.stepover, &mut self.stock_to_leave,
-            &mut self.stock_axial, &mut self.ramp_angle, &mut self.tolerance, &mut self.stepover_pct, &mut self.angle, &mut self.overrun,
-            &mut self.finish_stepdown, &mut self.plunge_feed, &mut self.lift_height, &mut l.size_in, &mut l.size_out, &mut l.extension_in, &mut l.extension_out, &mut l.overlap,
-            &mut l.pass_step, &mut l.finish_allowance, &mut l.spring_feed,
+            &mut self.clearance,
+            &mut self.retract,
+            &mut self.top,
+            &mut self.bottom,
+            &mut self.stepdown,
+            &mut self.stepover,
+            &mut self.stock_to_leave,
+            &mut self.stock_axial,
+            &mut self.ramp_angle,
+            &mut self.tolerance,
+            &mut self.stepover_pct,
+            &mut self.angle,
+            &mut self.overrun,
+            &mut self.finish_stepdown,
+            &mut self.plunge_feed,
+            &mut self.lift_height,
+            &mut l.size_in,
+            &mut l.size_out,
+            &mut l.extension_in,
+            &mut l.extension_out,
+            &mut l.overlap,
+            &mut l.pass_step,
+            &mut l.finish_allowance,
+            &mut l.spring_feed,
         ] {
             fix(s);
         }
         self.rough.texts().into_iter().for_each(fix);
         let (d, ch) = (&mut self.drill, &mut self.chamfer);
         self.thread.texts().into_iter().for_each(fix);
-        for s in [&mut d.breakthrough, &mut d.depth, &mut d.peck, &mut d.chip_retract, &mut d.dwell, &mut d.tolerance, &mut ch.width, &mut ch.tip_offset, &mut ch.angle] {
+        for s in [
+            &mut d.breakthrough,
+            &mut d.depth,
+            &mut d.peck,
+            &mut d.chip_retract,
+            &mut d.dwell,
+            &mut d.tolerance,
+            &mut ch.width,
+            &mut ch.tip_offset,
+            &mut ch.angle,
+        ] {
             fix(s);
         }
         for cell in [&mut self.cut.vc, &mut self.cut.fz, &mut self.cut.n, &mut self.cut.vf] {
@@ -1094,7 +1158,8 @@ impl Operation {
 pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     c.normalise_decimals();
     let modes = [tr!(app, "manufacture.mode_simple"), tr!(app, "manufacture.mode_detail")];
-    let mut entered = host.show([Field::binary("manufacture_detail", tr!(app, "manufacture.mode"), &mut c.detail, modes).with_help(tr!(app, "manufacture.mode_help"))]);
+    let mut entered = host
+        .show([Field::binary("manufacture_detail", tr!(app, "manufacture.mode"), &mut c.detail, modes).with_help(tr!(app, "manufacture.mode_help"))]);
     entered |= rows_page(app, host, c, inputs);
     c.normalise_decimals();
     entered
@@ -1125,9 +1190,12 @@ fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs
             }
             entered
                 | host.show([
-                    Field::toggle("manufacture_stay_down", tr!(app, "manufacture.stay_down"), &mut c.stay_down).with_help(tr!(app, "manufacture.stay_down_help")),
-                    Field::expr("manufacture_lift_height", tr!(app, "manufacture.lift_height"), &mut c.lift_height, "").with_help(tr!(app, "manufacture.lift_height_help")),
-                    Field::toggle("manufacture_lift_at_feed", tr!(app, "manufacture.lift_at_feed"), &mut c.lift_at_feed).with_help(tr!(app, "manufacture.lift_at_feed_help")),
+                    Field::toggle("manufacture_stay_down", tr!(app, "manufacture.stay_down"), &mut c.stay_down)
+                        .with_help(tr!(app, "manufacture.stay_down_help")),
+                    Field::expr("manufacture_lift_height", tr!(app, "manufacture.lift_height"), &mut c.lift_height, "")
+                        .with_help(tr!(app, "manufacture.lift_height_help")),
+                    Field::toggle("manufacture_lift_at_feed", tr!(app, "manufacture.lift_at_feed"), &mut c.lift_at_feed)
+                        .with_help(tr!(app, "manufacture.lift_at_feed_help")),
                 ])
         }
         STEPS if c.kind == OpKind::Rough => roughing::step_rows(app, host, c),
@@ -1216,7 +1284,10 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
         .setup_machine(app)
         .and_then(|id| app.manufacture.machines.iter().find(|m| m["id"].as_str() == Some(id.as_str())).and_then(|m| m["max_spindle_rpm"].as_f64()));
     let spindle = c.cut.spindle(diameter, flutes);
-    let too_fast = limit.zip(spindle).filter(|(max, n)| n > max).map(|(max, n)| tr!(app, "manufacture.spindle_above_machine", n = &format!("{n:.0}"), max = &format!("{max:.0}")));
+    let too_fast = limit
+        .zip(spindle)
+        .filter(|(max, n)| n > max)
+        .map(|(max, n)| tr!(app, "manufacture.spindle_above_machine", n = &format!("{n:.0}"), max = &format!("{max:.0}")));
     // More feed per tooth than the tool's catalog value: typed by hand, it is only said.
     let above = (c.kind == OpKind::Contour)
         .then(|| number(&c.cut.fz.text).zip(catalog).filter(|(fz, max)| *fz > max * 1.001))
@@ -1256,7 +1327,10 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
         fields.push(Field::expr("manufacture_plunge_feed", tr!(app, "manufacture.plunge_feed"), &mut c.plunge_feed, "mm/min"));
     }
     if c.kind.takes_auto_feed() {
-        fields.push(Field::toggle("manufacture_auto_feed", tr!(app, "manufacture.auto_feed"), &mut c.auto_feed).with_help(tr!(app, "manufacture.auto_feed_help")));
+        fields.push(
+            Field::toggle("manufacture_auto_feed", tr!(app, "manufacture.auto_feed"), &mut c.auto_feed)
+                .with_help(tr!(app, "manufacture.auto_feed_help")),
+        );
     }
     let shown = host.show(fields);
     let machine = c.setup_machine(app);
@@ -1402,16 +1476,18 @@ fn hole_report(app: &SolveApp, c: &Operation) -> Vec<String> {
             break;
         }
         let through = if h.through { tr!(app, "manufacture.through") } else { tr!(app, "manufacture.blind") };
-        out.push(tr!(
-            app,
-            "manufacture.hole_row",
-            d = &format!("{:.2}", h.diameter),
-            depth = &format!("{:.2}", h.depth),
-            through = through,
-            x = &format!("{:.2}", h.work[0]),
-            y = &format!("{:.2}", h.work[1])
-        )
-        .to_owned());
+        out.push(
+            tr!(
+                app,
+                "manufacture.hole_row",
+                d = &format!("{:.2}", h.diameter),
+                depth = &format!("{:.2}", h.depth),
+                through = through,
+                x = &format!("{:.2}", h.work[0]),
+                y = &format!("{:.2}", h.work[1])
+            )
+            .to_owned(),
+        );
     }
     out
 }
@@ -1426,7 +1502,15 @@ fn unreachable_note(app: &SolveApp, c: &Operation) -> Option<String> {
     Some(tr!(app, "manufacture.holes_unreachable", n = &lost.len().to_string(), reason = &reason).to_owned())
 }
 
-fn hole_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput], main: usize, add: Option<usize>, remove: Option<usize>) -> bool {
+fn hole_page(
+    app: &SolveApp,
+    host: &mut impl ToolBody,
+    c: &mut Operation,
+    inputs: &[SelInput],
+    main: usize,
+    add: Option<usize>,
+    remove: Option<usize>,
+) -> bool {
     refresh_holes(app, c, main, add, remove, inputs);
     let diameter = c.drill.holes.as_ref().and_then(|h| h.rows.iter().find(|r| r.selected)).map(|r| r.diameter);
     let same_label = match diameter {
@@ -1467,7 +1551,8 @@ fn limit_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, input
         return false;
     }
     let labels = [tr!(app, "manufacture.limit_tool_inside"), tr!(app, "manufacture.limit_tool_center"), tr!(app, "manufacture.limit_tool_outside")];
-    host.show([Field::choice("manufacture_limit_tool", tr!(app, "manufacture.limit_tool"), &mut c.limit_tool, &labels).with_help(tr!(app, "manufacture.limit_help"))])
+    host.show([Field::choice("manufacture_limit_tool", tr!(app, "manufacture.limit_tool"), &mut c.limit_tool, &labels)
+        .with_help(tr!(app, "manufacture.limit_help"))])
 }
 
 fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
@@ -1505,7 +1590,9 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
             c.from_stock = mode == 0;
             c.heights.face_region(c.from_stock);
         }
-        fields.push(Field::expr("manufacture_overrun", tr!(app, "manufacture.overrun"), &mut c.overrun, "").with_help(tr!(app, "manufacture.overrun_help")));
+        fields.push(
+            Field::expr("manufacture_overrun", tr!(app, "manufacture.overrun"), &mut c.overrun, "").with_help(tr!(app, "manufacture.overrun_help")),
+        );
         if !c.from_stock && inputs.first().is_none_or(|input| input.items.is_empty()) {
             fields.push(Field::hint("manufacture_pick_faces", tr!(app, "manufacture.pick_faces")));
         }
@@ -1522,7 +1609,10 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
     let path_sides = [tr!(app, "manufacture.side_left"), tr!(app, "manufacture.side_right"), tr!(app, "manufacture.on")];
     if c.kind == OpKind::Contour {
         if edges {
-            fields.push(Field::choice("manufacture_path_side", tr!(app, "manufacture.path_side"), &mut c.leads.path_side, &path_sides).with_help(tr!(app, "manufacture.path_side_help")));
+            fields.push(
+                Field::choice("manufacture_path_side", tr!(app, "manufacture.path_side"), &mut c.leads.path_side, &path_sides)
+                    .with_help(tr!(app, "manufacture.path_side_help")),
+            );
         } else {
             fields.push(Field::choice("manufacture_side", tr!(app, "manufacture.side"), &mut c.side, &sides));
         }
@@ -1533,12 +1623,20 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
 fn face_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     let (diameter, _) = c.tool_size();
     let shown = number(&c.stepover_pct).zip(diameter).map(|(pct, d)| tr!(app, "manufacture.stepover_is", mm = &format!("{:.2}", pct / 100.0 * d)));
-    let mut fields = vec![Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover_pct, "%").with_help(tr!(app, "manufacture.stepover_help"))];
+    let mut fields = vec![
+        Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover_pct, "%")
+            .with_help(tr!(app, "manufacture.stepover_help")),
+    ];
     if let Some(shown) = &shown {
         fields.push(Field::hint("manufacture_stepover_mm", shown));
     }
-    fields.push(Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help")));
-    fields.push(Field::expr("manufacture_finish_stepdown", tr!(app, "manufacture.finish_stepdown"), &mut c.finish_stepdown, "").with_help(tr!(app, "manufacture.finish_stepdown_help")));
+    fields.push(
+        Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help")),
+    );
+    fields.push(
+        Field::expr("manufacture_finish_stepdown", tr!(app, "manufacture.finish_stepdown"), &mut c.finish_stepdown, "")
+            .with_help(tr!(app, "manufacture.finish_stepdown_help")),
+    );
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_to_leave"), &mut c.stock_to_leave, ""));
     host.show(fields)
 }
@@ -1547,8 +1645,13 @@ fn face_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
     let strategies = [tr!(app, "manufacture.strategy_zigzag"), tr!(app, "manufacture.strategy_one_way"), tr!(app, "manufacture.strategy_spiral")];
     let mut fields = vec![Field::choice("manufacture_strategy", tr!(app, "manufacture.strategy"), &mut c.strategy, &strategies)];
-    fields.push(Field::expr("manufacture_angle", tr!(app, "manufacture.pass_angle"), &mut c.angle, "").with_help(tr!(app, "manufacture.pass_angle_help")));
-    fields.push(Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions).with_help(tr!(app, "manufacture.face_direction_help")));
+    fields.push(
+        Field::expr("manufacture_angle", tr!(app, "manufacture.pass_angle"), &mut c.angle, "").with_help(tr!(app, "manufacture.pass_angle_help")),
+    );
+    fields.push(
+        Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions)
+            .with_help(tr!(app, "manufacture.face_direction_help")),
+    );
     host.show(fields)
 }
 
@@ -1574,7 +1677,10 @@ fn drill_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation)
         fields.push(Field::expr("manufacture_peck", tr!(app, "manufacture.peck"), &mut d.peck, "").with_help(tr!(app, "manufacture.peck_help")));
     }
     if cycle == "chip_break" {
-        fields.push(Field::expr("manufacture_chip_retract", tr!(app, "manufacture.chip_retract"), &mut d.chip_retract, "").with_help(tr!(app, "manufacture.chip_retract_help")));
+        fields.push(
+            Field::expr("manufacture_chip_retract", tr!(app, "manufacture.chip_retract"), &mut d.chip_retract, "")
+                .with_help(tr!(app, "manufacture.chip_retract_help")),
+        );
     }
     if matches!(cycle, "dwell" | "tap" | "bore") {
         fields.push(Field::expr("manufacture_dwell", tr!(app, "manufacture.dwell"), &mut d.dwell, "s").with_help(tr!(app, "manufacture.dwell_help")));
@@ -1584,19 +1690,34 @@ fn drill_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation)
 
 /// How deep the holes go and in which order they are drilled.
 fn drill_options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
-    let modes = [tr!(app, "manufacture.depth_bottom"), tr!(app, "manufacture.depth_full"), tr!(app, "manufacture.depth_through"), tr!(app, "manufacture.depth_fixed")];
+    let modes = [
+        tr!(app, "manufacture.depth_bottom"),
+        tr!(app, "manufacture.depth_full"),
+        tr!(app, "manufacture.depth_through"),
+        tr!(app, "manufacture.depth_fixed"),
+    ];
     let d = &mut c.drill;
     let mode = d.depth_mode;
     let mut fields = Vec::new();
     fields.push(Field::choice("manufacture_depth_mode", tr!(app, "manufacture.depth_mode"), &mut d.depth_mode, &modes));
     match mode {
-        2 => fields.push(Field::expr("manufacture_breakthrough", tr!(app, "manufacture.breakthrough"), &mut d.breakthrough, "").with_help(tr!(app, "manufacture.breakthrough_help"))),
+        2 => fields.push(
+            Field::expr("manufacture_breakthrough", tr!(app, "manufacture.breakthrough"), &mut d.breakthrough, "")
+                .with_help(tr!(app, "manufacture.breakthrough_help")),
+        ),
         3 => fields.push(Field::expr("manufacture_fixed_depth", tr!(app, "manufacture.fixed_depth"), &mut d.depth, "")),
         _ => {}
     }
-    fields.push(Field::toggle("manufacture_order", tr!(app, "manufacture.order_holes"), &mut d.order).with_help(tr!(app, "manufacture.order_holes_help")));
-    fields.push(Field::toggle("manufacture_return_to_r", tr!(app, "manufacture.return_to_r"), &mut d.return_to_r).with_help(tr!(app, "manufacture.return_to_r_help")));
-    fields.push(Field::toggle("manufacture_expanded", tr!(app, "manufacture.expanded"), &mut d.expanded).with_help(tr!(app, "manufacture.expanded_help")));
+    fields.push(
+        Field::toggle("manufacture_order", tr!(app, "manufacture.order_holes"), &mut d.order).with_help(tr!(app, "manufacture.order_holes_help")),
+    );
+    fields.push(
+        Field::toggle("manufacture_return_to_r", tr!(app, "manufacture.return_to_r"), &mut d.return_to_r)
+            .with_help(tr!(app, "manufacture.return_to_r_help")),
+    );
+    fields.push(
+        Field::toggle("manufacture_expanded", tr!(app, "manufacture.expanded"), &mut d.expanded).with_help(tr!(app, "manufacture.expanded_help")),
+    );
     host.show(fields)
 }
 
@@ -1607,19 +1728,25 @@ fn chamfer_notes(app: &SolveApp, c: &Operation) -> (Option<String>, Option<Strin
         return (None, None);
     };
     let (Some(width), Some(offset)) = (number(&c.chamfer.width), number(&c.chamfer.tip_offset)) else { return (None, None) };
-    let params = solidcraft_machining::ChamferParams {
-        width,
-        tip_offset: offset,
-        side: solidcraft_machining::Side::Outside,
-        climb: true,
-        tolerance: 0.01,
-    };
+    let params =
+        solidcraft_machining::ChamferParams { width, tip_offset: offset, side: solidcraft_machining::Side::Outside, climb: true, tolerance: 0.01 };
     let half = tool.tip_angle.unwrap_or(90.0) * 0.5;
     let wanted = number(&c.chamfer.angle);
-    let mut warning = wanted.filter(|w| (w - half).abs() > 0.5).map(|w| tr!(app, "manufacture.chamfer_angle_differs", tool = &format!("{half:.1}"), wanted = &format!("{w:.1}")).to_owned());
+    let mut warning = wanted
+        .filter(|w| (w - half).abs() > 0.5)
+        .map(|w| tr!(app, "manufacture.chamfer_angle_differs", tool = &format!("{half:.1}"), wanted = &format!("{w:.1}")).to_owned());
     match solidcraft_machining::chamfer_plan(&tool, &params, 0.0) {
         Ok(plan) => (
-            Some(tr!(app, "manufacture.chamfer_plan", z = &format!("{:.3}", plan.tip_z), offset = &format!("{:.3}", plan.offset), depth = &format!("{:.3}", plan.depth)).to_owned()),
+            Some(
+                tr!(
+                    app,
+                    "manufacture.chamfer_plan",
+                    z = &format!("{:.3}", plan.tip_z),
+                    offset = &format!("{:.3}", plan.offset),
+                    depth = &format!("{:.3}", plan.depth)
+                )
+                .to_owned(),
+            ),
             warning,
         ),
         Err(e) => {
@@ -1631,16 +1758,21 @@ fn chamfer_notes(app: &SolveApp, c: &Operation) -> (Option<String>, Option<Strin
 
 fn chamfer_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
     let before = c.chamfer.deburr;
-    let mut entered = host.show([Field::toggle("manufacture_deburr", tr!(app, "manufacture.deburr"), &mut c.chamfer.deburr).with_help(tr!(app, "manufacture.deburr_help"))]);
+    let mut entered = host.show([
+        Field::toggle("manufacture_deburr", tr!(app, "manufacture.deburr"), &mut c.chamfer.deburr).with_help(tr!(app, "manufacture.deburr_help"))
+    ]);
     if c.chamfer.deburr && !before {
         c.chamfer.width = "0.3 mm".into();
         c.chamfer.tip_offset = "0 mm".into();
     }
     let (plan, warning) = chamfer_notes(app, c);
     let mut fields = vec![
-        Field::expr("manufacture_chamfer_width", tr!(app, "manufacture.chamfer_width"), &mut c.chamfer.width, "").with_help(tr!(app, "manufacture.chamfer_width_help")),
-        Field::expr("manufacture_tip_offset", tr!(app, "manufacture.tip_offset"), &mut c.chamfer.tip_offset, "").with_help(tr!(app, "manufacture.tip_offset_help")),
-        Field::expr("manufacture_chamfer_angle", tr!(app, "manufacture.chamfer_angle"), &mut c.chamfer.angle, "").with_help(tr!(app, "manufacture.chamfer_angle_help")),
+        Field::expr("manufacture_chamfer_width", tr!(app, "manufacture.chamfer_width"), &mut c.chamfer.width, "")
+            .with_help(tr!(app, "manufacture.chamfer_width_help")),
+        Field::expr("manufacture_tip_offset", tr!(app, "manufacture.tip_offset"), &mut c.chamfer.tip_offset, "")
+            .with_help(tr!(app, "manufacture.tip_offset_help")),
+        Field::expr("manufacture_chamfer_angle", tr!(app, "manufacture.chamfer_angle"), &mut c.chamfer.angle, "")
+            .with_help(tr!(app, "manufacture.chamfer_angle_help")),
     ];
     if let Some(plan) = &plan {
         fields.push(Field::hint("manufacture_chamfer_plan", plan));
@@ -1667,13 +1799,19 @@ fn lead_fields(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> b
     let l = &mut c.leads;
     let (ki, ko, sep) = (l.kind_in, l.kind_out, l.separate);
     let mut comp = usize::from(l.control);
-    let mut fields = vec![Field::choice("manufacture_comp", tr!(app, "manufacture.compensation"), &mut comp, &comps).with_help(tr!(app, "manufacture.compensation_help"))];
+    let mut fields = vec![
+        Field::choice("manufacture_comp", tr!(app, "manufacture.compensation"), &mut comp, &comps)
+            .with_help(tr!(app, "manufacture.compensation_help")),
+    ];
     fields.push(Field::choice("manufacture_lead_in", tr!(app, "manufacture.lead_in"), &mut l.kind_in, &kinds));
     if ki != 0 {
         let size = if ki == 2 { tr!(app, "manufacture.lead_radius") } else { tr!(app, "manufacture.lead_length") };
         fields.push(Field::expr("manufacture_lead_in_size", size, &mut l.size_in, ""));
         if ki == 2 {
-            fields.push(Field::expr("manufacture_lead_in_ext", tr!(app, "manufacture.lead_extension"), &mut l.extension_in, "").with_help(tr!(app, "manufacture.lead_extension_help")));
+            fields.push(
+                Field::expr("manufacture_lead_in_ext", tr!(app, "manufacture.lead_extension"), &mut l.extension_in, "")
+                    .with_help(tr!(app, "manufacture.lead_extension_help")),
+            );
         }
     }
     fields.push(Field::toggle("manufacture_lead_separate", tr!(app, "manufacture.lead_separate"), &mut l.separate));
@@ -1683,11 +1821,16 @@ fn lead_fields(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> b
             let size = if ko == 2 { tr!(app, "manufacture.lead_radius") } else { tr!(app, "manufacture.lead_length") };
             fields.push(Field::expr("manufacture_lead_out_size", size, &mut l.size_out, ""));
             if ko == 2 {
-                fields.push(Field::expr("manufacture_lead_out_ext", tr!(app, "manufacture.lead_extension"), &mut l.extension_out, "").with_help(tr!(app, "manufacture.lead_extension_help")));
+                fields.push(
+                    Field::expr("manufacture_lead_out_ext", tr!(app, "manufacture.lead_extension"), &mut l.extension_out, "")
+                        .with_help(tr!(app, "manufacture.lead_extension_help")),
+                );
             }
         }
     }
-    fields.push(Field::expr("manufacture_overlap", tr!(app, "manufacture.overlap"), &mut l.overlap, "").with_help(tr!(app, "manufacture.overlap_help")));
+    fields.push(
+        Field::expr("manufacture_overlap", tr!(app, "manufacture.overlap"), &mut l.overlap, "").with_help(tr!(app, "manufacture.overlap_help")),
+    );
     let entered = host.show(fields);
     l.control = comp == 1;
     entered
@@ -1702,28 +1845,54 @@ fn steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bo
         OpKind::Thread => return threading::steps_page(app, host, c),
         _ => {}
     }
-    let mut fields = vec![Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help"))];
+    let mut fields = vec![
+        Field::expr("manufacture_stepdown", tr!(app, "manufacture.stepdown"), &mut c.stepdown, "").with_help(tr!(app, "manufacture.stepdown_help")),
+    ];
     if c.kind.takes_stepover() {
-        fields.push(Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover, "").with_help(tr!(app, "manufacture.stepover_help")));
+        fields.push(
+            Field::expr("manufacture_stepover", tr!(app, "manufacture.stepover"), &mut c.stepover, "")
+                .with_help(tr!(app, "manufacture.stepover_help")),
+        );
     }
     fields.push(Field::expr("manufacture_stock", tr!(app, "manufacture.stock_radial"), &mut c.stock_to_leave, "0 mm"));
     if !c.detail {
         return host.show(fields);
     }
-    fields.push(Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "0 mm").with_help(tr!(app, "manufacture.stock_axial_help")));
+    fields.push(
+        Field::expr("manufacture_stock_axial", tr!(app, "manufacture.stock_axial"), &mut c.stock_axial, "0 mm")
+            .with_help(tr!(app, "manufacture.stock_axial_help")),
+    );
     if c.kind == OpKind::Contour {
         let l = &mut c.leads;
         let several = number(&l.passes).is_some_and(|n| n > 1.0);
         let springs = number(&l.spring_passes).is_some_and(|n| n > 0.0);
-        fields.push(Field::expr("manufacture_side_passes", tr!(app, "manufacture.side_passes"), &mut l.passes, "").with_help(tr!(app, "manufacture.side_passes_help")));
+        fields.push(
+            Field::expr("manufacture_side_passes", tr!(app, "manufacture.side_passes"), &mut l.passes, "")
+                .with_help(tr!(app, "manufacture.side_passes_help")),
+        );
         if several {
-            fields.push(Field::expr("manufacture_pass_step", tr!(app, "manufacture.pass_step"), &mut l.pass_step, tr!(app, "manufacture.automatic")).with_help(tr!(app, "manufacture.pass_step_help")));
-            fields.push(Field::expr("manufacture_finish_allowance", tr!(app, "manufacture.finish_allowance"), &mut l.finish_allowance, "").with_help(tr!(app, "manufacture.finish_allowance_help")));
-            fields.push(Field::toggle("manufacture_connect_passes", tr!(app, "manufacture.connect_passes"), &mut l.connect_passes).with_help(tr!(app, "manufacture.connect_passes_help")));
+            fields.push(
+                Field::expr("manufacture_pass_step", tr!(app, "manufacture.pass_step"), &mut l.pass_step, tr!(app, "manufacture.automatic"))
+                    .with_help(tr!(app, "manufacture.pass_step_help")),
+            );
+            fields.push(
+                Field::expr("manufacture_finish_allowance", tr!(app, "manufacture.finish_allowance"), &mut l.finish_allowance, "")
+                    .with_help(tr!(app, "manufacture.finish_allowance_help")),
+            );
+            fields.push(
+                Field::toggle("manufacture_connect_passes", tr!(app, "manufacture.connect_passes"), &mut l.connect_passes)
+                    .with_help(tr!(app, "manufacture.connect_passes_help")),
+            );
         }
-        fields.push(Field::expr("manufacture_spring_passes", tr!(app, "manufacture.spring_passes"), &mut l.spring_passes, "").with_help(tr!(app, "manufacture.spring_passes_help")));
+        fields.push(
+            Field::expr("manufacture_spring_passes", tr!(app, "manufacture.spring_passes"), &mut l.spring_passes, "")
+                .with_help(tr!(app, "manufacture.spring_passes_help")),
+        );
         if springs {
-            fields.push(Field::expr("manufacture_spring_feed", tr!(app, "manufacture.spring_feed"), &mut l.spring_feed, tr!(app, "manufacture.automatic")).with_help(tr!(app, "manufacture.spring_feed_help")));
+            fields.push(
+                Field::expr("manufacture_spring_feed", tr!(app, "manufacture.spring_feed"), &mut l.spring_feed, tr!(app, "manufacture.automatic"))
+                    .with_help(tr!(app, "manufacture.spring_feed_help")),
+            );
         }
     }
     host.show(fields)
@@ -1745,13 +1914,19 @@ fn options_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> 
     let directions = [tr!(app, "manufacture.climb"), tr!(app, "manufacture.conventional")];
     let mut fields = vec![Field::binary("manufacture_direction", tr!(app, "manufacture.direction"), &mut c.conventional, directions)];
     if c.kind.takes_ramp() && c.detail {
-        fields.push(Field::expr("manufacture_ramp", tr!(app, "manufacture.ramp_angle"), &mut c.ramp_angle, "").with_help(tr!(app, "manufacture.ramp_angle_help")));
+        fields.push(
+            Field::expr("manufacture_ramp", tr!(app, "manufacture.ramp_angle"), &mut c.ramp_angle, "")
+                .with_help(tr!(app, "manufacture.ramp_angle_help")),
+        );
     }
     if c.detail {
         fields.push(Field::expr("manufacture_tolerance", tr!(app, "manufacture.tolerance"), &mut c.tolerance, "0.01 mm"));
     }
     if matches!(c.kind, OpKind::Pocket | OpKind::Adaptive) {
-        fields.push(Field::toggle("manufacture_outside", tr!(app, "manufacture.clear_outside"), &mut c.outside).with_help(tr!(app, "manufacture.clear_outside_help")));
+        fields.push(
+            Field::toggle("manufacture_outside", tr!(app, "manufacture.clear_outside"), &mut c.outside)
+                .with_help(tr!(app, "manufacture.clear_outside_help")),
+        );
     }
     let mut entered = host.show(fields);
     if c.kind == OpKind::Contour && c.detail {
@@ -1830,7 +2005,11 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     }
     let cutting = cut_fields.values(diameter, flutes);
     let rate = |value: Option<f64>, text: &str, what: &str| -> Result<Value, String> {
-        value.or_else(|| number(text)).filter(|v| *v > 0.0).map(|v| json!(format!("{v} mm"))).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+        value
+            .or_else(|| number(text))
+            .filter(|v| *v > 0.0)
+            .map(|v| json!(format!("{v} mm")))
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
     };
     let tap_feed = if c.kind == OpKind::Tap {
         // The feed of a tap is the pitch times the spindle speed; the operation works it out again.
@@ -1896,7 +2075,8 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         params["seeds"] = json!(hole_picks);
         params["excluded"] = json!(c.drill.excluded);
         params["diameter_tolerance"] = json!(number(&c.drill.tolerance).unwrap_or(0.01));
-        let remove: Vec<Value> = if c.kind.drills() { picked(inputs, 2).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect() } else { Vec::new() };
+        let remove: Vec<Value> =
+            if c.kind.drills() { picked(inputs, 2).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect() } else { Vec::new() };
         if !remove.is_empty() {
             params["exclude_seeds"] = json!(remove);
         }
@@ -1933,7 +2113,9 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
     }
     if c.kind.takes_auto_feed() && c.auto_feed {
         params["auto_feed"] = json!(true);
-        if c.kind == OpKind::Contour && let Some(um) = number(&c.leads.rz).filter(|v| *v > 0.0) {
+        if c.kind == OpKind::Contour
+            && let Some(um) = number(&c.leads.rz).filter(|v| *v > 0.0)
+        {
             params["rz"] = json!(um);
         }
     }
@@ -1956,7 +2138,10 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         }
         params["overlap"] = json!(length(&l.overlap));
         let count = |text: &str, least: u32, most: u32, what: &str| -> Result<u32, String> {
-            number(text).filter(|v| v.fract() == 0.0 && *v >= f64::from(least) && *v <= f64::from(most)).map(|v| v as u32).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+            number(text)
+                .filter(|v| v.fract() == 0.0 && *v >= f64::from(least) && *v <= f64::from(most))
+                .map(|v| v as u32)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
         };
         let passes = count(&l.passes, 1, 100, tr!(app, "manufacture.side_passes"))?;
         if passes > 1 {
@@ -1971,14 +2156,18 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         if springs > 0 {
             params["spring_passes"] = json!(springs);
             if !l.spring_feed.trim().is_empty() {
-                let feed = number(&l.spring_feed).filter(|v| *v > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.spring_feed")).to_owned())?;
+                let feed = number(&l.spring_feed)
+                    .filter(|v| *v > 0.0)
+                    .ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.spring_feed")).to_owned())?;
                 params["spring_feed"] = json!(format!("{feed} mm"));
             }
         }
         params["compensation"] = json!(if l.control { "control" } else { "tool" });
     }
     if c.kind == OpKind::Face {
-        let percent = number(&c.stepover_pct).filter(|p| *p > 0.0).ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.stepover")).to_owned())?;
+        let percent = number(&c.stepover_pct)
+            .filter(|p| *p > 0.0)
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = tr!(app, "manufacture.stepover")).to_owned())?;
         let stepover = diameter.map(|d| d * percent / 100.0).ok_or_else(|| tr!(app, "manufacture.no_tool_to_pick").to_owned())?;
         params["stepover"] = json!(format!("{} mm", (stepover * 1.0e4).round() / 1.0e4));
         params["strategy"] = json!(STRATEGIES.get(c.strategy).copied().unwrap_or("zigzag"));
@@ -2028,7 +2217,11 @@ fn thread_commands(app: &SolveApp, c: &Operation, inputs: &[SelInput], tool: &To
     let (diameter, flutes) = c.tool_size();
     let cutting = c.cut.values(diameter, flutes);
     let rate = |value: Option<f64>, text: &str, what: &str| -> Result<Value, String> {
-        value.or_else(|| number(text)).filter(|v| *v > 0.0).map(|v| json!(format!("{v} mm"))).ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
+        value
+            .or_else(|| number(text))
+            .filter(|v| *v > 0.0)
+            .map(|v| json!(format!("{v} mm")))
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = what).to_owned())
     };
     let mut params = json!({
         "setup": c.setup, "name": c.name, "tool": tool.number(),
@@ -2133,14 +2326,20 @@ mod tests {
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
         h.app.run("machining.setup", json!({"name":"Top","stock":{"min":[-1,-1,0],"max":[41,31,11]},"material":"C45"})).unwrap();
         let preset = |name: &str, id: &str, n: f64, vf: f64, t: bool| json!({"name":name,"material":id,"trochoidal":t,"spindle_rpm":n,"feed":vf});
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0,"stepdown":2.0,
-            "presets":[preset("C45 tro","c45",17000.0,3000.0,true), preset("C45","c45",6000.0,500.0,false), preset("Alu","aluminium",20000.0,2400.0,false)]})];
+        h.app.manufacture.library = vec![
+            json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0,"stepdown":2.0,
+            "presets":[preset("C45 tro","c45",17000.0,3000.0,true), preset("C45","c45",6000.0,500.0,false), preset("Alu","aluminium",20000.0,2400.0,false)]}),
+        ];
         let open = |h: &Harness| match start(&h.app, "ui.manufacture.op.face") {
             Some((Kind::Manufacture(c), inputs)) => (c, inputs),
             _ => panic!("no window"),
         };
         let (mut c, inputs) = open(&h);
-        assert_eq!((c.preset, c.cut.n.text.as_str(), c.cut.vf.text.as_str(), c.stepdown.as_str()), (2, "6000", "500", "1 mm"), "the depth is one pass");
+        assert_eq!(
+            (c.preset, c.cut.n.text.as_str(), c.cut.vf.text.as_str(), c.stepdown.as_str()),
+            (2, "6000", "500", "1 mm"),
+            "the depth is one pass"
+        );
         c.preset = 3;
         c.fill_from_preset();
         assert_eq!(c.cut.n.text, "20000");
@@ -2164,7 +2363,8 @@ mod tests {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
         h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]}})).unwrap();
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        h.app.manufacture.library =
+            vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.pocket").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
         // The library tool is offered and its cutting data fills the Tool tab.
@@ -2201,7 +2401,10 @@ mod tests {
         assert_eq!(setup.operations.len(), 1);
         assert_eq!(setup.operations[0].mill_cut().bottom.as_str(), "-5 mm");
         use solidcraft_engine::doc::machining::CamHeightFrom;
-        assert_eq!((&setup.operations[0].mill_cut().from.top, &setup.operations[0].mill_cut().from.bottom), (&CamHeightFrom::StockTop, &CamHeightFrom::Geometry));
+        assert_eq!(
+            (&setup.operations[0].mill_cut().from.top, &setup.operations[0].mill_cut().from.bottom),
+            (&CamHeightFrom::StockTop, &CamHeightFrom::Geometry)
+        );
         // A height measured from a picked corner is stored on the model and picked again.
         let (kind, mut inputs) = for_operation(&h.app, &c.name).unwrap();
         let Kind::Manufacture(mut pointed) = kind else { panic!("not an operation window") };
@@ -2326,10 +2529,15 @@ mod tests {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
         h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]}})).unwrap();
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        h.app.manufacture.library =
+            vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
-        assert_eq!(inputs.len(), 5 + levels::COUNT, "faces, edges, the limit's faces and open edges, the orientation's face and the points of the heights");
+        assert_eq!(
+            inputs.len(),
+            5 + levels::COUNT,
+            "faces, edges, the limit's faces and open edges, the orientation's face and the points of the heights"
+        );
         for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
             inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
         }
@@ -2338,18 +2546,35 @@ mod tests {
         c.stock_axial = "0,1 mm".into();
         c.normalise_decimals();
         assert_eq!((c.stock_to_leave.as_str(), c.stock_axial.as_str()), ("0.05", "0.1 mm"));
-        c.leads = LeadUi { kind_in: 2, size_in: "4 mm".into(), separate: true, kind_out: 1, size_out: "5 mm".into(), overlap: "2 mm".into(), control: true, path_side: 1, ..LeadUi::new() };
+        c.leads = LeadUi {
+            kind_in: 2,
+            size_in: "4 mm".into(),
+            separate: true,
+            kind_out: 1,
+            size_out: "5 mm".into(),
+            overlap: "2 mm".into(),
+            control: true,
+            path_side: 1,
+            ..LeadUi::new()
+        };
         let made = commands(&h.app, &c, &inputs).unwrap();
         let params = &made.last().unwrap().1;
         assert!(params.get("faces").is_none() && params["edges"].as_array().unwrap().len() == 4 && params["path_side"] == "right");
-        assert!(params["lead_in"] == "arc" && params["lead_out"] == "linear" && params["compensation"] == "control" && params["stock_to_leave_axial"] == "0.1 mm");
+        assert!(
+            params["lead_in"] == "arc"
+                && params["lead_out"] == "linear"
+                && params["compensation"] == "control"
+                && params["stock_to_leave_axial"] == "0.1 mm"
+        );
         for (id, params) in made {
             h.app.run(&id, params).unwrap();
         }
         let (kind, inputs) = for_operation(&h.app, &c.name).unwrap();
         let Kind::Manufacture(again) = kind else { panic!("not an operation window") };
         assert_eq!(inputs[1].items.len(), 4);
-        assert!(again.leads.control && again.leads.separate && again.leads.kind_out == 1 && again.leads.path_side == 1 && again.stock_axial == "0.1 mm");
+        assert!(
+            again.leads.control && again.leads.separate && again.leads.kind_out == 1 && again.leads.path_side == 1 && again.stock_axial == "0.1 mm"
+        );
     }
 
     /// The Orientation tab is there only when the setup's machine has rotary axes; its choice becomes the `orientation`
@@ -2358,15 +2583,19 @@ mod tests {
     fn manufacture_orientation_tab_follows_the_machine_and_writes_the_parameter() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
-        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"mini"})).unwrap();
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        h.app
+            .run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"mini"}))
+            .unwrap();
+        h.app.manufacture.library =
+            vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
         for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
             inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
         }
         assert!(!orient::offered(&h.app, &c), "the machine is not in the list: no tab");
-        h.app.manufacture.machines = vec![json!({"id": "flat", "name": "Flat", "rotary": {"positioned": false, "fourth": false, "simultaneous": false, "axes": []}})];
+        h.app.manufacture.machines =
+            vec![json!({"id": "flat", "name": "Flat", "rotary": {"positioned": false, "fourth": false, "simultaneous": false, "axes": []}})];
         assert!(!orient::offered(&h.app, &c));
         h.app.manufacture.machines = vec![json!({"id": "mini", "name": "Mini", "rotary": {"positioned": true, "fourth": true, "simultaneous": false,
             "axes": [{"name": "A", "direction": "x", "kind": "table", "min": -120.0, "max": 120.0, "offset": [0.0, 0.0, 0.0]}]}})];
@@ -2384,7 +2613,8 @@ mod tests {
         h.app.manufacture.machines[0]["rotary"]["polar"] = json!(true);
         let order = |c: &Operation| commands(&h.app, c, &inputs).unwrap().last().unwrap().1.clone();
         assert_eq!(order(&c)["orientation"], json!({"angles": {"A": "30 deg"}, "output": "polar"}));
-        let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "A", "angle": "30 deg"}], "output": "polar"})).unwrap();
+        let saved: solidcraft_engine::doc::machining::CamOrientation =
+            serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "A", "angle": "30 deg"}], "output": "polar"})).unwrap();
         assert!(orient::OrientUi::of(Some(&saved)).polar, "an edited operation shows polar again");
         c.orient.mode = 1;
         assert_eq!(order(&c)["orientation"], json!({"source": "untilted", "output": "polar"}), "upright and polar");
@@ -2401,8 +2631,11 @@ mod tests {
     fn manufacture_orientation_tab_of_a_lathe_names_the_plane_on_the_workpiece() {
         let mut h = Harness::new();
         h.app.run("solid.box", json!({"corner":[0,0,0],"length":40,"width":30,"height":10})).unwrap();
-        h.app.run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"live"})).unwrap();
-        h.app.manufacture.library = vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
+        h.app
+            .run("machining.setup", json!({"name":"Top","work_origin":[0,0,10],"stock":{"min":[-1,-1,0],"max":[41,31,11]},"machine":"live"}))
+            .unwrap();
+        h.app.manufacture.library =
+            vec![json!({"number":7,"kind":"flat_endmill","diameter":6.0,"flute_length":20.0,"flutes":2,"spindle_rpm":9000.0,"feed":700.0})];
         let (kind, mut inputs) = start(&h.app, "ui.manufacture.op.contour").unwrap();
         let Kind::Manufacture(mut c) = kind else { panic!("not an operation window") };
         for at in [[20.0, 0.0, 10.0], [40.0, 15.0, 10.0], [20.0, 30.0, 10.0], [0.0, 15.0, 10.0]] {
@@ -2428,7 +2661,8 @@ mod tests {
         assert_eq!(order(&c)["orientation"], json!({"angles": {"C": 90.0}, "approach": "radial"}));
         c.orient.mode = 3;
         assert!(commands(&h.app, &c, &inputs).is_err(), "a plane from a face needs the face picked");
-        let saved: solidcraft_engine::doc::machining::CamOrientation = serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "C", "angle": "90 deg"}], "approach": "radial"})).unwrap();
+        let saved: solidcraft_engine::doc::machining::CamOrientation =
+            serde_json::from_value(json!({"source": "angles", "angles": [{"axis": "C", "angle": "90 deg"}], "approach": "radial"})).unwrap();
         assert_eq!(orient::OrientUi::of(Some(&saved)).radial, 1, "an edited operation shows its side plane again");
     }
 

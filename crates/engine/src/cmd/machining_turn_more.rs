@@ -9,20 +9,23 @@
 use serde_json::Value;
 use solidcraft_doc::Expr;
 use solidcraft_doc::machining::{
-    CamGrooveOrientation, CamOperation, CamThreadInfeed, CamTurnDrillKind, CamTurnDrillParams, CamTurnGrooveParams, CamTurnPartParams, CamTurnSide, CamTurnThreadParams, MAX_OPS,
+    CamGrooveOrientation, CamOperation, CamThreadInfeed, CamTurnDrillKind, CamTurnDrillParams, CamTurnGrooveParams, CamTurnPartParams, CamTurnSide,
+    CamTurnThreadParams, MAX_OPS,
 };
 use solidcraft_machining::turn_profile::ProfileSeg;
 use solidcraft_machining::turn_tool::TurnSide;
 use solidcraft_machining::{
-    GrooveParams, GrooveRequest, PartParams, PartRequest, ThreadInfeed, TurnBase, TurnDrillKind, TurnDrillParams, TurnDrillRequest, TurnPlan, TurnThreadParams, TurnThreadRequest, plan_groove, plan_part,
-    plan_turn_drill, plan_turn_thread,
+    GrooveParams, GrooveRequest, PartParams, PartRequest, ThreadInfeed, TurnBase, TurnDrillKind, TurnDrillParams, TurnDrillRequest, TurnPlan,
+    TurnThreadParams, TurnThreadRequest, plan_groove, plan_part, plan_turn_drill, plan_turn_thread,
 };
 
 use super::CommandSpec;
 use super::machining::{coolant_param, live_setup};
-use super::machining_turn_ops::{len, plain, angle, positive};
+use super::machining_turn_ops::{angle, len, plain, positive};
 use crate::params::{bad, num, str_};
-use crate::schema::machining::{TurnDrillParams as DrillArgs, TurnGrooveParams as GrooveArgs, TurnOpResult, TurnPartParams as PartArgs, TurnThreadParams as ThreadArgs};
+use crate::schema::machining::{
+    TurnDrillParams as DrillArgs, TurnGrooveParams as GrooveArgs, TurnOpResult, TurnPartParams as PartArgs, TurnThreadParams as ThreadArgs,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -107,10 +110,21 @@ fn run(s: &mut Session, p: &Value, cmd: &str, which: Which) -> Result<Value> {
     .map_err(|e| bad(cmd, e.to_string()))?;
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
     let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let tool_n = num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
+    let tool_n = num(p, "tool")
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9)
+        .map(|n| n as u32)
+        .ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
     let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
     if !kinds(which).contains(&tool.kind) {
-        return Err(bad(cmd, format!("tool {tool_n} is a {}: {} needs a {}", tool.kind.label(), what(which), kinds(which).iter().map(|k| k.label()).collect::<Vec<_>>().join(" or "))));
+        return Err(bad(
+            cmd,
+            format!(
+                "tool {tool_n} is a {}: {} needs a {}",
+                tool.kind.label(),
+                what(which),
+                kinds(which).iter().map(|k| k.label()).collect::<Vec<_>>().join(" or ")
+            ),
+        ));
     }
     let mut rest = p.clone();
     if let Some(m) = rest.as_object_mut() {
@@ -123,10 +137,18 @@ fn run(s: &mut Session, p: &Value, cmd: &str, which: Which) -> Result<Value> {
     let n = name.clone();
     let parse = |e: serde_json::Error| bad(cmd, e.to_string());
     let op = match which {
-        Which::Groove => CamOperation::TurnGroove { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnGrooveParams>(rest).map_err(parse)?, coolant },
-        Which::Part => CamOperation::TurnPart { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnPartParams>(rest).map_err(parse)?, coolant },
-        Which::Drill => CamOperation::TurnDrill { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnDrillParams>(rest).map_err(parse)?, coolant },
-        Which::Thread => CamOperation::TurnThread { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnThreadParams>(rest).map_err(parse)?, coolant },
+        Which::Groove => {
+            CamOperation::TurnGroove { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnGrooveParams>(rest).map_err(parse)?, coolant }
+        }
+        Which::Part => {
+            CamOperation::TurnPart { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnPartParams>(rest).map_err(parse)?, coolant }
+        }
+        Which::Drill => {
+            CamOperation::TurnDrill { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnDrillParams>(rest).map_err(parse)?, coolant }
+        }
+        Which::Thread => {
+            CamOperation::TurnThread { name: n, tool: tool_n, params: serde_json::from_value::<CamTurnThreadParams>(rest).map_err(parse)?, coolant }
+        }
     };
     op.validate().map_err(|e| bad(cmd, e.to_string()))?;
     let built = super::machining_turn_ops::build(s, &setup, &op).map_err(|e| bad(cmd, e))?;
@@ -258,7 +280,9 @@ pub(super) fn plan(s: &Session, op: &CamOperation, base: TurnBase, part: &[Vec<P
             p.z = opt_len(s, &g.z, "z")?;
             p.peck = positive(s, &g.peck, "peck", false)?;
             p.chip_retract = positive(s, &g.chip_retract, "chip_retract", true)?;
-            p.dwell = opt_plain(s, &g.dwell, "dwell")?.map(|v| if v.is_finite() && (0.0..=1.0e4).contains(&v) { Ok(v) } else { Err("dwell must be 0 to 10000 seconds") }).transpose()?;
+            p.dwell = opt_plain(s, &g.dwell, "dwell")?
+                .map(|v| if v.is_finite() && (0.0..=1.0e4).contains(&v) { Ok(v) } else { Err("dwell must be 0 to 10000 seconds") })
+                .transpose()?;
             p.feed = above_zero(opt_len(s, &g.feed, "feed")?, "feed")?;
             p.speed = above_zero(opt_plain(s, &g.speed, "speed")?, "speed")?;
             if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
@@ -340,11 +364,31 @@ mod tests {
             json!({"name": "Turn", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
         );
-        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}));
-        run(&mut s, "machining.tool.define", json!({"number": 2, "kind": "grooving_tool", "cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.2}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
-        run(&mut s, "machining.tool.define", json!({"number": 3, "kind": "parting_tool", "cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
-        run(&mut s, "machining.tool.define", json!({"number": 4, "kind": "drill", "diameter": 8, "flute_length": 40, "flutes": 2, "cutting_speed": 30, "feed_per_tooth": 0.04}));
-        run(&mut s, "machining.tool.define", json!({"number": 5, "kind": "thread_turning_tool", "cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 2, "kind": "grooving_tool", "cutting_speed": 120, "feed_per_tooth": 0.08, "turning": {"insert": {"edge_length": 3.0, "corner_radius": 0.2}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 3, "kind": "parting_tool", "cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 4, "kind": "drill", "diameter": 8, "flute_length": 40, "flutes": 2, "cutting_speed": 30, "feed_per_tooth": 0.04}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 5, "kind": "thread_turning_tool", "cutting_speed": 100, "turning": {"insert": {"edge_length": 6.0, "corner_radius": 0.1}, "thread_profile": "iso_metric", "holder": {"style": "blade"}}}),
+        );
         s
     }
 
@@ -359,13 +403,21 @@ mod tests {
     #[test]
     fn a_stepped_shaft_is_posted_by_both_lathe_posts_and_read_back() {
         let mut s = lathe();
-        run(&mut s, "machining.machines.save", json!({"id": "turn-a", "name": "Turn A", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}}));
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "turn-a", "name": "Turn A", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}}),
+        );
         run(&mut s, "machining.setup", json!({"name": "Turn", "machine": "turn-a"}));
         run(&mut s, "machining.turn.face", json!({"setup": "Turn", "name": "Face", "tool": 1}));
         run(&mut s, "machining.turn.rough", json!({"setup": "Turn", "name": "Rough", "tool": 1, "depth": 2.5, "allowance": 0.5}));
         run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "Finish", "tool": 1}));
         run(&mut s, "machining.turn.groove", json!({"setup": "Turn", "name": "Groove", "tool": 2, "from": -30, "to": -36, "bottom": 30}));
-        run(&mut s, "machining.turn.thread", json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}));
+        run(
+            &mut s,
+            "machining.turn.thread",
+            json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}),
+        );
         run(&mut s, "machining.turn.part", json!({"setup": "Turn", "name": "Part", "tool": 3, "z": -50}));
         for post in ["haas-lathe", "sinumerik-iso-turn"] {
             let r = run(&mut s, "machining.post", json!({"setup": "Turn", "post": post}));
@@ -410,10 +462,18 @@ mod tests {
         assert!(near(&g["plan"]["levels"][0], 22.0 - 15.1) || near(&g["plan"]["levels"][0], 6.9), "{g}");
         let p = run(&mut s, "machining.turn.part", json!({"setup": "Turn", "name": "Part", "tool": 3, "z": -50, "chamfer": 0.5}));
         assert_eq!(p["plan"]["runs"], 1, "{p}");
-        let d = run(&mut s, "machining.turn.drill", json!({"setup": "Turn", "name": "Drill", "tool": 4, "kind": "deep", "depth": 20, "peck": 5, "chip_retract": 1}));
+        let d = run(
+            &mut s,
+            "machining.turn.drill",
+            json!({"setup": "Turn", "name": "Drill", "tool": 4, "kind": "deep", "depth": 20, "peck": 5, "chip_retract": 1}),
+        );
         assert_eq!(d["plan"]["levels"].as_array().unwrap().len(), 5, "{d}");
         assert_eq!(d["plan"]["css"], false);
-        let t = run(&mut s, "machining.turn.thread", json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}));
+        let t = run(
+            &mut s,
+            "machining.turn.thread",
+            json!({"setup": "Turn", "name": "Thread", "tool": 5, "diameter": 25, "pitch": 1.5, "z": 0, "length": 15}),
+        );
         // M25 x 1.5: ceil(3 + 3 x 1.5) = 8 passes and one spring pass, at the fixed speed 1000 x 100 / (pi x 25) = 1273.2 rev/min.
         assert_eq!(t["plan"]["runs"], 9, "{t}");
         assert!(near(&t["plan"]["rpm_limit"], 100_000.0 / (std::f64::consts::PI * 25.0)), "{t}");
@@ -506,7 +566,13 @@ mod tests {
             ("machining.turn.thread", json!({"diameter": 25, "length": 10, "pitch": 1.5, "rpm": 0})),
             ("machining.turn.thread", json!({"diameter": 21.3, "length": 10})),
         ] {
-            let tool = if cmd.ends_with("part") { 3 } else if cmd.ends_with("drill") { 4 } else { 5 };
+            let tool = if cmd.ends_with("part") {
+                3
+            } else if cmd.ends_with("drill") {
+                4
+            } else {
+                5
+            };
             let mut q = json!({"setup": "Turn", "name": "X", "tool": tool});
             q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
             fails(&mut s, cmd, q);
@@ -522,7 +588,11 @@ mod tests {
         let mut s = lathe();
         run(&mut s, "parameters.add", json!({"name": "groove_w", "expression": "6 mm"}));
         run(&mut s, "parameters.add", json!({"name": "hole", "expression": "20 mm"}));
-        let a = run(&mut s, "machining.turn.groove", json!({"setup": "Turn", "name": "A", "tool": 2, "from": -30, "to": "-30 - groove_w", "bottom": "2 * 15"}));
+        let a = run(
+            &mut s,
+            "machining.turn.groove",
+            json!({"setup": "Turn", "name": "A", "tool": 2, "from": -30, "to": "-30 - groove_w", "bottom": "2 * 15"}),
+        );
         let b = run(&mut s, "machining.turn.groove", json!({"setup": "Turn", "name": "B", "tool": 2, "from": -30, "to": -36, "bottom": 30}));
         assert_eq!(a["plan"]["levels"], b["plan"]["levels"], "{a} {b}");
         let d = run(&mut s, "machining.turn.drill", json!({"setup": "Turn", "name": "D", "tool": 4, "depth": "hole"}));

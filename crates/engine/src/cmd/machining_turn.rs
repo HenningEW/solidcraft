@@ -143,11 +143,8 @@ fn extract(body: &ModelBody, frame: &WorkFrame) -> std::result::Result<Extract, 
         Err(e) => return Err(format!("`{}`: {e}", body.name)),
     };
     // A part not round about the axis may have a face cut short at one angle: look from four.
-    let angles: Vec<f64> = if symmetric {
-        vec![BASE_ANGLE]
-    } else {
-        (0..4).map(|k| BASE_ANGLE + f64::from(k) * std::f64::consts::FRAC_PI_2).collect()
-    };
+    let angles: Vec<f64> =
+        if symmetric { vec![BASE_ANGLE] } else { (0..4).map(|k| BASE_ANGLE + f64::from(k) * std::f64::consts::FRAC_PI_2).collect() };
     let (mut sections, mut off) = (Vec::new(), Vec::new());
     for face in 0..body.body.face_count() {
         if !turned(body, face, frame) {
@@ -155,10 +152,7 @@ fn extract(body: &ModelBody, frame: &WorkFrame) -> std::result::Result<Extract, 
             off.push(TurnOffFace { body: body.name.clone(), face, near: spread.near, far: spread.far });
             continue;
         }
-        let best = angles
-            .iter()
-            .filter_map(|&a| pieces_at(body, face, frame, a))
-            .max_by(|a, b| length_of(a).total_cmp(&length_of(b)));
+        let best = angles.iter().filter_map(|&a| pieces_at(body, face, frame, a)).max_by(|a, b| length_of(a).total_cmp(&length_of(b)));
         match best {
             Some(found) => sections.extend(found),
             None => notes.push(format!("`{}` face {face} is turned about the axis but has no exact section", body.name)),
@@ -215,7 +209,13 @@ fn loop_json(segs: &[ProfileSeg]) -> TurnLoop {
 }
 
 /// The stock as a rectangle of the half section, with what kind it is and why it is not exact.
-fn stock_rect(setup: &CamSetup, frame: &WorkFrame, part: Option<&Dimensions>, part_box: Option<([f64; 3], [f64; 3])>, notes: &mut Vec<String>) -> Option<(&'static str, Rect)> {
+fn stock_rect(
+    setup: &CamSetup,
+    frame: &WorkFrame,
+    part: Option<&Dimensions>,
+    part_box: Option<([f64; 3], [f64; 3])>,
+    notes: &mut Vec<String>,
+) -> Option<(&'static str, Rect)> {
     let part_z = part.map(|d| (d.z_min, d.z_max)).or(part_box.map(|(lo, hi)| (lo[2], hi[2])));
     let part_r = part.map(|d| 0.5 * d.outer_diameter);
     let (kind, rect) = match &setup.stock_spec {
@@ -308,7 +308,9 @@ pub(super) fn turn_geometry(s: &Session, setup: &CamSetup, only: Option<&str>) -
     if loops.is_empty() || reaches {
         match hull(&bodies, &frame) {
             Some(rect) => {
-                warnings.push("the profile is the hull cylinder of the part's box (the farthest corner from the axis): it is larger than the part".into());
+                warnings.push(
+                    "the profile is the hull cylinder of the part's box (the farthest corner from the axis): it is larger than the part".into(),
+                );
                 loops = vec![turn_profile::rect_loop(&rect)];
                 dims = turn_profile::dimensions(&loops);
                 from = "hull";
@@ -333,7 +335,8 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.turn.profile";
     let params: TurnProfileParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let setup = live_setup(s, &params.setup).map_err(|e| bad(cmd, e))?;
-    let TurnGeometry { bodies, symmetric, from, loops, dims, stock, off, mut warnings } = turn_geometry(s, &setup, params.body.as_deref()).map_err(|e| bad(cmd, e))?;
+    let TurnGeometry { bodies, symmetric, from, loops, dims, stock, off, mut warnings } =
+        turn_geometry(s, &setup, params.body.as_deref()).map_err(|e| bad(cmd, e))?;
     let clamp = match (&setup.workholding, &stock) {
         (Some(hold), Some((_, rect))) => {
             let zones = hold.zones(rect);
@@ -395,7 +398,12 @@ fn profile_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let frame = work_frame(&setup).map_err(|e| bad(cmd, e))?;
     let result = TurnProfileResult {
         setup: params.setup.clone(),
-        frame: TurnFrame { o: [frame.o.x, frame.o.y, frame.o.z], x: [frame.x.x, frame.x.y, frame.x.z], y: [frame.y.x, frame.y.y, frame.y.z], z: [frame.z.x, frame.z.y, frame.z.z] },
+        frame: TurnFrame {
+            o: [frame.o.x, frame.o.y, frame.o.z],
+            x: [frame.x.x, frame.x.y, frame.x.z],
+            y: [frame.y.x, frame.y.y, frame.y.z],
+            z: [frame.z.x, frame.z.y, frame.z.z],
+        },
         bodies,
         symmetric,
         profile_from: from.into(),
@@ -486,7 +494,10 @@ mod tests {
         // The stock: Ø44 from z -80 to 1, a rectangle of the half section.
         let st = &r["stock"];
         assert_eq!(st["kind"], "relative_cylinder");
-        assert!(near(&st["dimensions"]["outer_diameter"], 44.0) && near(&st["dimensions"]["z_min"], -80.0) && near(&st["dimensions"]["z_max"], 1.0), "{st}");
+        assert!(
+            near(&st["dimensions"]["outer_diameter"], 44.0) && near(&st["dimensions"]["z_min"], -80.0) && near(&st["dimensions"]["z_max"], 1.0),
+            "{st}"
+        );
         // The chuck holds z -80..-60 over the Ø44 stock; its jaws and body are locked too.
         let c = &r["clamp"];
         let zone = |role: &str| c["zones"].as_array().unwrap().iter().find(|z| z["role"] == role).cloned().unwrap_or_else(|| panic!("{role} in {c}"));
@@ -525,11 +536,20 @@ mod tests {
     fn a_tube_has_no_axis_and_its_bore_is_the_smallest_inner_diameter() {
         let mut s = Session::default();
         turned(&mut s, "Tube", json!([[10, 0], [15, 0], [15, -40], [10, -40]]));
-        run(&mut s, "machining.setup", json!({"name": "T", "stock_spec": {"kind": "tube", "outer_diameter": 32, "inner_diameter": 18, "height": 42}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "T", "stock_spec": {"kind": "tube", "outer_diameter": 32, "inner_diameter": 18, "height": 42}}),
+        );
         let r = run(&mut s, "machining.turn.profile", json!({"setup": "T"}));
         let segs = all(&r["profile"]);
         assert!(segs.iter().all(|g| g["role"] != "axis"));
-        assert!(near(&r["dimensions"]["outer_diameter"], 30.0) && near(&r["dimensions"]["length"], 40.0) && near(&r["dimensions"]["min_inner_diameter"], 20.0), "{r}");
+        assert!(
+            near(&r["dimensions"]["outer_diameter"], 30.0)
+                && near(&r["dimensions"]["length"], 40.0)
+                && near(&r["dimensions"]["min_inner_diameter"], 20.0),
+            "{r}"
+        );
         assert_eq!(r["stock"]["kind"], "tube");
         assert!(near(&r["stock"]["dimensions"]["min_inner_diameter"], 18.0) && near(&r["stock"]["dimensions"]["length"], 42.0), "{r}");
         assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "{r}");
@@ -587,7 +607,13 @@ mod tests {
         let kept = run(&mut s, "machining.setup", json!({"name": "T"}));
         assert_eq!(kept["setup"]["workholding"]["kind"], "vise", "{kept}");
         assert!(near(&kept["setup"]["workholding"]["length"], 15.0));
-        for bad in [json!({"length": -1, "diameter": 50}), json!({"length": 10, "diameter": 0}), json!({"length": 1e12, "diameter": 5}), json!({"kind": "magnet", "length": 1, "diameter": 1}), json!(5)] {
+        for bad in [
+            json!({"length": -1, "diameter": 50}),
+            json!({"length": 10, "diameter": 0}),
+            json!({"length": 1e12, "diameter": 5}),
+            json!({"kind": "magnet", "length": 1, "diameter": 1}),
+            json!(5),
+        ] {
             assert!(s.execute("machining.setup", &json!({"name": "T", "workholding": bad})).is_err(), "{bad}");
         }
         let cleared = run(&mut s, "machining.setup", json!({"name": "T", "workholding": null}));

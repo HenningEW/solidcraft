@@ -5,10 +5,10 @@
 //! copied polygon, so toolpaths follow the design. Depths, feeds and stepdowns are [`Expr`]
 //! values, mapped onto `solidcraft-machining` only at post time.
 
-use serde::{Deserialize, Serialize};
 use cad_values::{Loop2, Region2, Vec2, Vec3};
-use solidcraft_machining::{Machine, Material, Post, Tool, workholding::Workholding};
+use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
+use solidcraft_machining::{Machine, Material, Post, Tool, workholding::Workholding};
 
 use crate::{DocError, Expr, ProfileSel, Result};
 
@@ -483,7 +483,6 @@ impl WcsOrientationMode {
         matches!(self, WcsOrientationMode::ZAndX | WcsOrientationMode::ZAndY | WcsOrientationMode::XAndY)
     }
 
-
     pub fn label(self) -> &'static str {
         match self {
             WcsOrientationMode::ModelOrientation => "Model orientation",
@@ -862,7 +861,8 @@ impl CamGeometry {
                     }
                 }
                 let finite = |v: &[f64]| v.iter().all(|x| x.is_finite() && x.abs() <= 1.0e6);
-                if !tolerance.is_finite() || !(0.0..=10.0).contains(tolerance) || excluded.len() > MAX_REGIONS || !excluded.iter().all(|e| finite(e)) {
+                if !tolerance.is_finite() || !(0.0..=10.0).contains(tolerance) || excluded.len() > MAX_REGIONS || !excluded.iter().all(|e| finite(e))
+                {
                     return Err(DocError::Invalid("the hole tolerance must be 0 to 10 mm and the excluded holes finite points".into()));
                 }
                 if points.iter().any(|p| !finite(&p.at) || !(p.diameter > 0.0) || !(p.depth > 0.0) || !finite(&[p.diameter, p.depth])) {
@@ -1146,7 +1146,11 @@ impl CamRoughParams {
         if self.link_feed.is_some_and(|v| !(v > 0.0) || !(v <= 1.0e6)) {
             return Err(DocError::Invalid("link_feed must be above 0".into()));
         }
-        if [self.cutting_speed, self.feed_per_tooth, self.entry_speed, self.entry_feed_per_tooth].iter().flatten().any(|v| !(*v > 0.0) || !(*v <= 1.0e6)) {
+        if [self.cutting_speed, self.feed_per_tooth, self.entry_speed, self.entry_feed_per_tooth]
+            .iter()
+            .flatten()
+            .any(|v| !(*v > 0.0) || !(*v <= 1.0e6))
+        {
             return Err(DocError::Invalid("cutting speeds and feeds per tooth must be above 0".into()));
         }
         Ok(())
@@ -1393,7 +1397,10 @@ fn chip_mm() -> Expr {
 pub enum CamHeightPick {
     Face(CamFaceRef),
     /// A point of an edge: `along` runs from 0 (its start) to 1 (its end).
-    Edge { edge: CamEdgeRef, along: f64 },
+    Edge {
+        edge: CamEdgeRef,
+        along: f64,
+    },
     /// A fixed point in the model, for a point that belongs to no body.
     At([f64; 3]),
 }
@@ -1876,7 +1883,9 @@ impl CamOperation {
             return Err(DocError::Invalid("a CAM operation name must be 1 to 128 characters".into()));
         }
         match self {
-            CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => return params.validate(),
+            CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => {
+                return params.validate();
+            }
             CamOperation::TurnGroove { params, .. } => return params.validate(),
             CamOperation::TurnPart { params, .. } => return params.validate(),
             CamOperation::TurnDrill { params, .. } => return params.validate(),
@@ -1916,7 +1925,9 @@ impl CamOperation {
                     check_expr(&lead.size, "lead size")?;
                     check_expr(&lead.extension, "lead extension")?;
                 }
-                for (e, label) in [(&params.pass_step, "pass_step"), (&params.finish_allowance, "finish_allowance"), (&params.spring_feed, "spring_feed")] {
+                for (e, label) in
+                    [(&params.pass_step, "pass_step"), (&params.finish_allowance, "finish_allowance"), (&params.spring_feed, "spring_feed")]
+                {
                     if let Some(e) = e {
                         check_expr(e, label)?;
                     }
@@ -2092,7 +2103,15 @@ pub fn default_drill_params() -> CamDrillParams {
 
 /// Default chamfer params: a 0.5 mm chamfer, the tip at the chamfer's lower edge.
 pub fn default_chamfer_params() -> CamChamferParams {
-    CamChamferParams { width: Expr::new("0.5 mm"), tip_offset: zero_mm(), angle: angle_45(), side: CamSide::Outside, climb: true, tolerance: tol_mm(), sections: Vec::new() }
+    CamChamferParams {
+        width: Expr::new("0.5 mm"),
+        tip_offset: zero_mm(),
+        angle: angle_45(),
+        side: CamSide::Outside,
+        climb: true,
+        tolerance: tol_mm(),
+        sections: Vec::new(),
+    }
 }
 
 /// Default cut expressions. `bottom` and `stepdown` come from the command.
@@ -2151,7 +2170,12 @@ mod turn_ops_tests {
                 direction: CamTurnDirection::Backward,
                 depth: e("2"),
                 allowance: e("stock / 2"),
-                sections: vec![CamTurnSection { angle_from: e("80"), angle_to: e("100"), feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }), ..CamTurnSection::default() }],
+                sections: vec![CamTurnSection {
+                    angle_from: e("80"),
+                    angle_to: e("100"),
+                    feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }),
+                    ..CamTurnSection::default()
+                }],
                 ..CamTurnParams::default()
             },
             coolant: solidcraft_machining::Coolant::default(),
@@ -2162,7 +2186,9 @@ mod turn_ops_tests {
         let back: CamOperation = serde_json::from_str(&json).unwrap();
         assert_eq!(back, op);
         // A number reads as the expression of that number (what the commands send), text stays as it is.
-        let num: CamOperation = serde_json::from_str(r#"{"type":"turn_finish","name":"f","tool":1,"params":{"depth":2.5,"allowance":"0.1 mm","relief_offset":4}}"#).unwrap();
+        let num: CamOperation =
+            serde_json::from_str(r#"{"type":"turn_finish","name":"f","tool":1,"params":{"depth":2.5,"allowance":"0.1 mm","relief_offset":4}}"#)
+                .unwrap();
         let p = num.turn().unwrap();
         assert_eq!((p.depth.clone(), p.allowance.clone(), p.relief_offset.clone()), (e("2.5"), e("0.1 mm"), Expr::new("4")));
         // Only the type and what differs from the defaults are needed.
@@ -2181,14 +2207,56 @@ mod turn_ops_tests {
         assert!(with(&|p| p.contour = Some([3, 1])).is_err());
         assert!(with(&|p| p.depth = e("  ")).is_err());
         assert!(with(&|p| p.sections = vec![CamTurnSection::default()]).is_err());
-        assert!(with(&|p| p.sections = vec![CamTurnSection { from: e("0"), to: e("1"), piece_from: Some(0), piece_to: Some(1), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_err());
-        assert!(with(&|p| p.sections = vec![CamTurnSection { from: e("0"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_err());
-        assert!(with(&|p| p.sections = vec![CamTurnSection { from: e("0"), to: e("5"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }]).is_ok());
+        assert!(
+            with(&|p| p.sections = vec![CamTurnSection {
+                from: e("0"),
+                to: e("1"),
+                piece_from: Some(0),
+                piece_to: Some(1),
+                direction: Some(CamTurnDirection::Backward),
+                ..CamTurnSection::default()
+            }])
+            .is_err()
+        );
+        assert!(
+            with(&|p| p.sections = vec![CamTurnSection { from: e("0"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }])
+                .is_err()
+        );
+        assert!(
+            with(&|p| p.sections =
+                vec![CamTurnSection { from: e("0"), to: e("5"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }])
+            .is_ok()
+        );
         assert!(with(&|p| p.sections = vec![CamTurnSection { from: e("0"), to: e("5"), ..CamTurnSection::default() }]).is_err());
         // The milling operations take sections that set a feed, not a direction.
-        assert!(validate_sections(&[CamTurnSection { from: e("0"), to: e("5"), feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }), ..CamTurnSection::default() }], false).is_ok());
-        assert!(validate_sections(&[CamTurnSection { from: e("0"), to: e("5"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }], false).is_err());
-        let many = vec![CamTurnSection { from: e("0"), to: e("5"), feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }), ..CamTurnSection::default() }; MAX_SECTIONS + 1];
+        assert!(
+            validate_sections(
+                &[CamTurnSection {
+                    from: e("0"),
+                    to: e("5"),
+                    feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }),
+                    ..CamTurnSection::default()
+                }],
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_sections(
+                &[CamTurnSection { from: e("0"), to: e("5"), direction: Some(CamTurnDirection::Backward), ..CamTurnSection::default() }],
+                false
+            )
+            .is_err()
+        );
+        let many = vec![
+            CamTurnSection {
+                from: e("0"),
+                to: e("5"),
+                feed: Some(CamTurnSectionFeed::Percent { value: Expr::new("50") }),
+                ..CamTurnSection::default()
+            };
+            MAX_SECTIONS + 1
+        ];
         assert!(validate_sections(&many, false).is_err());
     }
 
@@ -2201,13 +2269,41 @@ mod turn_ops_tests {
         assert!(CamTurnGrooveParams { contour: Some([4, 2]), ..CamTurnGrooveParams::default() }.validate().is_err());
         let ops = [
             CamOperation::TurnGroove { name: "g".into(), tool: 4, params: groove, coolant: solidcraft_machining::Coolant::default() },
-            CamOperation::TurnPart { name: "p".into(), tool: 5, params: CamTurnPartParams { chamfer: e("0.5"), ..CamTurnPartParams::default() }, coolant: solidcraft_machining::Coolant::default() },
-            CamOperation::TurnDrill { name: "d".into(), tool: 6, params: CamTurnDrillParams { kind: CamTurnDrillKind::Deep, depth: Expr::new("30"), z: None, peck: e("5"), chip_retract: None, dwell: None, feed: None, speed: None, clearance: None }, coolant: solidcraft_machining::Coolant::default() },
-            CamOperation::TurnThread { name: "t".into(), tool: 7, params: CamTurnThreadParams { diameter: e("20"), pitch: e("1.5"), length: Expr::new("15"), ..CamTurnThreadParams::default() }, coolant: solidcraft_machining::Coolant::default() },
+            CamOperation::TurnPart {
+                name: "p".into(),
+                tool: 5,
+                params: CamTurnPartParams { chamfer: e("0.5"), ..CamTurnPartParams::default() },
+                coolant: solidcraft_machining::Coolant::default(),
+            },
+            CamOperation::TurnDrill {
+                name: "d".into(),
+                tool: 6,
+                params: CamTurnDrillParams {
+                    kind: CamTurnDrillKind::Deep,
+                    depth: Expr::new("30"),
+                    z: None,
+                    peck: e("5"),
+                    chip_retract: None,
+                    dwell: None,
+                    feed: None,
+                    speed: None,
+                    clearance: None,
+                },
+                coolant: solidcraft_machining::Coolant::default(),
+            },
+            CamOperation::TurnThread {
+                name: "t".into(),
+                tool: 7,
+                params: CamTurnThreadParams { diameter: e("20"), pitch: e("1.5"), length: Expr::new("15"), ..CamTurnThreadParams::default() },
+                coolant: solidcraft_machining::Coolant::default(),
+            },
             CamOperation::TurnDriven {
                 name: "b".into(),
                 tool: 8,
-                params: CamTurnDrivenParams { bolt_circle: Some(CamBoltCircle { count: Expr::new("6"), pcd: Expr::new("40"), start_angle: None, center: None }), ..CamTurnDrivenParams::new(CamDrivenKind::FaceDrill, Expr::new("8")) },
+                params: CamTurnDrivenParams {
+                    bolt_circle: Some(CamBoltCircle { count: Expr::new("6"), pcd: Expr::new("40"), start_angle: None, center: None }),
+                    ..CamTurnDrivenParams::new(CamDrivenKind::FaceDrill, Expr::new("8"))
+                },
                 coolant: solidcraft_machining::Coolant::default(),
             },
         ];
@@ -2223,9 +2319,22 @@ mod turn_ops_tests {
         assert!(d(CamDrivenKind::LateralDrill).validate().is_err() && d(CamDrivenKind::LateralMill).validate().is_err());
         let place = |z: &str, c: &str| CamLateralPoint { z: Expr::new(z), c: Expr::new(c) };
         assert!(CamTurnDrivenParams { places: vec![place("-20", "0")], ..d(CamDrivenKind::LateralDrill) }.validate().is_ok());
-        assert!(CamTurnDrivenParams { places: vec![place("-20", "0")], ..d(CamDrivenKind::LateralMill) }.validate().is_err(), "a line needs two points");
-        assert!(CamTurnDrivenParams { places: vec![place("-20", "0"), place("-30", "90")], holes: vec![CamFacePoint { x: Expr::new("1"), y: Expr::new("1") }], ..d(CamDrivenKind::LateralMill) }.validate().is_err());
-        assert!(CamTurnDrivenParams { shape: Some(CamDrivenShape::Polygon { corners: Vec::new() }), ..d(CamDrivenKind::FaceMill) }.validate().is_err());
+        assert!(
+            CamTurnDrivenParams { places: vec![place("-20", "0")], ..d(CamDrivenKind::LateralMill) }.validate().is_err(),
+            "a line needs two points"
+        );
+        assert!(
+            CamTurnDrivenParams {
+                places: vec![place("-20", "0"), place("-30", "90")],
+                holes: vec![CamFacePoint { x: Expr::new("1"), y: Expr::new("1") }],
+                ..d(CamDrivenKind::LateralMill)
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            CamTurnDrivenParams { shape: Some(CamDrivenShape::Polygon { corners: Vec::new() }), ..d(CamDrivenKind::FaceMill) }.validate().is_err()
+        );
         assert!(CamTurnDrivenParams { depth: Expr::new(" "), ..d(CamDrivenKind::FaceDrill) }.validate().is_err());
         let json = serde_json::json!({"kind": "face_mill", "depth": 3, "shape": {"shape": "rectangle", "width": 12, "height": "h"}, "pocket": true});
         let back: CamTurnDrivenParams = serde_json::from_value(json).unwrap();

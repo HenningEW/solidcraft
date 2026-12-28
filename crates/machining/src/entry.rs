@@ -160,8 +160,8 @@ impl Descent {
 
 #[cfg(test)]
 mod tests {
-    use solidcraft_geom::prelude::*;
     use super::*;
+    use solidcraft_geom::prelude::*;
 
     #[test]
     fn the_helix_is_wider_at_the_top_and_never_steeper_than_asked() {

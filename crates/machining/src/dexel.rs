@@ -30,9 +30,9 @@
 //! A column is cut when its center lies inside the swept tool, so the surface follows the true
 //! envelope within about half a cell horizontally and far less vertically.
 
-use std::f64::consts::{FRAC_PI_2, PI};
 #[cfg(test)]
 use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use cad_geom::det;
 
@@ -1691,7 +1691,8 @@ mod tests {
         assert_eq!(rep.rapid_collision_count, 0, "{rep:?}");
         // Into fresh material along the axis: a collision; across above the block: none.
         let mut fresh = Dexels::from_box([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.2).unwrap();
-        let rapid = |a: [f64; 3], b: [f64; 3]| Toolpath { moves: vec![Move::Rapid { to: at(a[0], a[1], a[2]) }, Move::Rapid { to: at(b[0], b[1], b[2]) }] };
+        let rapid =
+            |a: [f64; 3], b: [f64; 3]| Toolpath { moves: vec![Move::Rapid { to: at(a[0], a[1], a[2]) }, Move::Rapid { to: at(b[0], b[1], b[2]) }] };
         // The tool (70 long, along +Y) starts clear of the block, its tip at y = -80, and runs along its axis toward it:
         // it first touches the block's face (y = 0) when the tip is at y = -70.
         let into = fresh.apply_path_axis(&rapid([20.0, -80.0, 10.0], [20.0, -5.0, 10.0]), &tool, [0.0, 1.0, 0.0]);
@@ -1700,7 +1701,13 @@ mod tests {
         assert_eq!(fresh.apply_path_axis(&rapid([-30.0, -30.0, 40.0], [60.0, -30.0, 40.0]), &tool, [0.0, 1.0, 0.0]).rapid_collision_count, 0);
         // An upright axis is `apply_path`.
         let (mut a, mut b) = (block(0.25), block(0.25));
-        let up = Toolpath { moves: vec![Move::Rapid { to: at(5.0, 10.0, 15.0) }, Move::Feed { to: at(5.0, 10.0, 6.0), feed: 100.0 }, Move::Feed { to: at(15.0, 10.0, 6.0), feed: 100.0 }] };
+        let up = Toolpath {
+            moves: vec![
+                Move::Rapid { to: at(5.0, 10.0, 15.0) },
+                Move::Feed { to: at(5.0, 10.0, 6.0), feed: 100.0 },
+                Move::Feed { to: at(15.0, 10.0, 6.0), feed: 100.0 },
+            ],
+        };
         let t3 = Tool::new(1, ToolKind::FlatEndmill, 6.0, 10.0);
         assert_eq!(a.apply_path(&up, &t3), b.apply_path_axis(&up, &t3, [0.0, 0.0, 2.0]));
         // A zero or non-finite axis skips everything.
@@ -1716,9 +1723,8 @@ mod tests {
         let mut tool = Tool::new(1, ToolKind::FlatEndmill, 4.0, 5.0);
         tool.overall_length = Some(30.0);
         tool.shank_diameter = Some(8.0);
-        let run = |y: f64| Toolpath {
-            moves: vec![Move::Rapid { to: Vec3::new(-6.0, y, 5.0) }, Move::Feed { to: Vec3::new(26.0, y, 5.0), feed: 500.0 }],
-        };
+        let run =
+            |y: f64| Toolpath { moves: vec![Move::Rapid { to: Vec3::new(-6.0, y, 5.0) }, Move::Feed { to: Vec3::new(26.0, y, 5.0), feed: 500.0 }] };
         // Flutes: z 3..7 (4 wide), y length 5, x through the block (20): 400 mm3.
         let expected = 4.0 * 5.0 * 20.0;
         let mut d = block(0.25);

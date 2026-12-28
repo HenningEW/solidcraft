@@ -13,8 +13,8 @@ use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::offset::Shape;
-use crate::piece::Piece;
 use crate::path::{Move, Toolpath, arc_sweep};
+use crate::piece::Piece;
 use crate::{CamError, Result};
 
 /// Most cells of the material picture.
@@ -193,7 +193,8 @@ impl Stock {
         use std::collections::HashMap;
         let n = self.nx + 1;
         let node = |i: usize, j: usize| j * n + i;
-        let full = |i: i64, j: i64| i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny && self.full[j as usize * self.nx + i as usize];
+        let full =
+            |i: i64, j: i64| i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny && self.full[j as usize * self.nx + i as usize];
         // Directed edges with the material on the left.
         let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
         for j in 0..self.ny {
@@ -354,10 +355,13 @@ pub(crate) fn measure_in(path: &Toolpath, fresh: &Stock, radius: f64, levels: &[
                     let (start, sweep) = (a - center, arc_sweep(from, to, center, ccw));
                     let turn = sweep.signum();
                     let (r, a0) = (start.len(), start.angle());
-                    (r * sweep.abs(), Box::new(move |t| {
-                        let u = Vec2::from_angle(a0 + sweep * t);
-                        (center + u * r, u.perp() * turn)
-                    }))
+                    (
+                        r * sweep.abs(),
+                        Box::new(move |t| {
+                            let u = Vec2::from_angle(a0 + sweep * t);
+                            (center + u * r, u.perp() * turn)
+                        }),
+                    )
                 }
                 _ => {
                     let d = b - a;
@@ -414,7 +418,15 @@ pub(crate) fn measure_in(path: &Toolpath, fresh: &Stock, radius: f64, levels: &[
 /// immersion (times `chip`, the thickest chip at most `thickest` feeds per tooth), `link` where the cutter runs free, and never more than the machine holds.
 /// Where the cutter stands deeper in the material than `planned`, the chip gets thinner too, so
 /// the force on the tool does not grow (see [`overload`]).
-pub(crate) fn set_feeds(path: &mut Toolpath, angles: &[Option<f64>], feed: f64, (chip, thickest): (f64, f64), planned: f64, link: f64, limits: &Limits) {
+pub(crate) fn set_feeds(
+    path: &mut Toolpath,
+    angles: &[Option<f64>],
+    feed: f64,
+    (chip, thickest): (f64, f64),
+    planned: f64,
+    link: f64,
+    limits: &Limits,
+) {
     let mut pos: Option<Vec3> = None;
     for (m, angle) in path.moves.iter_mut().zip(angles) {
         let target = m.target();
@@ -442,7 +454,8 @@ pub fn overload(angle: f64, planned: f64) -> f64 {
 
 /// Feeds in steps of about 2 %, so a program does not change its `F` word for nothing.
 fn round_feed(feed: f64) -> f64 {
-    let step = 10.0_f64.powf((feed.max(1e-3)).log10().floor() - 1.0) * if feed / 10.0_f64.powf(feed.max(1e-3).log10().floor()) < 5.0 { 0.5 } else { 1.0 };
+    let step =
+        10.0_f64.powf((feed.max(1e-3)).log10().floor() - 1.0) * if feed / 10.0_f64.powf(feed.max(1e-3).log10().floor()) < 5.0 { 0.5 } else { 1.0 };
     ((feed / step).floor() * step).max(feed.min(step))
 }
 

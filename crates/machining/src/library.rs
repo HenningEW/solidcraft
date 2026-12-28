@@ -142,7 +142,8 @@ mod tests {
         assert_eq!(lib.format, PRESETS_FORMAT);
         let again: ToolLibrary = serde_json::from_str(&serde_json::to_string(&lib).unwrap()).unwrap();
         assert_eq!(again, lib);
-        for bad in [preset("C45", "c45", 1.0, false), preset("", "c45", 1.0, false), preset("x", "a b", 1.0, false), preset("x", "c45", -1.0, false)] {
+        for bad in [preset("C45", "c45", 1.0, false), preset("", "c45", 1.0, false), preset("x", "a b", 1.0, false), preset("x", "c45", -1.0, false)]
+        {
             let mut t = tool.clone();
             t.presets.push(bad);
             assert!(lib.upsert(t).is_err());

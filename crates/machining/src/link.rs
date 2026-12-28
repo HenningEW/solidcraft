@@ -61,11 +61,7 @@ impl Cleared {
     fn at(&self, p: Vec2, z: f64) -> bool {
         let (kx, ky) = self.key(p);
         (-1..=1).any(|dx| {
-            (-1..=1).any(|dy| {
-                self.cells
-                    .get(&(kx + dx, ky + dy))
-                    .is_some_and(|v| v.iter().any(|(q, qz)| *qz <= z + 1e-6 && q.dist(p) <= self.reach))
-            })
+            (-1..=1).any(|dy| self.cells.get(&(kx + dx, ky + dy)).is_some_and(|v| v.iter().any(|(q, qz)| *qz <= z + 1e-6 && q.dist(p) <= self.reach)))
         })
     }
 }

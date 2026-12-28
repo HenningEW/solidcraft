@@ -20,9 +20,9 @@
 //!   halves and an arc past half a turn in two pieces, so no arc move
 //!   comes near a full circle.
 
+use cad_values::{Vec2, Vec3};
 use raygeo::ops::container::Ops;
 use raygeo::ops::{MoveCmd, OpCategory, StateCmd};
-use cad_values::{Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
 use crate::offset::Shape;

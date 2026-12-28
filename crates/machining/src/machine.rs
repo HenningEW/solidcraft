@@ -108,7 +108,6 @@ impl LatheCaps {
     }
 }
 
-
 /// How a rotary axis of a mill is built: a table turns the workpiece, a head turns the tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,7 +222,15 @@ pub struct RotaryAxis {
 
 impl Default for RotaryAxis {
     fn default() -> Self {
-        RotaryAxis { name: "A".into(), direction: AxisDirection::X, kind: RotaryKind::Table, endless: false, min: full_turn_min(), max: full_turn_max(), offset: [0.0; 3] }
+        RotaryAxis {
+            name: "A".into(),
+            direction: AxisDirection::X,
+            kind: RotaryKind::Table,
+            endless: false,
+            min: full_turn_min(),
+            max: full_turn_max(),
+            offset: [0.0; 3],
+        }
     }
 }
 
@@ -287,7 +294,10 @@ impl RotaryCaps {
         }
         for (i, axis) in self.axes.iter().enumerate() {
             if !valid_axis_name(&axis.name) {
-                return invalid(format!("`{}` cannot name a rotary axis: one capital letter that is no other address word (A, B, C, E, U, V, W)", axis.name));
+                return invalid(format!(
+                    "`{}` cannot name a rotary axis: one capital letter that is no other address word (A, B, C, E, U, V, W)",
+                    axis.name
+                ));
             }
             if self.axes[..i].iter().any(|o| o.name == axis.name) {
                 return invalid(format!("rotary axis {} appears twice", axis.name));
@@ -380,11 +390,7 @@ impl Machine {
     /// `3`, `3+1 (A)`, `3+2 (A, C)`: the axes in words.
     pub fn axes_label(&self) -> String {
         let names = self.axis_names();
-        if names.is_empty() {
-            "3".into()
-        } else {
-            format!("3+{} ({})", names.len(), names.join(", "))
-        }
+        if names.is_empty() { "3".into() } else { format!("3+{} ({})", names.len(), names.join(", ")) }
     }
 
     /// The rotary axes' names: the described axes' (`rotary`), else the plain list `rotary_axes`.
@@ -617,14 +623,25 @@ mod tests {
 
     #[test]
     fn lathe_capabilities_default_off_read_old_files_and_round_trip() {
-        let old: MachineLibrary = serde_json::from_str(r#"{"format":1,"machines":[{"id":"a","name":"Mill","technologies":{"turning":true}}]}"#).unwrap();
+        let old: MachineLibrary =
+            serde_json::from_str(r#"{"format":1,"machines":[{"id":"a","name":"Mill","technologies":{"turning":true}}]}"#).unwrap();
         old.validate().unwrap();
         assert_eq!(old.machines[0].lathe, LatheCaps::default());
         // Nothing is written for a machine without the capabilities: older files stay as they were.
         assert!(!serde_json::to_string(&old.machines[0]).unwrap().contains("lathe"));
         let mut m = Machine::new("sprint", "Sprint");
         m.technologies.turning = true;
-        m.lathe = LatheCaps { driven_tools: true, c_axis: true, y_axis: true, sub_spindle: true, turrets: 3, stations_per_turret: 12, sub_spindle_max_rpm: Some(5000.0), css_rpm_limit: Some(4000.0), ..LatheCaps::default() };
+        m.lathe = LatheCaps {
+            driven_tools: true,
+            c_axis: true,
+            y_axis: true,
+            sub_spindle: true,
+            turrets: 3,
+            stations_per_turret: 12,
+            sub_spindle_max_rpm: Some(5000.0),
+            css_rpm_limit: Some(4000.0),
+            ..LatheCaps::default()
+        };
         m.validate().unwrap();
         let text = serde_json::to_string(&m).unwrap();
         let back: Machine = serde_json::from_str(&text).unwrap();
@@ -678,7 +695,13 @@ mod tests {
         let mut described = Machine::new("d", "Described");
         described.technologies = Technologies { milling: false, turning: true, cutting: false, printing: false };
         described.lathe.driven_tools = true;
-        described.rotary = RotaryCaps { positioned: true, fourth: true, polar: true, axes: vec![RotaryAxis { name: "W".into(), direction: AxisDirection::NEG_Z, ..c_table() }], ..RotaryCaps::default() };
+        described.rotary = RotaryCaps {
+            positioned: true,
+            fourth: true,
+            polar: true,
+            axes: vec![RotaryAxis { name: "W".into(), direction: AxisDirection::NEG_Z, ..c_table() }],
+            ..RotaryCaps::default()
+        };
         described.validate().unwrap();
         assert_eq!(described.spin_axis().as_deref(), Some("W"));
         assert!(described.can_polar());

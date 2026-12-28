@@ -8,10 +8,13 @@
 
 use serde_json::Value;
 use solidcraft_doc::machining::{
-    CamOperation, CamSetup, CamTurnDirection, CamTurnLead, CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSection, CamTurnSectionFeed, CamTurnSide, CamTurnStrategy, MAX_OPS,
+    CamOperation, CamSetup, CamTurnDirection, CamTurnLead, CamTurnLeadKind, CamTurnParams, CamTurnRelief, CamTurnSection, CamTurnSectionFeed,
+    CamTurnSide, CamTurnStrategy, MAX_OPS,
 };
-use solidcraft_machining::{Dir, Lead, LeadKind, Relief, RoughStrategy, Section, SectionFeed, SectionRange, TurnBase, TurnKind, TurnParams, TurnRequest, plan_turning};
 use solidcraft_machining::turn_tool::TurnSide;
+use solidcraft_machining::{
+    Dir, Lead, LeadKind, Relief, RoughStrategy, Section, SectionFeed, SectionRange, TurnBase, TurnKind, TurnParams, TurnRequest, plan_turning,
+};
 
 use super::CommandSpec;
 use solidcraft_doc::Expr;
@@ -72,7 +75,10 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: TurnKind) -> Result<Value
     serde_json::from_value::<TurnOpParams>(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let setup_name = str_(p, "setup").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`setup` is required"))?.to_string();
     let name = str_(p, "name").map(str::trim).filter(|n| !n.is_empty() && n.len() <= 128).ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let tool_n = num(p, "tool").filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9).map(|n| n as u32).ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
+    let tool_n = num(p, "tool")
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0 && *n < 1.0e9)
+        .map(|n| n as u32)
+        .ok_or_else(|| bad(cmd, "`tool` must be a tool number"))?;
     let tool = s.doc.machining.tool(tool_n).cloned().ok_or_else(|| bad(cmd, format!("no tool {tool_n} (machining.tool.define first)")))?;
     if !tool.kind.turns() {
         return Err(bad(cmd, format!("tool {tool_n} is a {}: a turning operation needs a turning tool", tool.kind.label())));
@@ -139,7 +145,11 @@ pub(super) fn positive(s: &Session, e: &Option<Expr>, key: &str, min_zero: bool)
     e.as_ref()
         .map(|e| {
             let v = len(s, e, key)?;
-            if v < 0.0 || v > 1.0e4 || (v == 0.0 && !min_zero) { Err(format!("{key} must be {} 0 and at most 10000 (got {v})", if min_zero { "at least" } else { "above" })) } else { Ok(v) }
+            if v < 0.0 || v > 1.0e4 || (v == 0.0 && !min_zero) {
+                Err(format!("{key} must be {} 0 and at most 10000 (got {v})", if min_zero { "at least" } else { "above" }))
+            } else {
+                Ok(v)
+            }
         })
         .transpose()
 }
@@ -271,7 +281,8 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
         return Err(format!("tool {} is a {}: a turning operation needs a turning tool", op.tool(), tool.kind.label()));
     }
     let geo = turn_geometry(s, setup, None)?;
-    let (_, rect) = geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
+    let (_, rect) =
+        geo.stock.ok_or("the setup has no stock the turning profile can use: define a cylinder or tube stock (or a box) with machining.setup")?;
     let (free_z, chuck_at_max_z) = match &setup.workholding {
         Some(hold) => {
             let free = hold.free(&rect).ok_or("the holder takes hold of the whole stock: nothing is left to cut")?;
@@ -284,7 +295,10 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
     // A setup on a machine that does not turn cannot hold a turning operation; a setup with no machine at all can (the
     // machine is chosen later, and the post says what it lacks).
     if let Some(m) = machine.as_ref().filter(|m| !m.technologies.turning) {
-        return Err(format!("the machine `{}` cannot turn: a turning operation needs a setup on a machine with the technology turning (or on none yet)", m.name));
+        return Err(format!(
+            "the machine `{}` cannot turn: a turning operation needs a setup on a machine with the technology turning (or on none yet)",
+            m.name
+        ));
     }
     let mut plan = match op {
         CamOperation::TurnFace { params, .. } | CamOperation::TurnRough { params, .. } | CamOperation::TurnFinish { params, .. } => {
@@ -307,7 +321,8 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
             plan_turning(&req).map_err(|e| e.to_string())?
         }
         _ => {
-            let base = TurnBase { stock: rect, free_z, chuck_at_max_z, tool, material: material.as_ref().map(|m| m.id.as_str()), machine: machine.as_ref() };
+            let base =
+                TurnBase { stock: rect, free_z, chuck_at_max_z, tool, material: material.as_ref().map(|m| m.id.as_str()), machine: machine.as_ref() };
             super::machining_turn_more::plan(s, op, base, &geo.loops)?
         }
     };
@@ -383,7 +398,11 @@ mod tests {
         // Stock Ø44, the lowest surface is the axis (the front face): 22 / 2.5 = 8.8 -> 9 levels of 2.444 mm.
         assert_eq!(r["plan"]["levels"].as_array().unwrap().len(), 9, "{r}");
         assert!(near(&r["plan"]["feed"], 0.5 * 0.8), "{r}");
-        let f = run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "Finish", "tool": 1, "sections": [{"angle_from": 80, "angle_to": 100, "feed": {"mode": "percent", "value": 50}}]}));
+        let f = run(
+            &mut s,
+            "machining.turn.finish",
+            json!({"setup": "Turn", "name": "Finish", "tool": 1, "sections": [{"angle_from": 80, "angle_to": 100, "feed": {"mode": "percent", "value": 50}}]}),
+        );
         assert!(f["plan"]["runs"].as_u64().unwrap() >= 1, "{f}");
         // Both are shown by machining.toolpaths with their own time; the turning path is in the (X, Z) plane.
         let t = run(&mut s, "machining.toolpaths", json!({"setup": "Turn", "sim": true}));
@@ -415,8 +434,16 @@ mod tests {
         let mut s = lathe();
         run(&mut s, "machining.machines.save", json!({"id": "mill-b", "name": "Mill B"}));
         run(&mut s, "machining.machines.save", json!({"id": "turn-b", "name": "Turn B", "post": "haas-lathe", "technologies": {"turning": true}}));
-        run(&mut s, "machining.setup", json!({"name": "Mill", "machine": "mill-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}));
-        run(&mut s, "machining.setup", json!({"name": "Lathe", "machine": "turn-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Mill", "machine": "mill-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}),
+        );
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Lathe", "machine": "turn-b", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0}}),
+        );
         for (id, extra) in [
             ("machining.turn.face", json!({})),
             ("machining.turn.rough", json!({})),
@@ -427,7 +454,11 @@ mod tests {
             let mut p = json!({"setup": "Mill", "name": "Op", "tool": 1});
             if id == "machining.turn.groove" || id == "machining.turn.part" {
                 p["tool"] = json!(if id == "machining.turn.part" { 3 } else { 2 });
-                run(&mut s, "machining.tool.define", json!({"number": p["tool"].clone(), "kind": if id == "machining.turn.part" { "parting_tool" } else { "grooving_tool" }, "cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}));
+                run(
+                    &mut s,
+                    "machining.tool.define",
+                    json!({"number": p["tool"].clone(), "kind": if id == "machining.turn.part" { "parting_tool" } else { "grooving_tool" }, "cutting_speed": 110, "feed_per_tooth": 0.07, "turning": {"insert": {"edge_length": 3.0}, "groove_width": 3.0, "holder": {"style": "blade"}}}),
+                );
             }
             for (k, v) in extra.as_object().cloned().unwrap_or_default() {
                 p[k] = v;
@@ -450,7 +481,10 @@ mod tests {
         let e = s.execute("machining.turn.finish", &json!({"setup": "Turn", "name": "F", "tool": 2})).unwrap_err().to_string();
         assert!(e.contains("turning tool"), "{e}");
         // A turning tool cannot be used by a milling operation.
-        let e = s.execute("machining.op.contour", &json!({"setup": "Turn", "name": "C", "tool": 1, "outer": [[0, 0], [10, 0], [10, 10]]})).unwrap_err().to_string();
+        let e = s
+            .execute("machining.op.contour", &json!({"setup": "Turn", "name": "C", "tool": 1, "outer": [[0, 0], [10, 0], [10, 10]]}))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("turning tool"), "{e}");
         for bad in [
             json!({"depth": -1}),
@@ -472,7 +506,12 @@ mod tests {
             p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             assert!(s.execute("machining.turn.finish", &p).is_err(), "{p}");
         }
-        for bad in [json!({"relief_offset": 90}), json!({"contour": [4, 1]}), json!({"sections": [{"feed": {"mode": "percent", "value": 50}}]}), json!({"nonsense": 1})] {
+        for bad in [
+            json!({"relief_offset": 90}),
+            json!({"contour": [4, 1]}),
+            json!({"sections": [{"feed": {"mode": "percent", "value": 50}}]}),
+            json!({"nonsense": 1}),
+        ] {
             let mut p = json!({"setup": "Turn", "name": "F", "tool": 1});
             p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             assert!(s.execute("machining.turn.finish", &p).is_err(), "{p}");
@@ -495,16 +534,23 @@ mod tests {
         assert_eq!(e["plan"]["levels"], n["plan"]["levels"], "{e}");
         assert_eq!(e["plan"]["runs"], n["plan"]["runs"]);
         // They are kept as written, so that a changed parameter changes the plan.
-        let Some(solidcraft_doc::machining::CamOperation::TurnRough { params, .. }) = s.doc.machining.setups[0].operations.first() else { panic!("no rough") };
+        let Some(solidcraft_doc::machining::CamOperation::TurnRough { params, .. }) = s.doc.machining.setups[0].operations.first() else {
+            panic!("no rough")
+        };
         assert_eq!(params.depth.as_ref().map(|d| d.as_str()), Some("cut"));
         run(&mut s, "parameters.change", json!({"name": "cut", "expression": "5 mm"}));
         let t = run(&mut s, "machining.toolpaths", json!({"setup": "Turn"}));
         assert!(t["operations"][0].get("error").is_none(), "{t}");
         // An angle in an expression is evaluated as an angle: 0.1 rad and 5.729578 deg are the same.
-        let a = run(&mut s, "machining.turn.finish", json!({"setup": "Turn", "name": "A", "tool": 1, "relief_offset": "5 deg", "sections": [{"angle_from": "80 deg", "angle_to": 100, "feed": {"mode": "percent", "value": "25 * 2"}}]}));
+        let a = run(
+            &mut s,
+            "machining.turn.finish",
+            json!({"setup": "Turn", "name": "A", "tool": 1, "relief_offset": "5 deg", "sections": [{"angle_from": "80 deg", "angle_to": 100, "feed": {"mode": "percent", "value": "25 * 2"}}]}),
+        );
         assert!(a["plan"]["runs"].as_u64().unwrap() >= 1, "{a}");
         // A wrong expression names the field.
-        let e = s.execute("machining.turn.finish", &json!({"setup": "Turn", "name": "B", "tool": 1, "depth": "nothing_here"})).unwrap_err().to_string();
+        let e =
+            s.execute("machining.turn.finish", &json!({"setup": "Turn", "name": "B", "tool": 1, "depth": "nothing_here"})).unwrap_err().to_string();
         assert!(e.contains("depth"), "{e}");
     }
 
@@ -527,17 +573,29 @@ mod tests {
         run(&mut s, "sketch.line", json!({"points": [[10, 0], [20, 0], [20, -40], [10, -40]], "closed": true}));
         run(&mut s, "sketch.finish", json!({}));
         run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Sleeve"}));
-        run(&mut s, "machining.setup", json!({"name": "Bore", "stock_spec": {"kind": "tube", "outer_diameter": 44, "inner_diameter": 16, "height": 45}}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Bore", "stock_spec": {"kind": "tube", "outer_diameter": 44, "inner_diameter": 16, "height": 45}}),
+        );
         run(
             &mut s,
             "machining.tool.define",
             json!({"number": 2, "kind": "turning_tool", "cutting_speed": 150, "turning": {"insert": {"code": "CCMT09T304"}, "holder": {"hand": "right", "approach_angle": 95, "internal": true, "tip_orientation": 2}}}),
         );
         // An outside tool is refused for the bore.
-        run(&mut s, "machining.tool.define", json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "turning_tool", "cutting_speed": 200, "turning": {"insert": {"code": "DNMG150408"}, "holder": {"hand": "right", "approach_angle": 93}}}),
+        );
         let e = s.execute("machining.turn.finish", &json!({"setup": "Bore", "name": "X", "tool": 1, "side": "inside"})).unwrap_err().to_string();
         assert!(e.contains("bor"), "{e}");
-        let rough = run(&mut s, "machining.turn.rough", json!({"setup": "Bore", "name": "Rough", "tool": 2, "side": "inside", "depth": 0.5, "allowance": 0.2}));
+        let rough = run(
+            &mut s,
+            "machining.turn.rough",
+            json!({"setup": "Bore", "name": "Rough", "tool": 2, "side": "inside", "depth": 0.5, "allowance": 0.2}),
+        );
         let finish = run(&mut s, "machining.turn.finish", json!({"setup": "Bore", "name": "Finish", "tool": 2, "side": "inside"}));
         let face = run(&mut s, "machining.turn.face", json!({"setup": "Bore", "name": "Face", "tool": 2, "side": "inside", "depth": 1}));
         for r in [&rough, &finish, &face] {

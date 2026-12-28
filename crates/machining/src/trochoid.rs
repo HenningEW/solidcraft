@@ -116,7 +116,8 @@ impl Tracer<'_> {
     fn load(&self, near: &[Disc], c: Vec2, rho: f64, k: usize) -> f64 {
         let out = Vec2::from_angle(k as f64 * TAU / DIRS as f64);
         let p = c + out * rho;
-        let bound = near.iter()
+        let bound = near
+            .iter()
             .map(|d| {
                 // The rim stands outside the cleared circle for `half` to both sides of the way out of
                 // that circle; it cuts with its front half, ahead of the loop's own way out.
@@ -282,7 +283,8 @@ impl Tracer<'_> {
             self.go(to);
             return;
         }
-        let home = self.discs.iter().enumerate().filter(|(_, d)| inside(d, to)).min_by(|a, b| a.1.c.dist(c).total_cmp(&b.1.c.dist(c))).map(|(i, _)| i);
+        let home =
+            self.discs.iter().enumerate().filter(|(_, d)| inside(d, to)).min_by(|a, b| a.1.c.dist(c).total_cmp(&b.1.c.dist(c))).map(|(i, _)| i);
         let home = home.unwrap_or(self.here);
         let way = self.skeleton.route(last.node, self.discs[home].node);
         let points: Vec<Vec2> = way.iter().map(|i| self.skeleton.nodes[*i].p).collect();
@@ -494,13 +496,17 @@ pub(crate) fn clear(shape: &Shape, r: f64, limit: f64, cut: &Cut, entry: &Entry,
     }
     let skeleton = skeleton;
     let wide = |part: &&crate::skeleton::Part| skeleton.nodes[part.root].room >= r * (1.0 + MIN_LOOP);
-    let mut t = Tracer { shape, skeleton: &skeleton, r, limit, material, discs: Vec::new(), moves: Vec::new(), at: Vec2::new(0.0, 0.0), z: 0.0, here: 0 };
+    let mut t =
+        Tracer { shape, skeleton: &skeleton, r, limit, material, discs: Vec::new(), moves: Vec::new(), at: Vec2::new(0.0, 0.0), z: 0.0, here: 0 };
     let walls = shape.offset(r)?;
     if material.is_some() && t.walls_do(cut)? {
         return Ok(t.moves);
     }
     if !skeleton.parts.iter().any(|p| wide(&p)) {
-        return invalid(format!("the channel is too narrow for loops: it has to be at least {:.2} mm wide for this cutter", 2.0 * r * (1.0 + MIN_LOOP)));
+        return invalid(format!(
+            "the channel is too narrow for loops: it has to be at least {:.2} mm wide for this cutter",
+            2.0 * r * (1.0 + MIN_LOOP)
+        ));
     }
     let mut above = cut.heights.top;
     for z in cut.levels()? {

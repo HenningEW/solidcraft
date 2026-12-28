@@ -209,14 +209,25 @@ impl JsPost {
 
     /// Writes `program` for `machine`: the post reads what the machine can do as `program.machine`
     /// (see the README), for example a lathe's driven tools, C axis or counter spindle.
-    pub fn encode_for(&self, program: &Program, machine: Option<&solidcraft_machining::Machine>, properties: &Map<String, Value>) -> Result<MachineCode, CamError> {
+    pub fn encode_for(
+        &self,
+        program: &Program,
+        machine: Option<&solidcraft_machining::Machine>,
+        properties: &Map<String, Value>,
+    ) -> Result<MachineCode, CamError> {
         Ok(self.encode_report(program, machine, properties)?.code)
     }
 
     /// [`JsPost::encode_for`] and where each operation's lines are in the text (see [`OpMark`]).
-    pub fn encode_report(&self, program: &Program, machine: Option<&solidcraft_machining::Machine>, properties: &Map<String, Value>) -> Result<EncodedProgram, CamError> {
+    pub fn encode_report(
+        &self,
+        program: &Program,
+        machine: Option<&solidcraft_machining::Machine>,
+        properties: &Map<String, Value>,
+    ) -> Result<EncodedProgram, CamError> {
         let (text, lines) = run::encode(&self.source, &self.info, program, machine, properties, &self.limits)?;
-        let marks = lines.iter().enumerate().map(|(op, [first_line, end_line])| OpMark { op, first_line: *first_line, end_line: *end_line }).collect();
+        let marks =
+            lines.iter().enumerate().map(|(op, [first_line, end_line])| OpMark { op, first_line: *first_line, end_line: *end_line }).collect();
         Ok(EncodedProgram { code: MachineCode { format: "gcode".into(), extension: self.info.extension.clone(), text }, marks })
     }
 

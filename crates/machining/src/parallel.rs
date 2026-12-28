@@ -26,7 +26,18 @@ const MAX_POINTS: usize = 400_000;
 /// The loops for one level: `outline` is the stock seen from above, `ground` the room the cutter's centre
 /// lives in (its walls are the parts, the centre keeps `r` away from them), `ae` the stepover. `None` when
 /// there is no loop at all.
-pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, stock: &Stock, r: f64, ae: f64, _angle: f64, climb: bool, tolerance: f64, cut: &Cut) -> Result<Option<(Toolpath, Vec<bool>)>> {
+pub(crate) fn from_outside(
+    outline: &Region2,
+    ground: &Shape,
+    walls: &Shape,
+    stock: &Stock,
+    r: f64,
+    ae: f64,
+    _angle: f64,
+    climb: bool,
+    tolerance: f64,
+    cut: &Cut,
+) -> Result<Option<(Toolpath, Vec<bool>)>> {
     let edge = Shape::from_regions(&[Region2 { outer: outline.outer.clone(), holes: Vec::new() }], tolerance)?;
     let step = (0.15 * r).clamp(0.05, 1.0);
     let free = |p: Vec2| signed(ground, p) >= r - 1e-3;
@@ -42,7 +53,9 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     // loop falls into one for each side by itself.
     let rings = step_loops(&edge, ground, r, ae, step)?;
     if rings.iter().flatten().map(Vec::len).sum::<usize>() > MAX_POINTS {
-        return Err(crate::CamError::TooLarge("the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into()));
+        return Err(crate::CamError::TooLarge(
+            "the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into(),
+        ));
     }
     let mut points = 0usize;
     for chain in chains(rings, ae) {
@@ -68,7 +81,9 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
             rings.push(closed.into_iter().filter(has_material).collect());
             stretches.extend(runs.into_iter().filter(has_material));
             if points > MAX_POINTS {
-                return Err(crate::CamError::TooLarge("the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into()));
+                return Err(crate::CamError::TooLarge(
+                    "the loops of the level have too many points (a bigger cutter, a wider stepover or a smaller area keeps them down)".into(),
+                ));
             }
         }
         let mut cut_any = false;
@@ -93,7 +108,8 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
         }
     }
     // Last, along the walls where the loops left only a thin rim standing.
-    let walls: Vec<Vec<Vec2>> = walls.offset(r)?.iter().map(|lp| sample(lp, step)).filter(|w| w.first().is_some_and(|p| signed(&edge, *p) >= -1.5 * r)).collect();
+    let walls: Vec<Vec<Vec2>> =
+        walls.offset(r)?.iter().map(|lp| sample(lp, step)).filter(|w| w.first().is_some_and(|p| signed(&edge, *p) >= -1.5 * r)).collect();
     let mut closed: Vec<Vec<Vec2>> = Vec::new();
     let mut runs: Vec<Vec<Vec2>> = Vec::new();
     for wall in &walls {
@@ -111,10 +127,18 @@ pub(crate) fn from_outside(outline: &Region2, ground: &Shape, walls: &Shape, sto
     if std::env::var_os("CAM_LEFT").is_some() {
         println!("  übrig nach den Bahnen (z {:.1}):", cut.heights.bottom);
         for yy in (0..60).rev() {
-            let row: String = (0..90).map(|xx| {
-                let p = Vec2::new(f64::from(xx) - 8.0, f64::from(yy) - 6.0);
-                if left.touches(p, 0.4) { '#' } else if free(p) { '.' } else { ' ' }
-            }).collect();
+            let row: String = (0..90)
+                .map(|xx| {
+                    let p = Vec2::new(f64::from(xx) - 8.0, f64::from(yy) - 6.0);
+                    if left.touches(p, 0.4) {
+                        '#'
+                    } else if free(p) {
+                        '.'
+                    } else {
+                        ' '
+                    }
+                })
+                .collect();
             println!("  {row}");
         }
     }
@@ -192,10 +216,7 @@ fn step_loops(edge: &Shape, ground: &Shape, r: f64, ae: f64, step: f64) -> Resul
     // at the usual step in the last pass.
     let length: f64 = rings.iter().flatten().map(|line| line.iter().zip(line.iter().cycle().skip(1)).map(|(a, b)| a.dist(*b)).sum::<f64>()).sum();
     let step = coarser_step(step, length);
-    Ok(rings
-        .into_iter()
-        .map(|lines| lines.into_iter().map(|line| resample(&line, true, step)).filter(|line| line.len() >= 8).collect())
-        .collect())
+    Ok(rings.into_iter().map(|lines| lines.into_iter().map(|line| resample(&line, true, step)).filter(|line| line.len() >= 8).collect()).collect())
 }
 
 /// How many times coarser than the usual step the loops of a level may be sampled to stay within `MAX_POINTS`.
@@ -435,7 +456,8 @@ fn spiral(chain: Vec<Vec<Vec2>>, climb: bool, at: Option<Vec2>, free: &dyn Fn(Ve
         if out.is_empty()
             && let Some(next) = next
             && !crossing(lp, next, start, cross, free, ae)
-            && let Some(found) = lp.iter().copied().filter(|q| crossing(lp, next, *q, cross, free, ae)).min_by(|a, b| a.dist(start).total_cmp(&b.dist(start)))
+            && let Some(found) =
+                lp.iter().copied().filter(|q| crossing(lp, next, *q, cross, free, ae)).min_by(|a, b| a.dist(start).total_cmp(&b.dist(start)))
         {
             start = found;
         }
@@ -619,7 +641,20 @@ fn split(pts: &[Option<Vec2>], keep: &dyn Fn(&Option<Vec2>) -> bool, runs: &mut 
 /// steps in from where it is at the others, over ground that is clear and along a curve into the material; what it
 /// cannot reach that way is left out.
 #[allow(clippy::too_many_arguments)]
-fn emit(pts: Vec<Vec2>, kind: Run, climb: bool, at: &mut Option<Vec2>, moves: &mut Vec<Move>, between: &mut Vec<bool>, cut: &Cut, left: &mut Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ae: f64, bounds: (Vec2, Vec2)) -> usize {
+fn emit(
+    pts: Vec<Vec2>,
+    kind: Run,
+    climb: bool,
+    at: &mut Option<Vec2>,
+    moves: &mut Vec<Move>,
+    between: &mut Vec<bool>,
+    cut: &Cut,
+    left: &mut Stock,
+    free: &dyn Fn(Vec2) -> bool,
+    r: f64,
+    ae: f64,
+    bounds: (Vec2, Vec2),
+) -> usize {
     let z = cut.heights.bottom;
     let mut pts = pts;
     pts.dedup_by(|a, b| a.dist(*b) < 1e-4);
@@ -855,7 +890,8 @@ fn route(a: Vec2, b: Vec2, left: &Stock, free: &dyn Fn(Vec2) -> bool, r: f64, ta
         return None;
     }
     let centre = |i: usize, j: usize| Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
-    let cell_of = |p: Vec2| (((p.x - lo.x) / h).round().clamp(0.0, (nx - 1) as f64) as usize, ((p.y - lo.y) / h).round().clamp(0.0, (ny - 1) as f64) as usize);
+    let cell_of =
+        |p: Vec2| (((p.x - lo.x) / h).round().clamp(0.0, (nx - 1) as f64) as usize, ((p.y - lo.y) / h).round().clamp(0.0, (ny - 1) as f64) as usize);
     let (ca, cb) = (cell_of(a), cell_of(b));
     let passable = |i: usize, j: usize| {
         let c = centre(i, j);

@@ -146,7 +146,11 @@ pub struct Driven {
 const OFF_LINE: f64 = 0.05;
 
 fn finite(v: Vec3) -> Result<Vec3> {
-    if [v.x, v.y, v.z].iter().all(|c| c.is_finite() && c.abs() <= 1.0e9) { Ok(v) } else { Err(CamError::Unsafe("a coordinate of the path is not a finite number".into())) }
+    if [v.x, v.y, v.z].iter().all(|c| c.is_finite() && c.abs() <= 1.0e9) {
+        Ok(v)
+    } else {
+        Err(CamError::Unsafe("a coordinate of the path is not a finite number".into()))
+    }
 }
 
 /// The plane path of an end face in setup coordinates: the plane's frame applied, arcs kept (their sense flips with a mirror).
@@ -164,7 +168,9 @@ fn face_to_setup(path: &Toolpath, frame: &PlaneFrame, warnings: &mut Vec<String>
             }
             Move::Dwell { .. } => moves.push(*m),
             Move::Spindle { .. } => dropped_speed = true,
-            Move::Compensate { .. } => return invalid("the control's cutter compensation cannot be used for a driven tool: compensate in SolidCraft"),
+            Move::Compensate { .. } => {
+                return invalid("the control's cutter compensation cannot be used for a driven tool: compensate in SolidCraft");
+            }
             Move::ArcXz { .. } | Move::Thread { .. } => return invalid("a turning move has no place in the path of a milling operation"),
         }
     }
@@ -186,7 +192,10 @@ fn check_feeds_free(path: &Toolpath, free: (f64, f64), out: f64) -> Result<()> {
         if let Move::Feed { to, .. } | Move::Arc { to, .. } = m
             && (if out >= 0.0 { to.z < free.0 - 1.0e-6 } else { to.z > free.1 + 1.0e-6 })
         {
-            return Err(CamError::Unsafe(format!("a cut reaches Z {:.3}, into the held end (the free stretch is {:.3} to {:.3}; the chuck holds the rest)", to.z, free.0, free.1)));
+            return Err(CamError::Unsafe(format!(
+                "a cut reaches Z {:.3}, into the held end (the free stretch is {:.3} to {:.3}; the chuck holds the rest)",
+                to.z, free.0, free.1
+            )));
         }
     }
     Ok(())
@@ -196,7 +205,14 @@ fn check_feeds_free(path: &Toolpath, free: (f64, f64), out: f64) -> Result<()> {
 ///
 /// # Errors
 /// Compensation, a cut outside the free stretch, a path through the axis (when converting: or too near it), a C angle outside `range`.
-pub fn face_to_driven(path: &Toolpath, frame: &PlaneFrame, how: FaceOutput, stock: &Stock, range: Option<(f64, f64)>, tolerance: f64) -> Result<Driven> {
+pub fn face_to_driven(
+    path: &Toolpath,
+    frame: &PlaneFrame,
+    how: FaceOutput,
+    stock: &Stock,
+    range: Option<(f64, f64)>,
+    tolerance: f64,
+) -> Result<Driven> {
     let mut warnings = Vec::new();
     let setup_path = face_to_setup(path, frame, &mut warnings)?;
     check_feeds_free(&setup_path, stock.free, frame.z[2])?;
@@ -204,7 +220,14 @@ pub fn face_to_driven(path: &Toolpath, frame: &PlaneFrame, how: FaceOutput, stoc
     // Converted always: the control's own conversion cannot go through the centre either, and the angle must be reachable.
     let polar = to_polar(&setup_path, &spec)?;
     let diameter = 2.0 * stock.r1;
-    let Some(first) = first_target(&setup_path) else { return Ok(Driven { path: setup_path.clone(), shown: setup_path, work: DrivenWork { mode: DrivenMode::Face, y_offset: 0.0, diameter }, warnings }) };
+    let Some(first) = first_target(&setup_path) else {
+        return Ok(Driven {
+            path: setup_path.clone(),
+            shown: setup_path,
+            work: DrivenWork { mode: DrivenMode::Face, y_offset: 0.0, diameter },
+            warnings,
+        });
+    };
     let safe_z = frame.origin[2] + frame.z[2] * stock.safe_height;
     match how {
         FaceOutput::Cartesian => {
@@ -219,7 +242,12 @@ pub fn face_to_driven(path: &Toolpath, frame: &PlaneFrame, how: FaceOutput, stoc
             let c0 = polar.first_angle.unwrap_or(0.0);
             let mut moves = vec![Move::Rapid { to: Vec3::new(stock.safe_radius, c0, safe_z) }];
             moves.extend(polar.path.moves.iter().copied());
-            Ok(Driven { path: Toolpath { moves }, shown: setup_path, work: DrivenWork { mode: DrivenMode::Polar, y_offset: 0.0, diameter }, warnings })
+            Ok(Driven {
+                path: Toolpath { moves },
+                shown: setup_path,
+                work: DrivenWork { mode: DrivenMode::Polar, y_offset: 0.0, diameter },
+                warnings,
+            })
         }
     }
 }
@@ -254,10 +282,16 @@ pub fn side_to_driven(path: &Toolpath, c: f64, stock: &Stock, z_face_safe: f64) 
             Move::Feed { to, feed } => {
                 let t = map(to)?;
                 if t.x < stock.r0 - 1.0e-6 {
-                    return Err(CamError::Unsafe(format!("a cut reaches radius {:.3} mm, inside the stock's bore or past the axis (radius {:.3} mm)", t.x, stock.r0)));
+                    return Err(CamError::Unsafe(format!(
+                        "a cut reaches radius {:.3} mm, inside the stock's bore or past the axis (radius {:.3} mm)",
+                        t.x, stock.r0
+                    )));
                 }
                 if t.z < stock.free.0 - 1.0e-6 || t.z > stock.free.1 + 1.0e-6 {
-                    return Err(CamError::Unsafe(format!("a cut reaches Z {:.3}, outside the free stretch {:.3} to {:.3} (the chuck holds the rest)", t.z, stock.free.0, stock.free.1)));
+                    return Err(CamError::Unsafe(format!(
+                        "a cut reaches Z {:.3}, outside the free stretch {:.3} to {:.3} (the chuck holds the rest)",
+                        t.z, stock.free.0, stock.free.1
+                    )));
                 }
                 moves.push(Move::Feed { to: t, feed });
                 shown.push(Move::Feed { to: frame.point(to), feed });
@@ -267,8 +301,14 @@ pub fn side_to_driven(path: &Toolpath, c: f64, stock: &Stock, z_face_safe: f64) 
                 shown.push(*m);
             }
             Move::Spindle { .. } => dropped_speed = true,
-            Move::Arc { .. } => return invalid("an arc in a side plane cannot be written: the tool would have to move across the surface (use the unrolled operations, machining.turn.driven.lateral_mill, or a machine with a Y axis)"),
-            Move::Compensate { .. } => return invalid("the control's cutter compensation cannot be used for a driven tool: compensate in SolidCraft"),
+            Move::Arc { .. } => {
+                return invalid(
+                    "an arc in a side plane cannot be written: the tool would have to move across the surface (use the unrolled operations, machining.turn.driven.lateral_mill, or a machine with a Y axis)",
+                );
+            }
+            Move::Compensate { .. } => {
+                return invalid("the control's cutter compensation cannot be used for a driven tool: compensate in SolidCraft");
+            }
             Move::ArcXz { .. } | Move::Thread { .. } => return invalid("a turning move has no place in the path of a milling operation"),
         }
     }
@@ -278,7 +318,12 @@ pub fn side_to_driven(path: &Toolpath, c: f64, stock: &Stock, z_face_safe: f64) 
     // The way round the stock: radially out above the face at the angle, before the first move of the plane.
     let mut out = vec![Move::Rapid { to: Vec3::new(stock.safe_radius, c, z_face_safe) }];
     out.append(&mut moves);
-    Ok(Driven { path: Toolpath { moves: out }, shown: Toolpath { moves: shown }, work: DrivenWork { mode: DrivenMode::Lateral, y_offset: 0.0, diameter: 2.0 * stock.r1 }, warnings })
+    Ok(Driven {
+        path: Toolpath { moves: out },
+        shown: Toolpath { moves: shown },
+        work: DrivenWork { mode: DrivenMode::Lateral, y_offset: 0.0, diameter: 2.0 * stock.r1 },
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -349,7 +394,13 @@ mod tests {
     /// down from the clearance 3 mm above the surface (radius 23) to 6 mm deep (radius 14).
     #[test]
     fn a_hole_on_the_centre_line_becomes_a_radial_move_at_the_angle() {
-        let plan = Toolpath { moves: vec![Move::Rapid { to: v(5.0, 0.0, 23.0) }, Move::Feed { to: v(5.0, 0.0, 14.0), feed: 80.0 }, Move::Rapid { to: v(5.0, 0.0, 23.0) }] };
+        let plan = Toolpath {
+            moves: vec![
+                Move::Rapid { to: v(5.0, 0.0, 23.0) },
+                Move::Feed { to: v(5.0, 0.0, 14.0), feed: 80.0 },
+                Move::Rapid { to: v(5.0, 0.0, 23.0) },
+            ],
+        };
         let d = side_to_driven(&plan, 90.0, &stock(), 5.0).unwrap();
         let got: Vec<(f64, f64, f64)> = d.path.moves.iter().map(|m| m.target().unwrap()).map(|t| (t.x, t.y, t.z)).collect();
         assert_eq!(got, vec![(25.0, 90.0, 5.0), (23.0, 90.0, -5.0), (14.0, 90.0, -5.0), (23.0, 90.0, -5.0)]);
@@ -369,7 +420,12 @@ mod tests {
         assert!(side_to_driven(&past, 0.0, &stock(), 5.0).unwrap_err().to_string().contains("axis"));
         let into_chuck = Toolpath { moves: vec![Move::Rapid { to: v(-70.0, 0.0, 23.0) }, Move::Feed { to: v(-70.0, 0.0, 14.0), feed: 80.0 }] };
         assert!(side_to_driven(&into_chuck, 0.0, &stock(), 5.0).unwrap_err().to_string().contains("free stretch"));
-        let arc = Toolpath { moves: vec![Move::Rapid { to: v(5.0, 0.0, 23.0) }, Move::Arc { to: v(0.0, 0.0, 23.0), center: Vec2::new(2.5, 0.0), ccw: true, feed: 80.0 }] };
+        let arc = Toolpath {
+            moves: vec![
+                Move::Rapid { to: v(5.0, 0.0, 23.0) },
+                Move::Arc { to: v(0.0, 0.0, 23.0), center: Vec2::new(2.5, 0.0), ccw: true, feed: 80.0 },
+            ],
+        };
         assert!(side_to_driven(&arc, 0.0, &stock(), 5.0).is_err());
     }
 
@@ -377,7 +433,13 @@ mod tests {
     /// a radius and an angle. The centre of a circle of radius 5 at (10, 0): its start (15, 0) is at r 15, C 0; the half way (10, 5) at r 11.18, C 26.57.
     #[test]
     fn an_end_face_path_is_written_cartesian_or_as_radius_and_angle() {
-        let plan = Toolpath { moves: vec![Move::Rapid { to: v(15.0, 0.0, 3.0) }, Move::Feed { to: v(15.0, 0.0, -2.0), feed: 60.0 }, Move::Arc { to: v(5.0, 0.0, -2.0), center: Vec2::new(10.0, 0.0), ccw: true, feed: 120.0 }] };
+        let plan = Toolpath {
+            moves: vec![
+                Move::Rapid { to: v(15.0, 0.0, 3.0) },
+                Move::Feed { to: v(15.0, 0.0, -2.0), feed: 60.0 },
+                Move::Arc { to: v(5.0, 0.0, -2.0), center: Vec2::new(10.0, 0.0), ccw: true, feed: 120.0 },
+            ],
+        };
         let frame = face_frame(0.0, 1.0, 0.0);
         let cart = face_to_driven(&plan, &frame, FaceOutput::Cartesian, &stock(), None, 0.01).unwrap();
         assert_eq!(cart.work.mode, DrivenMode::Face);

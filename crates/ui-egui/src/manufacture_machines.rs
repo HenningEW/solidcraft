@@ -93,11 +93,14 @@ impl LatheDraft {
             ("driven_max_rpm", &self.driven_rpm, "manufacture.machines.lathe_driven_rpm"),
         ] {
             // The two speeds are shown, and so written, only with the ability they belong to.
-            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3]) || (key == "css_rpm_limit" && !self.flags[5]) || (key == "driven_max_rpm" && !self.flags[0]);
+            let hidden = (key == "sub_spindle_max_rpm" && !self.flags[3])
+                || (key == "css_rpm_limit" && !self.flags[5])
+                || (key == "driven_max_rpm" && !self.flags[0]);
             if value.trim().is_empty() || hidden {
                 continue;
             }
-            let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
+            let parsed = crate::dialogs_manufacture::number(value)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
             out.insert(key.to_owned(), if key == "turrets" || key == "stations_per_turret" { json!(parsed as u64) } else { json!(parsed) });
         }
         Ok(Value::Object(out))
@@ -135,7 +138,16 @@ struct AxisDraft {
 
 impl Default for AxisDraft {
     fn default() -> Self {
-        AxisDraft { name: "A".into(), direction: 0, vector: ["1".into(), "0".into(), "0".into()], head: 0, endless: false, min: "-360".into(), max: "360".into(), offset: Default::default() }
+        AxisDraft {
+            name: "A".into(),
+            direction: 0,
+            vector: ["1".into(), "0".into(), "0".into()],
+            head: 0,
+            endless: false,
+            min: "-360".into(),
+            max: "360".into(),
+            offset: Default::default(),
+        }
     }
 }
 
@@ -169,14 +181,14 @@ impl TiltDraft {
                         _ => (0, AxisDraft::default().vector),
                     };
                     AxisDraft {
-                    name: a["name"].as_str().unwrap_or("A").to_owned(),
-                    direction,
-                    vector,
-                    endless: a["endless"].as_bool().unwrap_or(false),
-                    head: usize::from(a["kind"].as_str() == Some("head")),
-                    min: number(&a["min"]),
-                    max: number(&a["max"]),
-                    offset: [number(&a["offset"][0]), number(&a["offset"][1]), number(&a["offset"][2])],
+                        name: a["name"].as_str().unwrap_or("A").to_owned(),
+                        direction,
+                        vector,
+                        endless: a["endless"].as_bool().unwrap_or(false),
+                        head: usize::from(a["kind"].as_str() == Some("head")),
+                        min: number(&a["min"]),
+                        max: number(&a["max"]),
+                        offset: [number(&a["offset"][0]), number(&a["offset"][1]), number(&a["offset"][2])],
                     }
                 })
                 .collect(),
@@ -208,20 +220,24 @@ impl TiltDraft {
             } else {
                 json!(DIRECTIONS.get(a.direction).copied().unwrap_or("x"))
             };
-            let mut axis = json!({"name": a.name.trim(), "direction": direction, "kind": if a.head == 1 { "head" } else { "table" }, "endless": a.endless});
+            let mut axis =
+                json!({"name": a.name.trim(), "direction": direction, "kind": if a.head == 1 { "head" } else { "table" }, "endless": a.endless});
             if let Some(v) = parse(&a.min, tr!(app, "manufacture.machines.rotary_min"))? {
                 axis["min"] = json!(v);
             }
             if let Some(v) = parse(&a.max, tr!(app, "manufacture.machines.rotary_max"))? {
                 axis["max"] = json!(v);
             }
-            let offset: Vec<Option<f64>> = a.offset.iter().map(|o| parse(o, tr!(app, "manufacture.machines.rotary_offset"))).collect::<Result<_, _>>()?;
+            let offset: Vec<Option<f64>> =
+                a.offset.iter().map(|o| parse(o, tr!(app, "manufacture.machines.rotary_offset"))).collect::<Result<_, _>>()?;
             if offset.iter().any(Option::is_some) {
                 axis["offset"] = json!(offset.iter().map(|o| o.unwrap_or(0.0)).collect::<Vec<_>>());
             }
             axes.push(axis);
         }
-        Ok(json!({"positioned": self.flags[0], "fourth": self.flags[1], "simultaneous": self.flags[2], "tcp": self.tcp, "polar": self.polar, "axes": axes}))
+        Ok(
+            json!({"positioned": self.flags[0], "fourth": self.flags[1], "simultaneous": self.flags[2], "tcp": self.tcp, "polar": self.polar, "axes": axes}),
+        )
     }
 }
 
@@ -323,7 +339,8 @@ impl Draft {
             if value.trim().is_empty() {
                 continue;
             }
-            let parsed = crate::dialogs_manufacture::number(value).ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
+            let parsed = crate::dialogs_manufacture::number(value)
+                .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(what)).to_owned())?;
             params[key] = if key == "tool_positions" || key == "lookahead" { json!(parsed as u64) } else { json!(parsed) };
         }
         Ok(params)
@@ -474,16 +491,26 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
     let t = solidcraft_theme::Tokens::get();
-    let titles: Vec<String> = ["manufacture.machines.name", "manufacture.machines.col_axes", "manufacture.machines.controller", "manufacture.post_label", "manufacture.machines.description"]
-        .iter()
-        .map(|id| app.tr_by_id(id).to_owned())
-        .collect();
+    let titles: Vec<String> = [
+        "manufacture.machines.name",
+        "manufacture.machines.col_axes",
+        "manufacture.machines.controller",
+        "manufacture.post_label",
+        "manufacture.machines.description",
+    ]
+    .iter()
+    .map(|id| app.tr_by_id(id).to_owned())
+    .collect();
     let weights = [1.6, 0.6, 1.4, 1.2, 2.4];
     let columns: Vec<ui_kit::Column> = titles.iter().zip(weights).map(|(title, weight)| ui_kit::Column::new(title, weight).flex()).collect();
     let selected = window.selected.clone();
     let (path, message) = (&window.path, &window.message);
-    let (new, edit, duplicate, delete) =
-        (tr!(app, "manufacture.library.new"), tr!(app, "manufacture.library.edit"), tr!(app, "manufacture.library.duplicate"), tr!(app, "manufacture.library.delete"));
+    let (new, edit, duplicate, delete) = (
+        tr!(app, "manufacture.library.new"),
+        tr!(app, "manufacture.library.edit"),
+        tr!(app, "manufacture.library.duplicate"),
+        tr!(app, "manufacture.library.delete"),
+    );
     let (mut pick, mut edit_row) = (None, None);
     let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_machines"), "settings", tr!(app, "cmd.ui_manufacture_machines"))
@@ -569,18 +596,22 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
     let posts: Vec<String> = app.manufacture.posts.iter().filter_map(|p| p["name"].as_str().map(str::to_owned)).collect();
     let (draft, tab, error) = (&mut editor.draft, &mut editor.tab, &editor.error);
     let at = ctx.content_rect().center() + egui::vec2(t.space_24 * 2.0, t.space_24 * 2.0);
-    ui_kit::Window::new(egui::Id::unique("sc_manufacture_machine_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(ctx, true, |ui| {
-        ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
-        match *tab {
-            0 => general_page(app, ui, draft, &posts),
-            1 => axes_page(app, ui, draft),
-            2 => spindle_page(app, ui, draft),
-            _ => changer_page(app, ui, draft),
-        }
-        if let Some(error) = error {
-            ui.colored_label(t.error, error);
-        }
-    })
+    ui_kit::Window::new(egui::Id::unique("sc_manufacture_machine_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(
+        ctx,
+        true,
+        |ui| {
+            ui_kit::segmented(ui, tab, &tabs, ui_kit::Segments { page_switch: true, icons: &TAB_ICONS, icon_only: true, ..Default::default() });
+            match *tab {
+                0 => general_page(app, ui, draft, &posts),
+                1 => axes_page(app, ui, draft),
+                2 => spindle_page(app, ui, draft),
+                _ => changer_page(app, ui, draft),
+            }
+            if let Some(error) = error {
+                ui.colored_label(t.error, error);
+            }
+        },
+    )
 }
 
 fn general_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, posts: &[String]) {
@@ -658,7 +689,13 @@ fn tilt_rows(app: &SolveApp, ui: &mut egui::Ui, r: &mut TiltDraft) {
     for (i, a) in r.axes.iter_mut().enumerate() {
         ui.strong(tr!(app, "manufacture.machines.rotary_axis", number = &(i + 1).to_string()));
         ui_kit::text_row(ui, tr!(app, "manufacture.machines.rotary_name"), &mut a.name, "");
-        ui_kit::choice_row(ui, tr!(app, "manufacture.machines.rotary_direction"), &format!("manufacture_rotary_direction_{i}"), &mut a.direction, &directions);
+        ui_kit::choice_row(
+            ui,
+            tr!(app, "manufacture.machines.rotary_direction"),
+            &format!("manufacture_rotary_direction_{i}"),
+            &mut a.direction,
+            &directions,
+        );
         if a.direction == OTHER_DIRECTION {
             for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
                 ui_kit::text_row(ui, &format!("{} {axis}", tr!(app, "manufacture.machines.rotary_vector")), &mut a.vector[k], "");
@@ -760,7 +797,10 @@ mod tests {
         params["path"] = json!(path);
         let saved = h.app.run("machining.machines.save", params).unwrap();
         let machine = saved["machines"][0].clone();
-        assert_eq!((machine["id"].as_str(), machine["post"].as_str(), machine["travel_x"].as_f64(), machine["tool_positions"].as_u64()), (Some("bench-mill"), Some("grbl"), Some(300.0), Some(8)));
+        assert_eq!(
+            (machine["id"].as_str(), machine["post"].as_str(), machine["travel_x"].as_f64(), machine["tool_positions"].as_u64()),
+            (Some("bench-mill"), Some("grbl"), Some(300.0), Some(8))
+        );
         let back = Draft::of(&machine);
         assert!(back.technologies.milling && back.technologies.turning && !back.technologies.cutting && !back.technologies.printing);
         assert!(back.rotary[0] && !back.rotary[1] && back.coolant[2] && !back.coolant[0] && back.travel[0] == "300" && back.post == "grbl");
@@ -796,12 +836,18 @@ mod tests {
         assert!(draft.params(&h.app).unwrap().get("lathe").is_none());
         draft.technologies.turning = true;
         let mut params = draft.params(&h.app).unwrap();
-        assert_eq!((params["lathe"]["c_axis"].as_bool(), params["lathe"]["y_axis"].as_bool(), params["lathe"]["turrets"].as_u64()), (Some(true), Some(false), Some(2)));
+        assert_eq!(
+            (params["lathe"]["c_axis"].as_bool(), params["lathe"]["y_axis"].as_bool(), params["lathe"]["turrets"].as_u64()),
+            (Some(true), Some(false), Some(2))
+        );
         params["path"] = json!(path);
         let saved = h.app.run("machining.machines.save", params).unwrap();
         let back = Draft::of(&saved["machines"][0]);
         assert_eq!(back.lathe.flags, [true, true, false, true, false, true]);
-        assert_eq!((back.lathe.turrets.as_str(), back.lathe.stations.as_str(), back.lathe.sub_spindle_rpm.as_str(), back.lathe.css_limit.as_str()), ("2", "12", "5000", "4000"));
+        assert_eq!(
+            (back.lathe.turrets.as_str(), back.lathe.stations.as_str(), back.lathe.sub_spindle_rpm.as_str(), back.lathe.css_limit.as_str()),
+            ("2", "12", "5000", "4000")
+        );
         // A typed number that is none says so.
         draft.lathe.turrets = "many".into();
         assert!(draft.params(&h.app).is_err());
@@ -822,7 +868,10 @@ mod tests {
             "coolants": {"flood": false, "mist": false, "air": false, "through_tool": false},
             "technologies": {"milling": true, "turning": false, "cutting": false, "printing": false}});
         let params = Draft::of(&machine).params(&h.app).unwrap();
-        assert_eq!((params["id"].as_str(), params["travel_y"].as_f64(), params["rotary_axes"].clone()), (Some("minifr-se"), Some(400.0), json!(["B"])));
+        assert_eq!(
+            (params["id"].as_str(), params["travel_y"].as_f64(), params["rotary_axes"].clone()),
+            (Some("minifr-se"), Some(400.0), json!(["B"]))
+        );
         assert!(params.get("acceleration").is_none() && params.get("lookahead").is_none() && params.get("tool_positions").is_none());
     }
 
@@ -834,23 +883,45 @@ mod tests {
         let mut draft = Draft { name: "Mini".into(), ..Draft::default() };
         assert!(draft.params(&h.app).unwrap().get("rotary").is_none(), "nothing ticked: no rotary parameter");
         draft.tilt.flags = [true, true, false];
-        draft.tilt.axes = vec![AxisDraft { direction: 1, min: "-120".into(), max: "120".into(), offset: ["0".into(), "5".into(), String::new()], ..AxisDraft::default() }];
+        draft.tilt.axes = vec![AxisDraft {
+            direction: 1,
+            min: "-120".into(),
+            max: "120".into(),
+            offset: ["0".into(), "5".into(), String::new()],
+            ..AxisDraft::default()
+        }];
         let params = draft.params(&h.app).unwrap();
-        assert_eq!(params["rotary"]["axes"][0], json!({"name": "A", "direction": "-x", "kind": "table", "endless": false, "min": -120.0, "max": 120.0, "offset": [0.0, 5.0, 0.0]}), "{params}");
+        assert_eq!(
+            params["rotary"]["axes"][0],
+            json!({"name": "A", "direction": "-x", "kind": "table", "endless": false, "min": -120.0, "max": 120.0, "offset": [0.0, 5.0, 0.0]}),
+            "{params}"
+        );
         assert_eq!((params["rotary"]["positioned"].clone(), params["rotary"]["fourth"].clone()), (json!(true), json!(true)));
         assert_eq!(params["rotary_axes"], json!(["A"]), "the old list follows the described axes");
         let back = TiltDraft::of(&params["rotary"]);
-        assert_eq!((back.flags, back.axes.len(), back.axes[0].direction, back.axes[0].min.as_str(), back.axes[0].offset[1].as_str()), ([true, true, false], 1, 1, "-120", "5"));
+        assert_eq!(
+            (back.flags, back.axes.len(), back.axes[0].direction, back.axes[0].min.as_str(), back.axes[0].offset[1].as_str()),
+            ([true, true, false], 1, 1, "-120", "5")
+        );
         // Any number of axes, any name, any direction vector, an endless one: what is typed is what the machine file gets.
         let mut wide = draft.clone();
         wide.tilt.flags = [true, true, true];
         wide.tilt.tcp = true;
         wide.tilt.polar = true;
-        wide.tilt.axes.push(AxisDraft { name: "E".into(), direction: OTHER_DIRECTION, vector: ["0".into(), "1".into(), "1".into()], head: 1, ..AxisDraft::default() });
+        wide.tilt.axes.push(AxisDraft {
+            name: "E".into(),
+            direction: OTHER_DIRECTION,
+            vector: ["0".into(), "1".into(), "1".into()],
+            head: 1,
+            ..AxisDraft::default()
+        });
         wide.tilt.axes.push(AxisDraft { name: "C".into(), endless: true, direction: 4, ..AxisDraft::default() });
         let params = wide.params(&h.app).unwrap();
         assert_eq!(params["rotary"]["axes"][1]["direction"], json!([0.0, 1.0, 1.0]), "{params}");
-        assert_eq!((params["rotary"]["axes"].as_array().unwrap().len(), params["rotary"]["axes"][2]["endless"].clone(), params["rotary"]["tcp"].clone()), (3, json!(true), json!(true)));
+        assert_eq!(
+            (params["rotary"]["axes"].as_array().unwrap().len(), params["rotary"]["axes"][2]["endless"].clone(), params["rotary"]["tcp"].clone()),
+            (3, json!(true), json!(true))
+        );
         assert_eq!(params["rotary"]["polar"], json!(true));
         assert_eq!(params["rotary_axes"], json!(["A", "E", "C"]));
         let back = TiltDraft::of(&params["rotary"]);
@@ -887,7 +958,11 @@ mod tests {
         h.frames(1);
         let window = h.app.manufacture.machines_window.as_ref().unwrap();
         assert_eq!(window.selected.as_deref(), Some("a"));
-        assert_eq!(window.editor.as_ref().map(|e| e.draft.name.as_str()), Some("Alpha mill"), "the double-click opens the editor on the row's machine");
+        assert_eq!(
+            window.editor.as_ref().map(|e| e.draft.name.as_str()),
+            Some("Alpha mill"),
+            "the double-click opens the editor on the row's machine"
+        );
         h.frames(3);
         assert!(h.app.manufacture.machines_window.as_ref().is_some_and(|w| w.editor.is_some()), "the editor stays open");
     }

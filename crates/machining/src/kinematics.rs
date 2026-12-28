@@ -145,7 +145,11 @@ pub fn rotation(d: [f64; 3], degrees: f64) -> Mat3 {
     let (s, c) = det::sin_cos(degrees.to_radians());
     let t = 1.0 - c;
     let [x, y, z] = d;
-    [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+    [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
 }
 
 /// The signed angle (degrees, -180 to 180) from `a` to `b` about the unit direction `d`, for two
@@ -359,7 +363,8 @@ pub fn solve_fixed(chain: &[ChainAxis], target: [f64; 3], fixed: &[Option<f64>])
         if len(sub(back, t)) > 1.0e-6 {
             continue;
         }
-        let fitted: Vec<Option<f64>> = chain.iter().zip(&angles).map(|(a, v)| if a.endless { Some(wrap_degrees(*v)) } else { fit_to_travel(*v, a.min, a.max) }).collect();
+        let fitted: Vec<Option<f64>> =
+            chain.iter().zip(&angles).map(|(a, v)| if a.endless { Some(wrap_degrees(*v)) } else { fit_to_travel(*v, a.min, a.max) }).collect();
         let within = fitted.iter().all(Option::is_some);
         let angles = if within { fitted.into_iter().flatten().collect() } else { angles };
         let angles: Vec<f64> = angles.into_iter().map(|a| if a.abs() < 1.0e-9 { 0.0 } else { a }).collect();

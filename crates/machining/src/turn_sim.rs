@@ -185,20 +185,31 @@ impl Sim {
                     if at.is_some()
                         && let Some(q) = self.material_under(c)
                     {
-                        self.log.push(format!("move {n}: a rapid to r {:.2} z {:.2} (plane x {:.2} y {:.2}) touches material at x {:.2} y {:.2}", s.x, s.z, c.x, c.y, q.x, q.y));
+                        self.log.push(format!(
+                            "move {n}: a rapid to r {:.2} z {:.2} (plane x {:.2} y {:.2}) touches material at x {:.2} y {:.2}",
+                            s.x, s.z, c.x, c.y, q.x, q.y
+                        ));
                         break;
                     }
                 } else if at.is_some() {
                     let d = self.signed(c);
                     if d < self.wedge.rho + allowance - 0.03 {
-                        self.log.push(format!("move {n}: a feed to r {:.2} z {:.2} (plane x {:.2} y {:.2}) is {d:.3} from the part, wanted {:.3}", s.x, s.z, c.x, c.y, self.wedge.rho + allowance));
+                        self.log.push(format!(
+                            "move {n}: a feed to r {:.2} z {:.2} (plane x {:.2} y {:.2}) is {d:.3} from the part, wanted {:.3}",
+                            s.x,
+                            s.z,
+                            c.x,
+                            c.y,
+                            self.wedge.rho + allowance
+                        ));
                         break;
                     }
                     if wedge_checked
                         && !self.wedge.round
                         && let Some(q) = self.wedge_in_part(c)
                     {
-                        self.log.push(format!("move {n}: a feed to r {:.2} z {:.2}: the wedge enters the part at x {:.2} y {:.2}", s.x, s.z, q.x, q.y));
+                        self.log
+                            .push(format!("move {n}: a feed to r {:.2} z {:.2}: the wedge enters the part at x {:.2} y {:.2}", s.x, s.z, q.x, q.y));
                         break;
                     }
                 }

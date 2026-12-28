@@ -78,7 +78,10 @@ enum Kind {
     /// An original move, copied unchanged.
     Orig,
     Line,
-    Arc { center: P, ccw: bool },
+    Arc {
+        center: P,
+        ccw: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -367,7 +370,13 @@ fn piece_len(run: &Run, orig: &[Move], k: usize) -> f64 {
         Move::Arc { center, ccw, .. } => {
             let c = (center.x, center.y);
             let raw = (det::atan2(b.1 - c.1, b.0 - c.0) - det::atan2(a.1 - c.1, a.0 - c.0)).rem_euclid(TAU);
-            let sweep = if dist(a, b) < 1e-9 { 0.0 } else if ccw { raw } else { TAU - raw };
+            let sweep = if dist(a, b) < 1e-9 {
+                0.0
+            } else if ccw {
+                raw
+            } else {
+                TAU - raw
+            };
             arc_len(dist(a, c), sweep)
         }
         _ => dist(a, b),
@@ -730,7 +739,8 @@ mod tests {
         let t = thin_path(&line, v(0.0, 0.0, 0.0), &rated);
         assert_eq!(t.after, 1);
         // Corners 0.1 mm apart cannot merge within the tolerance: the least length is not reached, nothing deviates.
-        let zig: Vec<Move> = (1..=100).map(|i| Move::Feed { to: v(i as f64 * 0.1, if i % 2 == 0 { 0.1 } else { 0.0 }, 0.0), feed: 21200.0 }).collect();
+        let zig: Vec<Move> =
+            (1..=100).map(|i| Move::Feed { to: v(i as f64 * 0.1, if i % 2 == 0 { 0.1 } else { 0.0 }, 0.0), feed: 21200.0 }).collect();
         let z = thin_path(&zig, v(0.0, 0.0, 0.0), &rated);
         assert_eq!(z.moves, zig);
         // Without a rate nothing is forced: same as before.
@@ -845,7 +855,11 @@ mod tests {
     fn hostile_numbers_do_not_panic() {
         let moves = vec![Move::Feed { to: v(f64::NAN, 0.0, 0.0), feed: 100.0 }, Move::Feed { to: v(1.0, f64::INFINITY, 0.0), feed: 100.0 }];
         for tol in [f64::NAN, -1.0, 0.0, 1e300] {
-            let _ = thin_path(&moves, v(0.0, 0.0, 0.0), &ThinLimits { lookahead: 0, acceleration: f64::NAN, block_rate: 0.0, feed: f64::NAN, tolerance: tol });
+            let _ = thin_path(
+                &moves,
+                v(0.0, 0.0, 0.0),
+                &ThinLimits { lookahead: 0, acceleration: f64::NAN, block_rate: 0.0, feed: f64::NAN, tolerance: tol },
+            );
         }
     }
 }

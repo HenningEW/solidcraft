@@ -7,11 +7,11 @@
 //! name, and comment). OK runs `machining.setup`; with a setup already made the window opens on it and OK
 //! replaces it, keeping its operations.
 
+use crate::SolveApp;
 use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs::{Dialog, Kind};
 use crate::selection::{EDGES, ORIGIN, PLANAR_FACES, SNAP_POINTS, SelInput, VERTICES};
 use crate::tool_form::{Control, Field};
-use crate::SolveApp;
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::{DesignMaterial, OrientationAxes, design_material, orientation_axes};
@@ -201,7 +201,8 @@ fn pick_json(sel: &Sel, faces: bool) -> Option<Value> {
 
 /// The `orientation` the window describes, picks and reversals included.
 fn orientation_json(c: &Setup, inputs: &[SelInput]) -> Value {
-    let mut o = json!({"mode": ORIENT_MODES.get(c.orient).copied().unwrap_or("model"), "flip_x": c.flip[0], "flip_y": c.flip[1], "flip_z": c.flip[2]});
+    let mut o =
+        json!({"mode": ORIENT_MODES.get(c.orient).copied().unwrap_or("model"), "flip_x": c.flip[0], "flip_y": c.flip[1], "flip_z": c.flip[2]});
     for (key, input, faces) in [("z", Z_IN, true), ("x", X_IN, false), ("y", Y_IN, false)] {
         if let Some(pick) = crate::selection::items(inputs, input).first().and_then(|sel| pick_json(sel, faces)) {
             o[key] = pick;
@@ -262,12 +263,19 @@ impl Setup {
         let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
         match self.stock_mode {
             STOCK_AROUND => {
-                let (side, top, bottom) =
-                    (value(&self.side, "manufacture.stock_side", false)?, value(&self.top, "manufacture.stock_top", false)?, value(&self.bottom, "manufacture.stock_bottom", false)?);
+                let (side, top, bottom) = (
+                    value(&self.side, "manufacture.stock_side", false)?,
+                    value(&self.top, "manufacture.stock_top", false)?,
+                    value(&self.bottom, "manufacture.stock_bottom", false)?,
+                );
                 Ok(([lo[0] - side, lo[1] - side, lo[2] - bottom], [hi[0] + side, hi[1] + side, hi[2] + top]))
             }
             STOCK_FIXED => {
-                let (w, d, h) = (value(&self.width, "manufacture.stock_width", true)?, value(&self.depth, "manufacture.stock_depth", true)?, value(&self.height, "manufacture.stock_height", true)?);
+                let (w, d, h) = (
+                    value(&self.width, "manufacture.stock_width", true)?,
+                    value(&self.depth, "manufacture.stock_depth", true)?,
+                    value(&self.height, "manufacture.stock_height", true)?,
+                );
                 Ok(([cx - w / 2.0, cy - d / 2.0, lo[2]], [cx + w / 2.0, cy + d / 2.0, lo[2] + h]))
             }
             STOCK_CYLINDER | STOCK_TUBE => {
@@ -278,8 +286,11 @@ impl Setup {
                 Ok(([cx - d / 2.0, cy - d / 2.0, lo[2]], [cx + d / 2.0, cy + d / 2.0, lo[2] + h]))
             }
             _ => {
-                let (radial, front, back) =
-                    (value(&self.radial, "manufacture.stock_cyl_radial", false)?, value(&self.front, "manufacture.stock_front", false)?, value(&self.back, "manufacture.stock_back", false)?);
+                let (radial, front, back) = (
+                    value(&self.radial, "manufacture.stock_cyl_radial", false)?,
+                    value(&self.front, "manufacture.stock_front", false)?,
+                    value(&self.back, "manufacture.stock_back", false)?,
+                );
                 // The part's reach from the axis is at most the half diagonal of its box.
                 let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
                 let reach = (dx * dx + dy * dy).sqrt() / 2.0 + radial;
@@ -292,15 +303,23 @@ impl Setup {
     fn stock_spec(&self, app: &SolveApp) -> Result<Value, String> {
         let value = |text: &str, key: &str, positive: bool| self.value(app, text, key, positive);
         Ok(match self.stock_mode {
-            STOCK_AROUND => json!({"kind": "relative_box", "mode": "sides_and_top_bottom", "side_offset": value(&self.side, "manufacture.stock_side", false)?,
-                                   "top_offset": value(&self.top, "manufacture.stock_top", false)?, "bottom_offset": value(&self.bottom, "manufacture.stock_bottom", false)?, "round_up": 0.0}),
-            STOCK_FIXED => json!({"kind": "box", "width": value(&self.width, "manufacture.stock_width", true)?, "depth": value(&self.depth, "manufacture.stock_depth", true)?,
-                                  "height": value(&self.height, "manufacture.stock_height", true)?}),
-            STOCK_CYLINDER => json!({"kind": "cylinder", "diameter": value(&self.diameter, "manufacture.stock_diameter", true)?, "height": value(&self.length, "manufacture.stock_length", true)?}),
+            STOCK_AROUND => {
+                json!({"kind": "relative_box", "mode": "sides_and_top_bottom", "side_offset": value(&self.side, "manufacture.stock_side", false)?,
+                                   "top_offset": value(&self.top, "manufacture.stock_top", false)?, "bottom_offset": value(&self.bottom, "manufacture.stock_bottom", false)?, "round_up": 0.0})
+            }
+            STOCK_FIXED => {
+                json!({"kind": "box", "width": value(&self.width, "manufacture.stock_width", true)?, "depth": value(&self.depth, "manufacture.stock_depth", true)?,
+                                  "height": value(&self.height, "manufacture.stock_height", true)?})
+            }
+            STOCK_CYLINDER => {
+                json!({"kind": "cylinder", "diameter": value(&self.diameter, "manufacture.stock_diameter", true)?, "height": value(&self.length, "manufacture.stock_length", true)?})
+            }
             STOCK_TUBE => json!({"kind": "tube", "outer_diameter": value(&self.diameter, "manufacture.stock_diameter", true)?,
                                  "inner_diameter": value(&self.bore, "manufacture.stock_bore", false)?, "height": value(&self.length, "manufacture.stock_length", true)?}),
-            _ => json!({"kind": "relative_cylinder", "radial_offset": value(&self.radial, "manufacture.stock_cyl_radial", false)?, "front_offset": value(&self.front, "manufacture.stock_front", false)?,
-                        "back_offset": value(&self.back, "manufacture.stock_back", false)?, "round_up": 0.0}),
+            _ => {
+                json!({"kind": "relative_cylinder", "radial_offset": value(&self.radial, "manufacture.stock_cyl_radial", false)?, "front_offset": value(&self.front, "manufacture.stock_front", false)?,
+                        "back_offset": value(&self.back, "manufacture.stock_back", false)?, "round_up": 0.0})
+            }
         })
     }
 
@@ -543,12 +562,26 @@ pub fn title(_: &Setup) -> &'static str {
 /// zero is a picked point.
 pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<Range<usize>> {
     let Kind::ManufactureSetup(c) = &mut d.kind else { return Vec::new() };
-    let labels = [tr!(app, "manufacture.setup_tab.machine"), tr!(app, "manufacture.setup_tab.zero"), tr!(app, "manufacture.setup_tab.stock"), tr!(app, "manufacture.setup_tab.workholding"), tr!(app, "manufacture.setup_tab.program")];
-    host.show([Field::control("manufacture_setup_tabs", Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab })]);
+    let labels = [
+        tr!(app, "manufacture.setup_tab.machine"),
+        tr!(app, "manufacture.setup_tab.zero"),
+        tr!(app, "manufacture.setup_tab.stock"),
+        tr!(app, "manufacture.setup_tab.workholding"),
+        tr!(app, "manufacture.setup_tab.program"),
+    ];
+    host.show([Field::control(
+        "manufacture_setup_tabs",
+        Control::Tabs { labels: &labels, targets: &TAB_TARGETS, icons: &TAB_ICONS, selected: &mut c.tab },
+    )]);
     let mut shown = Vec::new();
     if c.tab == ZERO {
         // The orientation first (what the work axes are), its picks below it, then the zero's point.
-        let modes = [tr!(app, "manufacture.orient_model"), tr!(app, "manufacture.orient_zx"), tr!(app, "manufacture.orient_zy"), tr!(app, "manufacture.orient_xy")];
+        let modes = [
+            tr!(app, "manufacture.orient_model"),
+            tr!(app, "manufacture.orient_zx"),
+            tr!(app, "manufacture.orient_zy"),
+            tr!(app, "manufacture.orient_xy"),
+        ];
         host.show([Field::choice("manufacture_orient", tr!(app, "manufacture.orient"), &mut c.orient, &modes)]);
         if matches!(c.orient, 1 | 2) {
             shown.push(Z_IN..Z_IN + 1);
@@ -574,7 +607,8 @@ pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[S
         STOCK => stock_page(app, host, c, inputs),
         WORKHOLDING => workholding_page(app, host, c),
         _ => host.show([
-            Field::text("manufacture_program", tr!(app, "manufacture.program_name"), &mut c.program, "1001").with_help(tr!(app, "manufacture.program_name_help")),
+            Field::text("manufacture_program", tr!(app, "manufacture.program_name"), &mut c.program, "1001")
+                .with_help(tr!(app, "manufacture.program_name_help")),
             Field::text("manufacture_program_comment", tr!(app, "manufacture.program_comment"), &mut c.comment, ""),
         ]),
     }
@@ -625,7 +659,10 @@ fn zero_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &[
     let places = [tr!(app, "manufacture.box_min"), tr!(app, "manufacture.box_center"), tr!(app, "manufacture.box_max")];
     let offset_names: Vec<String> = (1..=6).map(|n| tr!(app, "manufacture.zero_n", n = &n.to_string()).to_string()).collect();
     let offsets: Vec<&str> = offset_names.iter().map(String::as_str).collect();
-    let origin = c.origin(app, inputs).ok().map(|o| format!("X {}  Y {}  Z {}", mm(o[0]).trim_end_matches(" mm"), mm(o[1]).trim_end_matches(" mm"), mm(o[2]).trim_end_matches(" mm")));
+    let origin = c
+        .origin(app, inputs)
+        .ok()
+        .map(|o| format!("X {}  Y {}  Z {}", mm(o[0]).trim_end_matches(" mm"), mm(o[1]).trim_end_matches(" mm"), mm(o[2]).trim_end_matches(" mm")));
     let from_pick = c.zero_from == FROM_PICK;
     let axes = c.axes(app, inputs);
     let orient = c.orient;
@@ -672,7 +709,14 @@ fn stock_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &
         tr!(app, "manufacture.stock_tube"),
         tr!(app, "manufacture.stock_round"),
     ];
-    let size = c.axes(app, inputs).and_then(|a| c.stock_box(app, a.as_ref())).ok().map(|(lo, hi)| format!("{} × {} × {} mm", mm(hi[0] - lo[0]).trim_end_matches(" mm"), mm(hi[1] - lo[1]).trim_end_matches(" mm"), mm(hi[2] - lo[2]).trim_end_matches(" mm")));
+    let size = c.axes(app, inputs).and_then(|a| c.stock_box(app, a.as_ref())).ok().map(|(lo, hi)| {
+        format!(
+            "{} × {} × {} mm",
+            mm(hi[0] - lo[0]).trim_end_matches(" mm"),
+            mm(hi[1] - lo[1]).trim_end_matches(" mm"),
+            mm(hi[2] - lo[2]).trim_end_matches(" mm")
+        )
+    });
     let mode = c.stock_mode;
     let mut fields = vec![Field::choice("manufacture_stock_mode", tr!(app, "manufacture.stock_mode"), &mut c.stock_mode, &modes)];
     match mode {
@@ -725,9 +769,18 @@ fn workholding_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> 
     if on {
         fields.push(Field::choice("manufacture_hold_kind", tr!(app, "manufacture.hold_kind"), &mut c.hold_kind, &kinds));
         fields.push(Field::choice("manufacture_hold_end", tr!(app, "manufacture.hold_end"), &mut c.hold_end, &ends));
-        fields.push(Field::expr("manufacture_hold_length", tr!(app, "manufacture.hold_length"), &mut c.hold_length, "").with_help(tr!(app, "manufacture.hold_length_help")));
-        fields.push(Field::expr("manufacture_hold_diameter", tr!(app, "manufacture.hold_diameter"), &mut c.hold_diameter, "").with_help(tr!(app, "manufacture.hold_diameter_help")));
-        fields.push(Field::expr("manufacture_hold_body", tr!(app, "manufacture.hold_body"), &mut c.hold_body, "").with_help(tr!(app, "manufacture.hold_body_help")));
+        fields.push(
+            Field::expr("manufacture_hold_length", tr!(app, "manufacture.hold_length"), &mut c.hold_length, "")
+                .with_help(tr!(app, "manufacture.hold_length_help")),
+        );
+        fields.push(
+            Field::expr("manufacture_hold_diameter", tr!(app, "manufacture.hold_diameter"), &mut c.hold_diameter, "")
+                .with_help(tr!(app, "manufacture.hold_diameter_help")),
+        );
+        fields.push(
+            Field::expr("manufacture_hold_body", tr!(app, "manufacture.hold_body"), &mut c.hold_body, "")
+                .with_help(tr!(app, "manufacture.hold_body_help")),
+        );
     }
     fields.push(Field::hint("manufacture_hold_hint", tr!(app, "manufacture.hold_hint")));
     host.show(fields)
@@ -760,7 +813,11 @@ fn material_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> boo
         c.hardness.clear();
     }
     // The design's own copy next to a library entry of the same id: the library differs.
-    if c.stored_material && c.material == c.materials.len() && c.materials.len() > 1 && c.materials[..c.materials.len() - 1].iter().any(|m| m.id == c.materials[c.materials.len() - 1].id) {
+    if c.stored_material
+        && c.material == c.materials.len()
+        && c.materials.len() > 1
+        && c.materials[..c.materials.len() - 1].iter().any(|m| m.id == c.materials[c.materials.len() - 1].id)
+    {
         changed |= host.show([Field::hint("manufacture_material_differs", tr!(app, "manufacture.material_differs"))]);
     }
     let Some(material) = c.workpiece().cloned() else {
@@ -772,7 +829,8 @@ fn material_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> boo
         return host.show([Field::hint("manufacture_material_hint", &why)]) || changed;
     };
     let usual = material.hardness.map(|h| h.to_string()).unwrap_or_default();
-    changed |= host.show([Field::text("manufacture_hardness", tr!(app, "manufacture.hardness"), &mut c.hardness, &usual).with_help(tr!(app, "manufacture.hardness_help"))]);
+    changed |= host.show([Field::text("manufacture_hardness", tr!(app, "manufacture.hardness"), &mut c.hardness, &usual)
+        .with_help(tr!(app, "manufacture.hardness_help"))]);
     let hardness = if c.hardness.trim().is_empty() { material.hardness } else { crate::dialogs_manufacture::number(&c.hardness) };
     if let Some((factor, inside)) = hardness.and_then(|h| material.speed_factor(h)) {
         let factor = format!("{:.0} %", factor * 100.0);
@@ -853,7 +911,12 @@ mod tests {
         assert_eq!((stock.min, stock.max), ([-1.0, -1.0, 0.0], [41.0, 31.0, 11.0]));
         assert_eq!((setup.work_offset, setup.post_opts.program_name.as_str(), setup.machine.as_deref()), (1, "1001", None));
         h.app.run("machining.tool.define", json!({"number": 1, "diameter": 6, "flute_length": 20})).unwrap();
-        h.app.run("machining.op.contour", json!({"setup": setup.name, "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "bottom": -6})).unwrap();
+        h.app
+            .run(
+                "machining.op.contour",
+                json!({"setup": setup.name, "name": "Outside", "tool": 1, "outer": [[0,0],[40,0],[40,30],[0,30]], "bottom": -6}),
+            )
+            .unwrap();
 
         // Reopened, it shows what is stored; the centre of the stock top, G55 and a program name.
         let (kind, inputs) = open(&h.app).unwrap();
@@ -879,7 +942,10 @@ mod tests {
         assert_eq!(setup.work_origin, [20.0, 15.0, 12.0]);
         assert_eq!((setup.work_offset, setup.post_opts.program_name.as_str(), setup.post_opts.program_comment.as_str()), (2, "2002", "plate"));
         // Posting writes the program name and comment into the header, and G55.
-        let posted = h.app.run("machining.post", json!({"setup": setup.name, "posts_dir": concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts")})).unwrap();
+        let posted = h
+            .app
+            .run("machining.post", json!({"setup": setup.name, "posts_dir": concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts")}))
+            .unwrap();
         let code = posted["code"].as_str().unwrap();
         assert!(code.contains("(2002)") && code.contains("(plate)") && code.contains("G55"), "{code}");
 
@@ -1121,7 +1187,10 @@ mod tests {
         (c.hold_kind, c.hold_end) = (1, 1);
         (c.hold_length, c.hold_diameter, c.hold_body) = ("10 mm + 5 mm".into(), "60 mm".into(), "0 mm".into());
         let setup = store(&mut h, &c, &inputs);
-        assert_eq!(setup.workholding, Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, body_length: 0.0 }));
+        assert_eq!(
+            setup.workholding,
+            Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, body_length: 0.0 })
+        );
         let reopened = setup_window(open(&h.app).unwrap().0);
         assert_eq!((reopened.hold, reopened.hold_kind, reopened.hold_end), (true, 1, 1));
         assert_eq!((reopened.hold_length.as_str(), reopened.hold_diameter.as_str(), reopened.hold_body.as_str()), ("15 mm", "60 mm", "0 mm"));
