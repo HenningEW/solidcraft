@@ -382,10 +382,10 @@ pub(crate) fn encode(
             return Err(CamError::Unsupported(format!("machine `{}` has no constant surface speed", m.name)));
         }
     }
-    if let (true, Some(m)) = (program.tilts(), machine) {
-        if !m.rotary.can_tilt() {
-            return Err(CamError::Unsupported(format!("machine `{}` has no rotary axes set up for a tilted work plane (3+2)", m.name)));
-        }
+    if let (true, Some(m)) = (program.tilts(), machine)
+        && !m.rotary.can_tilt()
+    {
+        return Err(CamError::Unsupported(format!("machine `{}` has no rotary axes set up for a tilted work plane (3+2)", m.name)));
     }
     // The tilted plane's coordinates are those of a table that turns the workpiece. With a head axis (the tool swivels) the linear axes do
     // not turn with it, so a post that writes the angles as axis words would move the tool to the wrong place: refused until the tool tip is computed.
