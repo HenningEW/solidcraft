@@ -1499,7 +1499,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         });
     }
     let (code, readback_post, post_name) = match &post {
-        ResolvedPost::Declarative(post) => (post.encode(&program), post.clone(), post.name.clone()),
+        ResolvedPost::Declarative(post) => (post.encode(&program), Post::clone(post), post.name.clone()),
         ResolvedPost::Js(post) => {
             let machine = super::machining_machines::for_setup(&setup);
             (post.encode_for(&program, machine.as_ref(), &properties), post.readback_post_with(&properties), post.info().name.clone())
@@ -1591,7 +1591,7 @@ const DEFAULT_POST: &str = "linuxcnc";
 
 /// A post by either mechanism: a declarative one (data) or a JavaScript one (a script).
 enum ResolvedPost {
-    Declarative(Post),
+    Declarative(Box<Post>),
     Js(Box<JsPost>),
 }
 
@@ -1599,12 +1599,12 @@ enum ResolvedPost {
 /// folder or the path given), then the declarative posts of the engine.
 fn resolve_post(cmd: &str, cam: &CamSettings, posts_dir: Option<&str>, name: &str) -> Result<ResolvedPost> {
     if let Some(p) = cam.post(name) {
-        return Ok(ResolvedPost::Declarative(p.clone()));
+        return Ok(ResolvedPost::Declarative(Box::new(p.clone())));
     }
     if let Some(post) = super::machining_posts::load(cmd, posts_dir, name)? {
         return Ok(ResolvedPost::Js(Box::new(post)));
     }
-    Post::builtin(name).map(ResolvedPost::Declarative).ok_or_else(|| {
+    Post::builtin(name).map(|p| ResolvedPost::Declarative(Box::new(p))).ok_or_else(|| {
         bad(cmd, format!("unknown post `{name}`: there is no `{name}.js` in the posts folder (see machining.posts.list), no post of that name on the design, and no engine post (have: {})", Post::BUILTIN.join(", ")))
     })
 }
