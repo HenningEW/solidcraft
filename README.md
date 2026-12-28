@@ -23,6 +23,10 @@
   <a href="https://discord.gg/FtU4NQNVDH"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 
+> **This is a fork of SolidCraft that adds CAM (milling, turning, rotary axes).**
+> Upstream: <https://github.com/tangency-labs/solidcraft>. This fork is not the official project;
+> everything outside the CAM work is upstream's. The CAM part is experimental, see [Status and limits](docs/cam.md#status-and-limits).
+
 ![SolidCraft modelling a Raspberry Pi 4 case from an empty design, then one height change in Parameters that rebuilds everything](docs/screenshots/demo.gif)
 
 ## Download
@@ -49,6 +53,19 @@ Every other package (ARM64, Snap, Flatpak, .deb, .rpm, portable) is on the [down
 - **AI agents:** a built-in MCP server and an Agent chat panel for the agent or model you choose.
 - **Plugins:** add commands, importers and themes, sandboxed in WebAssembly.
 - **Scripting:** every action is a command you can script from the CLI or Python.
+
+## CAM in this fork
+
+- **Milling:** 2D contour, pocket, roughing (2D and 3D with rest material), face, chamfer, drilling, tapping and thread milling.
+- **Turning:** facing, roughing, finishing, grooving, parting off, drilling and threading, with constant surface speed and feed per revolution.
+- **Rotary axes:** 3+2 per operation, with freely described rotary axes (direction, offset, limits, table or head).
+- **Milling on a lathe:** driven tools on the end face or a side plane, with polar output for machines that can run it.
+- **Libraries:** machines, tools (with cutting data per material) and workpiece materials, kept outside the design.
+- **Simulation:** material removal in the 3D view, collision checks for milling and turning.
+- **Posts:** control-neutral core, JavaScript post processors you can edit without a rebuild; the written program is read back and checked against the tool paths.
+- **Same as everything else:** every CAM action is a `machining.*` command for the CLI, scripts and MCP agents.
+
+Read [docs/cam.md](docs/cam.md) for the overview and its limits, and [docs/cam-posts.md](docs/cam-posts.md) to write a post.
 
 ## For developers
 
