@@ -10,6 +10,7 @@
 use solidcraft_geom::prelude::*;
 use std::collections::BTreeSet;
 
+use cad_geom::det::DetMath;
 use cad_geom::opposite_rounds;
 use solidcore_ops::attempts;
 use solidcore_ops::eval_curve::ExactCurve;
@@ -1778,7 +1779,7 @@ fn crossing_chamfers(body: &Body, picks: &[Vec3], distance: f64) -> Result<Optio
             .and_then(|c| crate::boolean(body, &c, crate::BoolOp::Cut).ok().flatten().map(|b| (c, b)))
             .filter(|(_, b)| {
                 let r = before - crate::measure(b).map(|m| m.volume).unwrap_or(f64::NAN);
-                (r - removed).abs() <= 1e-6 * removed.abs().max(distance.powi(3))
+                (r - removed).abs() <= 1e-6 * removed.abs().max(distance.det_powi(3))
             });
         match cut {
             Some((c, _)) => cutters.push(c),
