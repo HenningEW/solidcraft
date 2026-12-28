@@ -313,12 +313,12 @@ mod tests {
         run(
             &mut s,
             "machining.machines.save",
-            json!({"id": "live", "name": "Live", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"driven_tools": true, "c_axis": c_axis, "y_axis": y, "constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}}),
+            json!({"id": format!("live-{c_axis}-{y}"), "name": "Live", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"driven_tools": true, "c_axis": c_axis, "y_axis": y, "constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}}),
         );
         run(
             &mut s,
             "machining.setup",
-            json!({"name": "Turn", "machine": "live", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
+            json!({"name": "Turn", "machine": format!("live-{c_axis}-{y}"), "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
         );
         run(&mut s, "machining.tool.define", json!({"number": 6, "kind": "drill", "diameter": 6, "flute_length": 30, "flutes": 2, "spindle_rpm": 3000, "feed": 300, "tip_angle": 118, "driven": true, "station": 6}));

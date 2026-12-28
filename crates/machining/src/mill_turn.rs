@@ -179,12 +179,14 @@ fn first_target(path: &Toolpath) -> Option<Vec3> {
     path.moves.iter().find_map(Move::target)
 }
 
-fn check_feeds_free(path: &Toolpath, free: (f64, f64)) -> Result<()> {
+/// A cut must not go into the held end: with the free end looking to +Z (`out` > 0) nothing below the free stretch's least Z, else nothing above its greatest.
+/// Cuts in the air before the face are free to go anywhere.
+fn check_feeds_free(path: &Toolpath, free: (f64, f64), out: f64) -> Result<()> {
     for m in &path.moves {
         if let Move::Feed { to, .. } | Move::Arc { to, .. } = m
-            && (to.z < free.0 - 1.0e-6 || to.z > free.1 + 1.0e-6)
+            && (if out >= 0.0 { to.z < free.0 - 1.0e-6 } else { to.z > free.1 + 1.0e-6 })
         {
-            return Err(CamError::Unsafe(format!("a cut reaches Z {:.3}, outside the free stretch {:.3} to {:.3} (the chuck holds the rest)", to.z, free.0, free.1)));
+            return Err(CamError::Unsafe(format!("a cut reaches Z {:.3}, into the held end (the free stretch is {:.3} to {:.3}; the chuck holds the rest)", to.z, free.0, free.1)));
         }
     }
     Ok(())
@@ -197,7 +199,7 @@ fn check_feeds_free(path: &Toolpath, free: (f64, f64)) -> Result<()> {
 pub fn face_to_driven(path: &Toolpath, frame: &PlaneFrame, how: FaceOutput, stock: &Stock, range: Option<(f64, f64)>, tolerance: f64) -> Result<Driven> {
     let mut warnings = Vec::new();
     let setup_path = face_to_setup(path, frame, &mut warnings)?;
-    check_feeds_free(&setup_path, stock.free)?;
+    check_feeds_free(&setup_path, stock.free, frame.z[2])?;
     let spec = PolarSpec { range, ..PolarSpec::new(tolerance) };
     // Converted always: the control's own conversion cannot go through the centre either, and the angle must be reachable.
     let polar = to_polar(&setup_path, &spec)?;
@@ -400,15 +402,17 @@ mod tests {
     #[test]
     fn a_path_through_the_axis_or_into_the_chuck_is_refused() {
         let frame = face_frame(0.0, 1.0, 0.0);
-        let through = Toolpath { moves: vec![Move::Rapid { to: v(-5.0, 0.0, 3.0) }, Move::Feed { to: v(5.0, 0.0, 3.0), feed: 60.0 }] };
+        let through = Toolpath { moves: vec![Move::Rapid { to: v(-5.0, 0.0, -1.0) }, Move::Feed { to: v(5.0, 0.0, -1.0), feed: 60.0 }] };
         assert!(face_to_driven(&through, &frame, FaceOutput::Cartesian, &stock(), None, 0.01).unwrap_err().to_string().contains("axis"));
-        let deep = Toolpath { moves: vec![Move::Rapid { to: v(10.0, 0.0, 3.0) }, Move::Feed { to: v(10.0, 0.0, 70.0), feed: 60.0 }] };
-        // Z' 70 above the face is outside the free stretch above Z 0 too.
-        assert!(face_to_driven(&deep, &frame, FaceOutput::Cartesian, &stock(), None, 0.01).is_err());
+        // The face is at Z 0 looking to +Z, the free stretch -60 to 0: a cut to Z -70 goes 10 mm into the chuck, one to Z +70 stays in the air.
+        let deep = Toolpath { moves: vec![Move::Rapid { to: v(10.0, 0.0, 3.0) }, Move::Feed { to: v(10.0, 0.0, -70.0), feed: 60.0 }] };
+        assert!(face_to_driven(&deep, &frame, FaceOutput::Cartesian, &stock(), None, 0.01).unwrap_err().to_string().contains("held end"));
+        let air = Toolpath { moves: vec![Move::Rapid { to: v(10.0, 0.0, 3.0) }, Move::Feed { to: v(10.0, 0.0, 70.0), feed: 60.0 }] };
+        assert!(face_to_driven(&air, &frame, FaceOutput::Cartesian, &stock(), None, 0.01).is_ok());
         let comp = Toolpath { moves: vec![Move::Compensate { mode: crate::path::CompMode::Left, d: 1 }] };
         assert!(face_to_driven(&comp, &frame, FaceOutput::Polar, &stock(), None, 0.01).is_err());
         let range = Some((-10.0, 10.0));
-        let wide = Toolpath { moves: vec![Move::Rapid { to: v(10.0, 0.0, 3.0) }, Move::Feed { to: v(0.0, 10.0, 3.0), feed: 60.0 }] };
+        let wide = Toolpath { moves: vec![Move::Rapid { to: v(10.0, 0.0, -1.0) }, Move::Feed { to: v(0.0, 10.0, -1.0), feed: 60.0 }] };
         assert!(face_to_driven(&wide, &frame, FaceOutput::Polar, &stock(), range, 0.01).is_err());
     }
 }

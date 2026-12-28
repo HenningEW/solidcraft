@@ -108,6 +108,8 @@ fn place_of(s: &Session, setup: &CamSetup, machine: &Machine, o: Option<&CamOrie
             notes.push("polar output has no meaning on a side plane (the tool works at one C angle): ignored".into());
             FaceOutput::Cartesian
         }
+        // A side plane is written the same either way.
+        (CamOutput::Cartesian, Place::Side { .. }) => FaceOutput::Cartesian,
         // The machine converts where it can; else it is converted here.
         (CamOutput::Cartesian, _) if machine.can_polar() => FaceOutput::Cartesian,
         (CamOutput::Cartesian, _) => {
@@ -220,7 +222,7 @@ mod tests {
         run(&mut s, "sketch.line", json!({"points": [[0, 0], [12.5, 0], [12.5, -20], [20, -20], [20, -50], [0, -50]], "closed": true}));
         run(&mut s, "sketch.finish", json!({}));
         run(&mut s, "solid.revolve", json!({"axis": "Z", "angle": "360 deg", "body_name": "Shaft"}));
-        let mut machine = json!({"id": "live", "name": "Live", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"driven_tools": driven, "c_axis": true, "constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}});
+        let mut machine = json!({"id": if polar { "live-polar" } else if driven { "live" } else { "live-plain" }, "name": "Live", "post": "haas-lathe", "technologies": {"turning": true}, "lathe": {"driven_tools": driven, "c_axis": true, "constant_surface_speed": true, "css_rpm_limit": 3000, "turrets": 1, "stations_per_turret": 12}});
         if polar {
             machine["rotary"] = json!({"positioned": true, "polar": true, "axes": [{"name": "C", "direction": "z", "kind": "table", "endless": true, "min": -360, "max": 360}]});
         }
@@ -228,7 +230,7 @@ mod tests {
         run(
             &mut s,
             "machining.setup",
-            json!({"name": "Turn", "machine": "live", "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
+            json!({"name": "Turn", "machine": if polar { "live-polar" } else if driven { "live" } else { "live-plain" }, "stock_spec": {"kind": "relative_cylinder", "radial_offset": 2, "front_offset": 1, "back_offset": 30, "round_up": 0},
                    "workholding": {"kind": "chuck", "end": "min", "length": 20, "diameter": 100, "body_length": 30}}),
         );
         run(&mut s, "machining.tool.define", json!({"number": 7, "kind": "flat_endmill", "diameter": 4, "flute_length": 12, "flutes": 2, "spindle_rpm": 6000, "feed": 400, "plunge_feed": 100, "driven": true, "station": 7}));
