@@ -5,22 +5,19 @@
 <h1 align="center">SolidCraft</h1>
 
 <p align="center">
-  <strong>Open-source parametric 3D CAD for Windows, macOS, Linux and the web.</strong>
+  <strong>Open-source parametric 3D CAD with CAM (milling, turning, rotary axes). A fork of SolidCraft.</strong>
 </p>
 
 <p align="center">
-  <a href="https://solidcraft.io">Website</a> ·
-  <a href="https://solidcraft.io/download">Download</a> ·
-  <a href="https://solidcraft.io/app">Try it in the browser</a> ·
-  <a href="https://docs.solidcraft.io/">Documentation</a> ·
-  <a href="https://discord.gg/FtU4NQNVDH">Discord</a>
+  <a href="docs/cam.md">CAM</a> ·
+  <a href="docs/cam-posts.md">Writing a post</a> ·
+  <a href="docs/building.md">Build from source</a> ·
+  <a href="https://github.com/HenningEW/solidcraft/discussions">Discussions</a> ·
+  <a href="https://github.com/tangency-labs/solidcraft">Upstream SolidCraft</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/tangency-labs/solidcraft/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/tangency-labs/solidcraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
-  <a href="https://solidcraft.io/download"><img src="https://img.shields.io/endpoint?url=https://solidcraft.io/badges/downloads.json" alt="Downloads" /></a>
   <a href="#licence"><img src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-67ac09" alt="Licence: MIT OR Apache-2.0" /></a>
-  <a href="https://discord.gg/FtU4NQNVDH"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
 
 > **This is a fork of SolidCraft that adds CAM (milling, turning, rotary axes).**
@@ -31,12 +28,12 @@
 
 ## Download
 
-- **Windows:** the [installer](https://github.com/tangency-labs/solidcraft/releases/latest/download/solidcraft-windows-x64.msi).
-- **macOS:** [Apple silicon](https://github.com/tangency-labs/solidcraft/releases/latest/download/solidcraft-macos-aarch64.dmg) or [Intel](https://github.com/tangency-labs/solidcraft/releases/latest/download/solidcraft-macos-x86_64.dmg).
-- **Linux:** the [AppImage](https://github.com/tangency-labs/solidcraft/releases/latest/download/solidcraft-linux-x86_64.AppImage), or the [apt repository](https://docs.solidcraft.io/guide/getting-started.html#linux-apt-repository) on Debian and Ubuntu.
-- **Web:** [try it in your browser](https://solidcraft.io/app), no install.
+This fork does not ship installers for every platform. What exists:
 
-Every other package (ARM64, Snap, Flatpak, .deb, .rpm, portable) is on the [downloads page](docs/downloads.md).
+- **Linux (x86_64):** the tarball with the CAM build on this fork's [Releases](https://github.com/HenningEW/solidcraft/releases) page. Unpack it and run `bin/solidcraft`.
+- **Windows, macOS, web:** no CAM build yet. Build from source with `cargo run --release -p solidcraft`, see [docs/building.md](docs/building.md).
+
+The installers and the web app of the original project (without the CAM work of this fork) are on [solidcraft.io/download](https://solidcraft.io/download).
 
 ## Features
 
@@ -70,9 +67,9 @@ Read [docs/cam.md](docs/cam.md) for the overview and its limits, and [docs/cam-p
 ## For developers
 
 - **Build:** install Rust and run `cargo run --release -p solidcraft`. More in [docs/building.md](docs/building.md).
-- **Docs:** the user and developer guide is at [docs.solidcraft.io](https://docs.solidcraft.io/); every command is listed in [docs/features.md](docs/features.md).
+- **Docs:** CAM is described in [docs/cam.md](docs/cam.md) and [docs/cam-posts.md](docs/cam-posts.md). The upstream user and developer guide is at [docs.solidcraft.io](https://docs.solidcraft.io/) (it does not cover the CAM work); every command is listed in [docs/features.md](docs/features.md).
 - **Agents and MCP:** [docs/mcp.md](docs/mcp.md). Plugins: [docs/plugin-runtime.md](docs/plugin-runtime.md).
-- **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md); open work is in [GitHub issues](https://github.com/tangency-labs/solidcraft/issues).
+- **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md). CAM questions, machines and posts: [Discussions](https://github.com/HenningEW/solidcraft/discussions) and [issues](https://github.com/HenningEW/solidcraft/issues) of this fork; everything else belongs to the [upstream issues](https://github.com/tangency-labs/solidcraft/issues).
 
 ## Sponsors
 
