@@ -817,32 +817,32 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     let points_tip = tr(app, "manufacture.sim_points_tip");
     let info = legend_texts(app);
     let material = material_texts(app);
-    egui::Area::new(egui::Id::new("manufacture_sim_bar")).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -14.0)).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    let Some(sim) = &mut app.manufacture.sim else { return };
-                    if ui_kit::button(ui, if sim.playing { &pause_text } else { &play_text }, ui_kit::Button::Normal).clicked() {
-                        if !sim.playing && sim.time >= sim.total {
-                            sim.time = 0.0;
-                        }
-                        sim.playing = !sim.playing;
+    let screen = ctx.content_rect();
+    let anchor = egui::pos2(screen.center().x, screen.bottom() - 14.0);
+    ui_kit::Container::navigation_card(ctx, egui::Id::new("manufacture_sim_bar"), anchor, Align2::CENTER_BOTTOM, |ui| {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let Some(sim) = &mut app.manufacture.sim else { return };
+                if ui_kit::button(ui, if sim.playing { &pause_text } else { &play_text }, ui_kit::Button::Normal).clicked() {
+                    if !sim.playing && sim.time >= sim.total {
+                        sim.time = 0.0;
                     }
-                    ui_kit::slider(ui, &mut sim.time, 0.0..=sim.total, ui_kit::Slider { show_value: false, ..Default::default() });
-                    ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
-                    ui.label(&speed_text);
-                    ui_kit::number_field(ui, &mut sim.speed, 1.0..=2000.0, 1.0, "×");
-                    ui_kit::checkbox(ui, &points_text, &mut sim.points).backing_on_hover_text(&points_tip);
-                    if let Some((op, _)) = sim.cutter() {
-                        ui.colored_label(t.form_ink, op.name.clone());
-                    }
-                    if ui_kit::button(ui, &close_text, ui_kit::Button::Normal).clicked() {
-                        close = true;
-                    }
-                });
-                paint_legend(ui, &info, &t);
-                paint_material_row(ui, app.manufacture.sim.as_mut().and_then(|sim| sim.material.as_mut()), &material, &t);
+                    sim.playing = !sim.playing;
+                }
+                ui_kit::slider(ui, &mut sim.time, 0.0..=sim.total, ui_kit::Slider { show_value: false, ..Default::default() });
+                ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
+                ui.label(&speed_text);
+                ui_kit::number_field(ui, &mut sim.speed, 1.0..=2000.0, 1.0, "×");
+                ui_kit::checkbox(ui, &points_text, &mut sim.points).backing_on_hover_text(&points_tip);
+                if let Some((op, _)) = sim.cutter() {
+                    ui.colored_label(t.form_ink, op.name.clone());
+                }
+                if ui_kit::button(ui, &close_text, ui_kit::Button::Normal).clicked() {
+                    close = true;
+                }
             });
+            paint_legend(ui, &info, &t);
+            paint_material_row(ui, app.manufacture.sim.as_mut().and_then(|sim| sim.material.as_mut()), &material, &t);
         });
     });
     if close {

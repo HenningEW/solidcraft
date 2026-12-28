@@ -438,13 +438,13 @@ impl Tilt {
     }
 
     /// The tip of the axis' end in the xy plane relative to the tip (the shadow of the axis).
-    fn shadow(&self) -> (f64, f64) {
+    fn axis_trace(&self) -> (f64, f64) {
         (self.height * self.axis[0], self.height * self.axis[1])
     }
 
     /// Whether the column at `(cx, cy)` lies within the cutter's radius of the shadow of its axis.
     fn near_shadow(&self, p: [f64; 3], cx: f64, cy: f64) -> bool {
-        let (sx, sy) = self.shadow();
+        let (sx, sy) = self.axis_trace();
         let (wx, wy) = (cx - p[0], cy - p[1]);
         let l2 = sx * sx + sy * sy;
         let u = if l2 < 1e-18 { 0.0 } else { ((wx * sx + wy * sy) / l2).clamp(0.0, 1.0) };
@@ -808,7 +808,7 @@ impl Dexels {
         let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
         let n = pose_count(len, (self.cell * 0.25).max(1e-9));
         let (mut cuts, mut scratch) = (Vec::<(f64, f64)>::new(), Vec::<Iv>::new());
-        let (sx, sy) = t.shadow();
+        let (sx, sy) = t.axis_trace();
         let mut removed = 0.0;
         for i in 0..=n {
             let u = i as f64 / n as f64;
@@ -845,7 +845,7 @@ impl Dexels {
         let len = det::hypot(det::hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
         let n = pose_count(len, (self.cell * 0.5).min(t.rmax * 0.5).max(1e-9));
         let mut ivs = Vec::<(f64, f64)>::new();
-        let (sx, sy) = t.shadow();
+        let (sx, sy) = t.axis_trace();
         for i in 0..=n {
             let u = i as f64 / n as f64;
             let p = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
