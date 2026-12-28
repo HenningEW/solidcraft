@@ -951,7 +951,7 @@ fn a_post_reads_a_turning_tool_and_its_place() {
         function onLinear(m) {}
         function onArc(m) {}
     "#;
-    let text = text_of(&JsPost::load(&src).unwrap(), &program);
+    let text = text_of(&JsPost::load(src).unwrap(), &program);
     assert!(text.contains("drill turning=false T=2/undefined"), "{text}");
 }
 
@@ -1816,10 +1816,10 @@ fn axis_trace(text: &str, letter: char) -> Vec<(usize, f64)> {
     for (n, line) in text.lines().enumerate() {
         let code = line.split(['(', ';']).next().unwrap_or("");
         for word in code.split_whitespace() {
-            if let Some(rest) = word.strip_prefix(letter) {
-                if let Ok(v) = rest.parse::<f64>() {
-                    out.push((n, v));
-                }
+            if let Some(rest) = word.strip_prefix(letter)
+                && let Ok(v) = rest.parse::<f64>()
+            {
+                out.push((n, v));
             }
         }
     }

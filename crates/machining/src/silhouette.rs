@@ -1,9 +1,10 @@
 //! The side-view outline of a cutting tool, drawn from its numbers: what the tool library shows
-use cad_geom::det::DetMath;
 //! beside a tool so its type, diameter, flute length, corner radius and tip angle can be seen.
 //!
 //! The outline is in the tool's own coordinates: millimetres, the axis at `x = 0`, the tip at
 //! `y = 0` and the shank upwards. It is for display only; the cutting paths never read it.
+
+use cad_geom::det::DetMath;
 
 /// How the lower end of a tool is shaped.
 #[derive(Clone, Copy, Debug, PartialEq)]

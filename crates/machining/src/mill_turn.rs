@@ -385,7 +385,7 @@ mod tests {
         assert!((c - 90.0).abs() < 1e-9);
         let Place::Side { c } = place_of_normal([-1.0, 0.0, 0.0], false).unwrap() else { panic!("a side plane") };
         assert!((c.abs() - 180.0).abs() < 1e-9);
-        let slanted = place_of_normal([0.0, 0.7071, 0.7071], false).unwrap_err().to_string();
+        let slanted = place_of_normal([0.0, std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2], false).unwrap_err().to_string();
         assert!(slanted.contains("B axis"), "{slanted}");
         assert!(place_of_normal([0.0, 0.0, 0.0], false).is_err() && place_of_normal([f64::NAN, 0.0, 1.0], false).is_err());
     }

@@ -1382,7 +1382,7 @@ fn chamfer_mill_reaches_the_wanted_width_at_the_edge() {
 
 fn contour_with(side: Side, options: ContourOptions, stock: f64, axial: f64, region: &Region2, tl: &Tool) -> Result<Planned> {
     let params = ContourParams { side, climb: true, stock_to_leave: stock, stock_to_leave_axial: axial, tolerance: 0.01, ramp_angle: 0.0, options };
-    contour_notes(&[region.clone()], tl, &params, &cut(0.0, -4.0, 2.0))
+    contour_notes(std::slice::from_ref(&region), tl, &params, &cut(0.0, -4.0, 2.0))
 }
 
 #[test]
@@ -1399,11 +1399,11 @@ fn axial_stock_to_leave_raises_the_floor_of_every_milling_operation() {
         ramp_angle: 0.0,
         options: Default::default(),
     };
-    close(low(&contour(&[region.clone()], &tool(6.0), &contour_params, &c).unwrap()), -3.5, 1e-9);
+    close(low(&contour(std::slice::from_ref(&region), &tool(6.0), &contour_params, &c).unwrap()), -3.5, 1e-9);
     let pocket_params = PocketParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.5 };
-    close(low(&pocket(&[region.clone()], &tool(6.0), &pocket_params, &c).unwrap()), -3.5, 1e-9);
+    close(low(&pocket(std::slice::from_ref(&region), &tool(6.0), &pocket_params, &c).unwrap()), -3.5, 1e-9);
     let adaptive_params = AdaptiveParams { stepover: 3.0, climb: true, stock_to_leave: 0.0, tolerance: 0.01, stock_to_leave_axial: 0.5 };
-    close(low(&adaptive(&[region.clone()], &tool(6.0), &adaptive_params, &c).unwrap()), -3.5, 1e-9);
+    close(low(&adaptive(std::slice::from_ref(&region), &tool(6.0), &adaptive_params, &c).unwrap()), -3.5, 1e-9);
     // Nothing left to cut.
     let too_much = ContourParams { stock_to_leave_axial: 4.0, ..contour_params };
     assert!(contour(&[region], &tool(6.0), &too_much, &c).is_err());
@@ -1426,7 +1426,7 @@ fn leads_are_tangent_arcs_on_the_tool_side_with_the_plunge_at_their_start() {
         let options = ContourOptions { lead_in: arc, lead_out: arc, overlap: 2.0, ..Default::default() };
         let p = contour_with(side, options, 0.0, 0.0, &region, &tool(6.0)).unwrap();
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-        let shape = Shape::from_regions(&[region.clone()], 0.01).unwrap();
+        let shape = Shape::from_regions(std::slice::from_ref(&region), 0.01).unwrap();
         let mut at: Option<Vec3> = None;
         let mut checked_arcs = 0;
         for m in &p.path.moves {
@@ -1491,17 +1491,17 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
     assert_eq!(comp[0], (CompMode::Left, 1));
     assert_eq!(comp[1], (CompMode::Off, 0));
     // Between on and off the programmed path is the part contour itself (no tool offset).
-    let shape = Shape::from_regions(&[region.clone()], 0.01).unwrap();
+    let shape = Shape::from_regions(std::slice::from_ref(&region), 0.01).unwrap();
     let mut on = false;
     let mut at: Option<Vec3> = None;
     let mut on_wall = 0;
     for m in &p.path.moves {
         match *m {
             Move::Compensate { mode, .. } => on = mode != CompMode::Off,
-            Move::Feed { to, .. } if on && at.is_some_and(|a| (a.x - to.x).det_hypot(a.y - to.y) > 1e-9) => {
-                if shape.dist(Vec2::new(to.x, to.y)) < 1e-6 {
-                    on_wall += 1;
-                }
+            Move::Feed { to, .. }
+                if on && at.is_some_and(|a| (a.x - to.x).det_hypot(a.y - to.y) > 1e-9) && shape.dist(Vec2::new(to.x, to.y)) < 1e-6 =>
+            {
+                on_wall += 1;
             }
             _ => {}
         }
@@ -1663,7 +1663,7 @@ fn pocket_outside_clears_around_a_boss_and_keeps_the_stock_to_leave() {
     assert_outside_ring(&path, -3.0, 3.0 + 0.01, true);
     let leave = PocketParams { stock_to_leave: 0.5, ..params };
     let path = adaptive_outside(
-        &[boss.clone()],
+        std::slice::from_ref(&boss),
         &stock,
         &tool(6.0),
         &AdaptiveParams { stepover: 2.5, climb: true, stock_to_leave: 0.5, tolerance: 0.01, stock_to_leave_axial: 0.0 },
@@ -2204,7 +2204,7 @@ fn a_machine_describes_any_chain_of_rotary_axes_freely() {
         ("too many", |m| {
             for _ in 0..crate::MAX_ROTARY_AXES {
                 let n = m.rotary.axes.len();
-                m.rotary.axes.push(free_axis(&["U", "V", "W", "B", "H", "K"][n % 6], [0.0, 1.0, 0.0], crate::RotaryKind::Head));
+                m.rotary.axes.push(free_axis(["U", "V", "W", "B", "H", "K"][n % 6], [0.0, 1.0, 0.0], crate::RotaryKind::Head));
             }
         }),
     ] {

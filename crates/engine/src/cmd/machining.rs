@@ -723,10 +723,12 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
                 if kind == OpKind::Rough && !m.contains_key("stepdown") {
                     m.insert("stepdown".into(), json!(super::machining_rough::default_stepdown(s, &plan_setup, &tool).as_str()));
                 }
-                if kind == OpKind::Chamfer && !m.contains_key("top") && !m.contains_key("top_from") {
-                    if let Some(z) = first_face_height(s, &plan_setup, &geometry) {
-                        m.insert("top".into(), json!(format!("{} mm", (z * 1.0e4).round() / 1.0e4)));
-                    }
+                if kind == OpKind::Chamfer
+                    && !m.contains_key("top")
+                    && !m.contains_key("top_from")
+                    && let Some(z) = first_face_height(s, &plan_setup, &geometry)
+                {
+                    m.insert("top".into(), json!(format!("{} mm", (z * 1.0e4).round() / 1.0e4)));
                 }
             }
             src
@@ -1434,7 +1436,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`properties` must be an object")),
     };
     let post = match str_(p, "source") {
-        Some(source) => ResolvedPost::Js(JsPost::load(source).map_err(|e| bad(cmd, e.to_string()))?),
+        Some(source) => ResolvedPost::Js(Box::new(JsPost::load(source).map_err(|e| bad(cmd, e.to_string()))?)),
         None => {
             let named = str_(p, "post").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
             let name = named
@@ -1590,7 +1592,7 @@ const DEFAULT_POST: &str = "linuxcnc";
 /// A post by either mechanism: a declarative one (data) or a JavaScript one (a script).
 enum ResolvedPost {
     Declarative(Post),
-    Js(JsPost),
+    Js(Box<JsPost>),
 }
 
 /// The post `name`: a post saved on the design first, then a post file (read fresh from the posts
@@ -1600,7 +1602,7 @@ fn resolve_post(cmd: &str, cam: &CamSettings, posts_dir: Option<&str>, name: &st
         return Ok(ResolvedPost::Declarative(p.clone()));
     }
     if let Some(post) = super::machining_posts::load(cmd, posts_dir, name)? {
-        return Ok(ResolvedPost::Js(post));
+        return Ok(ResolvedPost::Js(Box::new(post)));
     }
     Post::builtin(name).map(ResolvedPost::Declarative).ok_or_else(|| {
         bad(cmd, format!("unknown post `{name}`: there is no `{name}.js` in the posts folder (see machining.posts.list), no post of that name on the design, and no engine post (have: {})", Post::BUILTIN.join(", ")))
@@ -2586,8 +2588,7 @@ fn plan_path(
                     .filter(|h| (h.top_z - top).abs() < 1e-6)
                     .map(|h| Region2 { outer: Loop2::circle(Vec2::new(h.x, h.y), h.entry_radius), holes: Vec::new() })
                     .collect();
-                let heights =
-                    Heights { top, bottom: top, clearance: cut.heights.clearance.max(top), retract: cut.heights.retract.max(top), ..cut.heights };
+                let heights = Heights { top, bottom: top, clearance: cut.heights.clearance.max(top), retract: cut.heights.retract.max(top) };
                 let part = chamfer(&circles, tool, &params, &Cut { heights, ..cut }).map_err(|e| e.to_string())?;
                 moves.extend(part.moves);
             }
@@ -2857,7 +2858,10 @@ fn sim_path(frame: &WorkFrame, path: &solidcraft_machining::Toolpath, budget: us
                     for i in 1..=steps {
                         let t = i as f64 / steps as f64;
                         let a = start + sweep * t;
-                        out.push(world(Vec3::new(center.x + radius * a.det_cos(), center.y + radius * a.det_sin(), from.z + (to.z - from.z) * t), feed));
+                        out.push(world(
+                            Vec3::new(center.x + radius * a.det_cos(), center.y + radius * a.det_sin(), from.z + (to.z - from.z) * t),
+                            feed,
+                        ));
                     }
                 }
                 line(wrote, &out, &mut marks);

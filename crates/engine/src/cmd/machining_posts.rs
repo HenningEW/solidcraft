@@ -89,15 +89,15 @@ mod native {
     /// `bin`), `posts` next to the program, or, in a build tree, the repository's `assets/machining/posts`.
     fn shipped_folder() -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(exe) = std::env::current_exe().ok().and_then(|p| solidcraft_io::vfs::canonicalize(p.to_str()?).ok()) {
-            if let Some(bin) = exe.parent() {
-                candidates.push(bin.join("../share/solidcraft/posts"));
-                candidates.push(bin.join("share/solidcraft/posts"));
-                candidates.push(bin.join("posts"));
-                candidates.push(bin.join("../Resources/posts"));
-                for ancestor in bin.ancestors().take(5) {
-                    candidates.push(ancestor.join("assets/machining/posts"));
-                }
+        if let Some(exe) = std::env::current_exe().ok().and_then(|p| solidcraft_io::vfs::canonicalize(p.to_str()?).ok())
+            && let Some(bin) = exe.parent()
+        {
+            candidates.push(bin.join("../share/solidcraft/posts"));
+            candidates.push(bin.join("share/solidcraft/posts"));
+            candidates.push(bin.join("posts"));
+            candidates.push(bin.join("../Resources/posts"));
+            for ancestor in bin.ancestors().take(5) {
+                candidates.push(ancestor.join("assets/machining/posts"));
             }
         }
         if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
@@ -174,9 +174,10 @@ mod native {
                 Ok(mine) => {
                     let mine_hash = hash(&mine);
                     let known = recorded.and_then(|i| offered[i].1);
-                    if mine_hash == shipped {
-                        record(&mut offered, Some(shipped));
-                    } else if (known == Some(mine_hash) || EARLIER_SHIPPED.contains(&mine_hash)) && write_bytes(&target, &text).is_ok() {
+                    // Already the shipped file, or an untouched earlier copy that is replaced by the new one.
+                    if mine_hash == shipped
+                        || ((known == Some(mine_hash) || EARLIER_SHIPPED.contains(&mine_hash)) && write_bytes(&target, &text).is_ok())
+                    {
                         record(&mut offered, Some(shipped));
                     } else if recorded.is_none() {
                         record(&mut offered, None);

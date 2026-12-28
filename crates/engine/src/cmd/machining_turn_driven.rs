@@ -149,10 +149,12 @@ fn opt_plain(s: &Session, e: &Option<Expr>, key: &str) -> std::result::Result<Op
 }
 
 fn common(s: &Session, g: &CamTurnDrivenParams) -> std::result::Result<DrivenCommon, String> {
-    let mut c = DrivenCommon::default();
-    c.speed = opt_plain(s, &g.speed, "speed")?;
-    c.feed = opt_len(s, &g.feed, "feed")?;
-    c.plunge_feed = opt_len(s, &g.plunge_feed, "plunge_feed")?;
+    let mut c = DrivenCommon {
+        speed: opt_plain(s, &g.speed, "speed")?,
+        feed: opt_len(s, &g.feed, "feed")?,
+        plunge_feed: opt_len(s, &g.plunge_feed, "plunge_feed")?,
+        ..DrivenCommon::default()
+    };
     if let Some(v) = positive(s, &g.clearance, "clearance", true)? {
         c.clearance = v;
         c.retract = c.retract.min(v);
@@ -196,7 +198,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
             }
             if let Some(b) = &g.bolt_circle {
                 let count = plain(s, &b.count, "count")?;
-                if !(count >= 1.0 && count <= 10_000.0 && count.fract() == 0.0) {
+                if !((1.0..=10_000.0).contains(&count) && count.fract() == 0.0) {
                     return Err("bolt circle: the count must be a whole number from 1 to 10000".into());
                 }
                 let center = b.center.as_ref().map(|p| face_point(s, p, "center")).transpose()?.unwrap_or([0.0, 0.0]);

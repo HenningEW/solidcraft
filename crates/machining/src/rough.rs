@@ -1167,8 +1167,9 @@ mod tests {
     }
 
     fn disc(cx: f64, cy: f64, r: f64) -> Region2 {
-        let pts: Vec<(f64, f64)> =
-            (0..120).map(|i| (cx + r * (f64::from(i) * 3.0_f64).to_radians().det_cos(), cy + r * (f64::from(i) * 3.0_f64).to_radians().det_sin())).collect();
+        let pts: Vec<(f64, f64)> = (0..120)
+            .map(|i| (cx + r * (f64::from(i) * 3.0_f64).to_radians().det_cos(), cy + r * (f64::from(i) * 3.0_f64).to_radians().det_sin()))
+            .collect();
         Region2 { outer: poly(&pts), holes: vec![] }
     }
 

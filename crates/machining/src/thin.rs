@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn zigzag_noise_within_tolerance_becomes_a_line_and_stays_close() {
         let n = 500;
-        let pt = |i: usize| v(i as f64 * 0.2, if i % 2 == 0 { 0.004 } else { -0.004 }, 0.0);
+        let pt = |i: usize| v(i as f64 * 0.2, if i.is_multiple_of(2) { 0.004 } else { -0.004 }, 0.0);
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: pt(i), feed: 1500.0 }).collect();
         let t = thin_path(&moves, pt(0), &limits(0.02));
         assert!(t.after <= 3, "{}", t.after);
@@ -655,7 +655,7 @@ mod tests {
         // 40 mm/s... feed 6000 mm/min = 100 mm/s; a = 0.5 m/s²: braking 10 mm; lookahead 100 needs 0.1 mm each.
         // Corner every 0.05 mm (zigzag larger than tolerance) cannot be merged.
         let n = 400;
-        let pt = |i: usize| v(i as f64 * 0.05, if i % 2 == 0 { 0.04 } else { 0.0 }, 0.0);
+        let pt = |i: usize| v(i as f64 * 0.05, if i.is_multiple_of(2) { 0.04 } else { 0.0 }, 0.0);
         let moves: Vec<Move> = (1..=n).map(|i| Move::Feed { to: pt(i), feed: 6000.0 }).collect();
         let l = ThinLimits { lookahead: 100, acceleration: 0.5, block_rate: 0.0, feed: 6000.0, tolerance: 0.01 };
         let t = thin_path(&moves, pt(0), &l);
@@ -808,7 +808,7 @@ mod tests {
         // wave (20 mm period, 0.03 mm amplitude) that the tolerance cannot span in one line.
         let pt = |i: usize| {
             let x = i as f64 * 0.02;
-            v(x, if i % 2 == 0 { 0.006 } else { -0.006 } + 0.03 * det::sin(TAU * x / 20.0), 0.0)
+            v(x, if i.is_multiple_of(2) { 0.006 } else { -0.006 } + 0.03 * det::sin(TAU * x / 20.0), 0.0)
         };
         let moves: Vec<Move> = (1..=3000).map(|i| Move::Feed { to: pt(i), feed: 21200.0 }).collect();
         let tol = 0.02;

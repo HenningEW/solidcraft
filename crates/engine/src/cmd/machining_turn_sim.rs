@@ -277,18 +277,21 @@ fn simulate_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                             let mut note = String::from(
                                 "not simulated: the column model holds solids of revolution, work off the axis is not in it (the stock is unchanged here)",
                             );
-                            if let (Some(tool), CamOperation::TurnDriven { params, .. }) = (tool, op) {
-                                if matches!(
+                            if let (Some(tool), CamOperation::TurnDriven { params, .. }) = (tool, op)
+                                && matches!(
                                     params.kind,
                                     solidcraft_doc::machining::CamDrivenKind::FaceDrill | solidcraft_doc::machining::CamDrivenKind::LateralDrill
-                                ) {
-                                    // n holes: the cylinder pi r^2 x depth and the cone of the point, pi r^2 x r / tan(half the tip angle) / 3.
-                                    let (r, half) = (0.5 * tool.diameter, 0.5 * tool.tip_angle.unwrap_or(118.0).to_radians());
-                                    let cone = r * cad_geom::det::cos(half) / cad_geom::det::sin(half);
-                                    let depth = len(s, &params.depth, "depth").unwrap_or(0.0);
-                                    let volume = made.plan.holes as f64 * std::f64::consts::PI * r * r * (depth + cone / 3.0);
-                                    note.push_str(&format!("; the drilled volume would be about {volume:.1} mm^3 ({} holes, depth {depth:.2} mm and the cone of the point)", made.plan.holes));
-                                }
+                                )
+                            {
+                                // n holes: the cylinder pi r^2 x depth and the cone of the point, pi r^2 x r / tan(half the tip angle) / 3.
+                                let (r, half) = (0.5 * tool.diameter, 0.5 * tool.tip_angle.unwrap_or(118.0).to_radians());
+                                let cone = r * cad_geom::det::cos(half) / cad_geom::det::sin(half);
+                                let depth = len(s, &params.depth, "depth").unwrap_or(0.0);
+                                let volume = made.plan.holes as f64 * std::f64::consts::PI * r * r * (depth + cone / 3.0);
+                                note.push_str(&format!(
+                                    "; the drilled volume would be about {volume:.1} mm^3 ({} holes, depth {depth:.2} mm and the cone of the point)",
+                                    made.plan.holes
+                                ));
                             }
                             entry.notes.push(note);
                         }
