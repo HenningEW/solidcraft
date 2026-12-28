@@ -48,8 +48,7 @@ impl Chain {
             let mut segs = vec![seed];
             // Forward from the end, then backward from the start.
             for forward in [true, false] {
-                loop {
-                    let Some(edge) = (if forward { segs.last() } else { segs.first() }).copied() else { break };
+                while let Some(edge) = (if forward { segs.last() } else { segs.first() }).copied() {
                     let tip = if forward { edge.end() } else { edge.start() };
                     if forward && segs.len() > 1 && tip.dist(segs.first().map_or(tip, |s| s.start())) <= JOIN {
                         break;

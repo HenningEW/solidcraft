@@ -226,8 +226,7 @@ impl Stock {
                 let mut ring = vec![start];
                 let mut at = start;
                 let mut came = start;
-                loop {
-                    let Some(options) = next.get_mut(&at) else { break };
+                while let Some(options) = next.get_mut(&at) {
                     if options.is_empty() {
                         break;
                     }
@@ -482,8 +481,8 @@ fn simplify_ring(pts: &[Vec2], tol: f64) -> Vec<Vec2> {
         let line = pb - pa;
         let len = line.len();
         let mut worst = (0.0, a);
-        for k in a + 1..b {
-            let d = if len < 1e-12 { pts[k].dist(pa) } else { ((pts[k] - pa).x * line.y - (pts[k] - pa).y * line.x).abs() / len };
+        for (k, &p) in pts.iter().enumerate().take(b).skip(a + 1) {
+            let d = if len < 1e-12 { p.dist(pa) } else { ((p - pa).x * line.y - (p - pa).y * line.x).abs() / len };
             if d > worst.0 {
                 worst = (d, k);
             }

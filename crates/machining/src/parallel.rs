@@ -288,10 +288,10 @@ fn level_lines(g: &[f64], nx: usize, ny: usize, node: &dyn Fn(usize, usize) -> V
                     if hi_c[0] == hi_c[2] {
                         // Saddle: the middle decides which corners belong together.
                         let middle = 0.25 * (v[0] + v[1] + v[2] + v[3]) > level;
-                        for k in 0..4 {
-                            if hi_c[k] != middle {
+                        for (k, &high) in hi_c.iter().enumerate() {
+                            if high != middle {
                                 let (a, b) = around(k);
-                                add(a, b, k, hi_c[k]);
+                                add(a, b, k, high);
                             }
                         }
                     } else {
@@ -853,7 +853,7 @@ fn straight_points(pts: &[Vec2], span: f64) -> Vec<bool> {
 /// Rounds the corners of the points (a bend where a loop meets a wall) as far as the cutter's centre
 /// stays on free ground: the points are averaged over a short stretch, twice; a point that would leave the
 /// free ground stays where it was. The ends of an open run stay.
-fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f64) {
+fn smooth(pts: &mut [Vec2], closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f64) {
     let n = pts.len();
     if n < 8 || rho <= 0.0 {
         return;
@@ -861,8 +861,8 @@ fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f
     let spacing = pts.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>() / (n - 1) as f64;
     let half = ((rho / spacing.max(1e-6)).round() as usize).clamp(1, n / 4);
     for _ in 0..2 {
-        let old = pts.clone();
-        for i in 0..n {
+        let old = pts.to_vec();
+        for (i, point) in pts.iter_mut().enumerate() {
             if !closed && (i < half || i + half >= n) {
                 continue;
             }
@@ -873,7 +873,7 @@ fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f
             }
             let q = sum * (1.0 / (2 * half + 1) as f64);
             if free(q) {
-                pts[i] = q;
+                *point = q;
             }
         }
     }

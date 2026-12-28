@@ -865,8 +865,8 @@ fn trim(
                 keep[first] = true;
             }
         }
-        for k in first..=i {
-            clear_along(&mut left, starts[k], &path.moves[k], z, r);
+        for (k, &start) in starts.iter().enumerate().take(i + 1).skip(first) {
+            clear_along(&mut left, start, &path.moves[k], z, r);
         }
     }
     let mut out: Vec<Move> = Vec::new();
