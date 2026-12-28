@@ -45,7 +45,7 @@ pub enum TurnKind {
 const KINDS: [TurnKind; 7] = [TurnKind::Face, TurnKind::Rough, TurnKind::Finish, TurnKind::Groove, TurnKind::Part, TurnKind::Drill, TurnKind::Thread];
 
 impl TurnKind {
-    pub(crate) fn button(self) -> &'static str {
+    pub(crate) fn command_id(self) -> &'static str {
         match self {
             TurnKind::Face => "ui.manufacture.op.turn_face",
             TurnKind::Rough => "ui.manufacture.op.turn_rough",
@@ -96,7 +96,7 @@ impl TurnKind {
     }
 
     fn of_button(id: &str) -> Option<TurnKind> {
-        KINDS.into_iter().find(|k| k.button() == id)
+        KINDS.into_iter().find(|k| k.command_id() == id)
     }
 
     /// The kind of a stored operation; `None` for a milling operation (driven tools are milling operations of the lathe's
@@ -528,7 +528,7 @@ pub fn title(c: &Turn) -> &'static str {
 }
 
 pub fn command(c: &Turn) -> &'static str {
-    c.kind.button()
+    c.kind.command_id()
 }
 
 /// The tab strip, the first thing the window shows. The window has no picks.

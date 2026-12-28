@@ -986,9 +986,9 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> Aske
             |ui| {
                 ui.horizontal(|ui| {
                     want_new = ui_kit::button(ui, new, Button::Primary).clicked();
-                    want_edit = ui_kit::button(ui, edit, Button::Enabled(selected.is_some())).clicked();
-                    want_duplicate = ui_kit::button(ui, duplicate, Button::Enabled(selected.is_some())).clicked();
-                    want_delete = ui_kit::button(ui, delete, Button::Enabled(selected.is_some())).clicked();
+                    want_edit = ui_kit::button(ui, edit, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_duplicate = ui_kit::button(ui, duplicate, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_delete = ui_kit::button(ui, delete, ui_kit::Button::Enabled(selected.is_some())).clicked();
                 });
             },
         );
@@ -1225,8 +1225,8 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
     ui_kit::choice_row(ui, tr!(app, "manufacture.preset"), "manufacture_tool_preset", &mut draft.set, &shown);
     let (mut add, mut remove) = (false, false);
     ui_kit::row(ui, "", |ui| {
-        add = ui_kit::button(ui, tr!(app, "manufacture.library.preset_add"), Button::Enabled(true)).clicked();
-        remove = ui_kit::button(ui, tr!(app, "manufacture.library.preset_remove"), Button::Enabled(draft.set > 0)).clicked();
+        add = ui_kit::button(ui, tr!(app, "manufacture.library.preset_add"), ui_kit::Button::Enabled(true)).clicked();
+        remove = ui_kit::button(ui, tr!(app, "manufacture.library.preset_remove"), ui_kit::Button::Enabled(draft.set > 0)).clicked();
     });
     if add {
         draft.add_preset();

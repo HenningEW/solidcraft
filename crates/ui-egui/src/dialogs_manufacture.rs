@@ -64,7 +64,7 @@ impl OpKind {
         }
     }
 
-    pub(crate) fn button(self) -> &'static str {
+    pub(crate) fn command_id(self) -> &'static str {
         match self {
             OpKind::Rough => "ui.manufacture.op.rough",
             OpKind::Face => "ui.manufacture.op.face",
@@ -107,7 +107,7 @@ impl OpKind {
     }
 
     fn of_button(id: &str) -> Option<OpKind> {
-        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer, OpKind::Thread].into_iter().find(|kind| kind.button() == id)
+        [OpKind::Rough, OpKind::Face, OpKind::Contour, OpKind::Pocket, OpKind::Adaptive, OpKind::Drill, OpKind::Tap, OpKind::Chamfer, OpKind::Thread].into_iter().find(|kind| kind.command_id() == id)
     }
 
     fn takes_stepover(self) -> bool {
@@ -1013,7 +1013,7 @@ pub fn title(c: &Operation) -> &'static str {
 }
 
 pub fn command(c: &Operation) -> &'static str {
-    c.kind.button()
+    c.kind.command_id()
 }
 
 /// The tab strip, the first thing the window shows, and which picks follow it: the geometry's on

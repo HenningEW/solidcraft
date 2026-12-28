@@ -302,9 +302,9 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window, materials: 
             |ui| {
                 ui.horizontal(|ui| {
                     want_new = ui_kit::button(ui, new, Button::Primary).clicked();
-                    want_edit = ui_kit::button(ui, edit, Button::Enabled(selected.is_some())).clicked();
-                    want_duplicate = ui_kit::button(ui, duplicate, Button::Enabled(selected.is_some())).clicked();
-                    want_delete = ui_kit::button(ui, delete, Button::Enabled(selected.is_some())).clicked();
+                    want_edit = ui_kit::button(ui, edit, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_duplicate = ui_kit::button(ui, duplicate, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_delete = ui_kit::button(ui, delete, ui_kit::Button::Enabled(selected.is_some())).clicked();
                 });
             },
         );

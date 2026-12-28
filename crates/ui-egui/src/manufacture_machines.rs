@@ -528,9 +528,9 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
             |ui| {
                 ui.horizontal(|ui| {
                     want_new = ui_kit::button(ui, new, Button::Primary).clicked();
-                    want_edit = ui_kit::button(ui, edit, Button::Enabled(selected.is_some())).clicked();
-                    want_duplicate = ui_kit::button(ui, duplicate, Button::Enabled(selected.is_some())).clicked();
-                    want_delete = ui_kit::button(ui, delete, Button::Enabled(selected.is_some())).clicked();
+                    want_edit = ui_kit::button(ui, edit, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_duplicate = ui_kit::button(ui, duplicate, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    want_delete = ui_kit::button(ui, delete, ui_kit::Button::Enabled(selected.is_some())).clicked();
                 });
             },
         );
@@ -662,14 +662,14 @@ fn tilt_rows(app: &SolveApp, ui: &mut egui::Ui, r: &mut TiltDraft) {
         for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
             ui_kit::text_row(ui, &format!("{} {axis}", tr!(app, "manufacture.machines.rotary_offset")), &mut a.offset[k], "mm");
         }
-        if count > 1 && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_remove"), Button::Enabled(true)).clicked() {
+        if count > 1 && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_remove"), ui_kit::Button::Enabled(true)).clicked() {
             remove = Some(i);
         }
     }
     if let Some(i) = remove {
         r.axes.remove(i);
     }
-    if r.axes.len() < most && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_add"), Button::Enabled(true)).clicked() {
+    if r.axes.len() < most && ui_kit::button(ui, tr!(app, "manufacture.machines.rotary_add"), ui_kit::Button::Enabled(true)).clicked() {
         let used = |l: &str| r.axes.iter().any(|a| a.name.trim() == l);
         let name = ["A", "B", "C", "E", "U", "V", "W"].into_iter().find(|l| !used(l)).unwrap_or("A");
         r.axes.push(AxisDraft { name: name.into(), ..AxisDraft::default() });

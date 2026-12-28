@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::SolveApp;
 use crate::manufacture_material as mat;
+use crate::ui_kit::{self, BackingTooltipExt as _};
 
 /// The spindle speed a turning feed (mm/rev) is shown at (rev/min): display only.
 const TURN_NOMINAL_RPM: f64 = 1000.0;
@@ -778,9 +779,9 @@ fn paint_hits(m: &mat::Material, position: usize, painter: &egui::Painter, proj:
 fn paint_material_row(ui: &mut egui::Ui, material: Option<&mut mat::Material>, texts: &MaterialTexts, t: &solidcraft_theme::Tokens) {
     ui.horizontal_wrapped(|ui| {
         if let Some(m) = material {
-            ui.toggle_value(&mut m.show, &texts.toggle).on_hover_text(&texts.toggle_tip);
+            ui_kit::checkbox(ui, &texts.toggle, &mut m.show).backing_on_hover_text(&texts.toggle_tip);
             ui.add_enabled_ui(m.show, |ui| {
-                ui.toggle_value(&mut m.compare, &texts.compare).on_hover_text(&texts.compare_tip);
+                ui_kit::checkbox(ui, &texts.compare, &mut m.compare).backing_on_hover_text(&texts.compare_tip);
             });
         }
         for (text, level) in &texts.lines {
@@ -817,20 +818,21 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let Some(sim) = &mut app.manufacture.sim else { return };
-                    if ui.button(if sim.playing { &pause_text } else { &play_text }).clicked() {
+                    if ui_kit::button(ui, if sim.playing { &pause_text } else { &play_text }, ui_kit::Button::Normal).clicked() {
                         if !sim.playing && sim.time >= sim.total {
                             sim.time = 0.0;
                         }
                         sim.playing = !sim.playing;
                     }
-                    ui.add(egui::Slider::new(&mut sim.time, 0.0..=sim.total).show_value(false).trailing_fill(true));
+                    ui_kit::slider(ui, &mut sim.time, 0.0..=sim.total, ui_kit::Slider { show_value: false, ..Default::default() });
                     ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
-                    ui.add(egui::DragValue::new(&mut sim.speed).range(1.0..=2000.0).speed(1.0).prefix(format!("{speed_text} ")).suffix("×"));
-                    ui.toggle_value(&mut sim.points, &points_text).on_hover_text(&points_tip);
+                    ui.label(&speed_text);
+                    ui_kit::number_field(ui, &mut sim.speed, 1.0..=2000.0, 1.0, "×");
+                    ui_kit::checkbox(ui, &points_text, &mut sim.points).backing_on_hover_text(&points_tip);
                     if let Some((op, _)) = sim.cutter() {
                         ui.colored_label(t.form_ink, op.name.clone());
                     }
-                    if ui.button(&close_text).clicked() {
+                    if ui_kit::button(ui, &close_text, ui_kit::Button::Normal).clicked() {
                         close = true;
                     }
                 });
