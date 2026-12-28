@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 use serde_json::Value;
 
 use crate::manufacture_material::{Class, Frame, Hit, MOST_MARKERS, MOST_QUADS, Material, MaterialMesh, Quad, Totals};
+use cad_geom::det::DetMath;
 
 /// A stretch of the stock: Z range and the `(r_in, r_out)` rings of material.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,7 +211,7 @@ mod tests {
         // Every point lies on a cylinder of one of the radii or on a face at a step.
         for q in &mesh.quads {
             for p in q.p {
-                let r = f64::from(p[0]).hypot(f64::from(p[1]));
+                let r = f64::from(p[0]).det_hypot(f64::from(p[1]));
                 assert!([20.0, 12.5].iter().any(|v| (r - v).abs() < 1e-3) || (-1e-4..=20.0).contains(&r), "{r}");
             }
         }
@@ -227,7 +228,7 @@ mod tests {
         // Outside, bore and two ring faces.
         assert_eq!(mesh.quads.len(), 4 * 48);
         let inward =
-            mesh.quads.iter().filter(|q| q.p.iter().all(|p| (f64::from(p[0]).hypot(f64::from(p[1])) - 8.0).abs() < 1e-3)).collect::<Vec<_>>();
+            mesh.quads.iter().filter(|q| q.p.iter().all(|p| (f64::from(p[0]).det_hypot(f64::from(p[1])) - 8.0).abs() < 1e-3)).collect::<Vec<_>>();
         assert_eq!(inward.len(), 48);
         for q in inward {
             let c = [q.p.iter().map(|p| p[0]).sum::<f32>() / 4.0, q.p.iter().map(|p| p[1]).sum::<f32>() / 4.0];

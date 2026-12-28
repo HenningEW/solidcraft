@@ -8,6 +8,7 @@ use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs_manufacture::{Operation, decimal, number};
 use crate::selection::SelInput;
 use crate::tool_form::{Control, Field};
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::machining::{CamEntryKind, CamRoughParams};
@@ -498,7 +499,7 @@ mod tests {
         // F = 0.01·k = 134.04 N. The planner reports 134.0413 N and 0.0100 mm for this tool, and notes DeflectionAngle and
         // DeflectionFeed: the pace asked for (100 %) wants more than that, so the limit binds.
         assert!((held.deflection_limit - 0.01).abs() < 1e-12 && held.deflection.unwrap() <= 0.01 + 1e-9, "{held:?}");
-        let k = 3.0 * 600_000.0 * (std::f64::consts::PI * 8.0_f64.powi(4) / 64.0) / 30.0_f64.powi(3);
+        let k = 3.0 * 600_000.0 * (std::f64::consts::PI * 8.0_f64.det_powi(4) / 64.0) / 30.0_f64.det_powi(3);
         assert!((k - 13_404.1).abs() < 0.1, "{k}");
         assert!(held.force.unwrap() <= 0.01 * k + 1e-6, "{held:?}");
         // It binds: the cutter really sits at the limit, not far below it (a limit that does not bind proves nothing).

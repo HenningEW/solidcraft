@@ -6,6 +6,7 @@
 //! makes it computed again, left empty until something else changes so it does not refill under
 //! the cursor while the user retypes it.
 
+use cad_geom::det::DetMath;
 use solidcraft_machining::{Cutting, solve};
 
 /// One row: the text the window edits, and what is known of where it came from.
@@ -37,7 +38,7 @@ impl Cell {
 }
 
 fn round(value: f64, decimals: i32) -> String {
-    let scale = 10f64.powi(decimals);
+    let scale = 10f64.det_powi(decimals);
     ((value * scale).round() / scale).to_string()
 }
 
@@ -123,8 +124,8 @@ impl CuttingFields {
         }
         self.clock = clock;
         // A cleared row gives the lead back to the value its partner shows.
-        for i in 0..4 {
-            if cleared[i] {
+        for (i, &was_cleared) in cleared.iter().enumerate() {
+            if was_cleared {
                 let partner = self.cells().into_iter().nth((i + 2) % 4);
                 if let Some(p) = partner
                     && p.master == 0

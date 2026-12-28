@@ -339,53 +339,59 @@ pub(crate) fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, 
                 entered |= host.show([Field::value("manufacture_orient_axis", tr!(app, "manufacture.orient.tool_axis"), &text)]);
             }
         }
-        FACE => match {
-            // Beyond two rotary axes the first ones are held at the angles typed here.
-            let hold = held(app, &caps, &c.orient);
-            if !hold.is_empty() {
-                let labels: Vec<String> = hold.iter().map(|(n, _)| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
-                let mut fields = Vec::new();
-                for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
-                    fields.push(
-                        Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg").with_help(tr!(app, "manufacture.orient.angle_help")),
-                    );
+        FACE => {
+            let reply = {
+                // Beyond two rotary axes the first ones are held at the angles typed here.
+                let hold = held(app, &caps, &c.orient);
+                if !hold.is_empty() {
+                    let labels: Vec<String> = hold.iter().map(|(n, _)| tr!(app, "manufacture.orient.angle", axis = n).to_owned()).collect();
+                    let mut fields = Vec::new();
+                    for (i, (label, (_, text))) in labels.iter().zip(c.orient.angles.iter_mut()).enumerate() {
+                        fields.push(
+                            Field::expr(ANGLE_IDS[i.min(ANGLE_IDS.len() - 1)], label, text, "0 deg")
+                                .with_help(tr!(app, "manufacture.orient.angle_help")),
+                        );
+                    }
+                    entered |= host.show(fields);
                 }
-                entered |= host.show(fields);
-            }
-            face_reply(app, c, inputs)
-        } {
-            None => entered |= host.show([Field::hint("manufacture_orient_pick", tr!(app, "manufacture.orient.pick_face"))]),
-            Some(Err(e)) => entered |= host.show([Field::error_status("manufacture_orient_error", &e)]),
-            Some(Ok(reply)) => {
-                let labels = solution_labels(app, &reply);
-                if labels.is_empty() {
-                    let note = reply["note"].as_str().map_or_else(|| tr!(app, "manufacture.orient.no_solution").to_owned(), str::to_owned);
-                    entered |= host.show([Field::warning("manufacture_orient_none", &note)]);
-                } else {
-                    c.orient.solution = c.orient.solution.min(labels.len() - 1);
-                    let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    if labels.len() > 1 {
-                        entered |= host.show([Field::choice(
-                            "manufacture_orient_solution",
-                            tr!(app, "manufacture.orient.solution"),
-                            &mut c.orient.solution,
-                            &shown,
-                        )
-                        .with_help(tr!(app, "manufacture.orient.solution_help"))]);
+                face_reply(app, c, inputs)
+            };
+            match reply {
+                None => entered |= host.show([Field::hint("manufacture_orient_pick", tr!(app, "manufacture.orient.pick_face"))]),
+                Some(Err(e)) => entered |= host.show([Field::error_status("manufacture_orient_error", &e)]),
+                Some(Ok(reply)) => {
+                    let labels = solution_labels(app, &reply);
+                    if labels.is_empty() {
+                        let note = reply["note"].as_str().map_or_else(|| tr!(app, "manufacture.orient.no_solution").to_owned(), str::to_owned);
+                        entered |= host.show([Field::warning("manufacture_orient_none", &note)]);
                     } else {
-                        entered |= host.show([Field::value("manufacture_orient_solution", tr!(app, "manufacture.orient.solution"), shown[0])]);
-                    }
-                    let n = reply["normal_in_setup"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).unwrap_or_default();
-                    if let [x, y, z] = n[..] {
-                        let text = format!("({x:.3}, {y:.3}, {z:.3})");
-                        entered |= host.show([Field::value("manufacture_orient_axis", tr!(app, "manufacture.orient.tool_axis"), &text)]);
-                    }
-                    if reply["solutions"][c.orient.solution]["within_limits"] == json!(false) {
-                        entered |= host.show([Field::warning("manufacture_orient_travel", tr!(app, "manufacture.orient.outside_travel_warning"))]);
+                        c.orient.solution = c.orient.solution.min(labels.len() - 1);
+                        let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        if labels.len() > 1 {
+                            entered |= host.show([Field::choice(
+                                "manufacture_orient_solution",
+                                tr!(app, "manufacture.orient.solution"),
+                                &mut c.orient.solution,
+                                &shown,
+                            )
+                            .with_help(tr!(app, "manufacture.orient.solution_help"))]);
+                        } else {
+                            entered |= host.show([Field::value("manufacture_orient_solution", tr!(app, "manufacture.orient.solution"), shown[0])]);
+                        }
+                        let n =
+                            reply["normal_in_setup"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).unwrap_or_default();
+                        if let [x, y, z] = n[..] {
+                            let text = format!("({x:.3}, {y:.3}, {z:.3})");
+                            entered |= host.show([Field::value("manufacture_orient_axis", tr!(app, "manufacture.orient.tool_axis"), &text)]);
+                        }
+                        if reply["solutions"][c.orient.solution]["within_limits"] == json!(false) {
+                            entered |=
+                                host.show([Field::warning("manufacture_orient_travel", tr!(app, "manufacture.orient.outside_travel_warning"))]);
+                        }
                     }
                 }
             }
-        },
+        }
         SETUP => entered |= host.show([Field::hint("manufacture_orient_setup", tr!(app, "manufacture.orient.setup_hint"))]),
         _ => {}
     }

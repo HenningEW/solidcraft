@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::SolveApp;
 use crate::manufacture_material as mat;
 use crate::ui_kit::{self, BackingTooltipExt as _};
+use cad_geom::det::DetMath;
 
 /// The spindle speed a turning feed (mm/rev) is shown at (rev/min): display only.
 const TURN_NOMINAL_RPM: f64 = 1000.0;
@@ -197,7 +198,7 @@ impl Ground {
             for i in x0..=x1 {
                 let x = self.low[0] + (i as f64 + 0.5) * self.cell;
                 let f = if len2 > 1e-12 { (((x - a[0]) * dx + (y - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 1.0 };
-                if (x - a[0] - dx * f).hypot(y - a[1] - dy * f) <= r {
+                if (x - a[0] - dx * f).det_hypot(y - a[1] - dy * f) <= r {
                     // Straight down, the whole disc is at the lower end.
                     let z = if len2 > 1e-12 { a[2] + (b[2] - a[2]) * f } else { a[2].min(b[2]) };
                     if let Some(h) = self.height.get_mut(j * self.nx + i) {
@@ -227,7 +228,7 @@ impl Sim {
         let mut turn_times: Vec<Vec<f64>> = Vec::new();
         for op in reply["operations"].as_array().into_iter().flatten() {
             let name = op["name"].as_str().unwrap_or_default().to_owned();
-            let is_hidden = hidden.iter().any(|h| *h == name);
+            let is_hidden = hidden.contains(&name);
             let mut points: Vec<[f64; 4]> = serde_json::from_value(op["sim"].clone()).unwrap_or_default();
             if lathe {
                 // A turning feed is mm per revolution: shown as mm/min at a nominal 1000 rev/min (the time comes from the plan).
@@ -262,7 +263,7 @@ impl Sim {
                 let seconds = op["total_minutes"].as_f64().unwrap_or(0.0).max(0.0) * 60.0;
                 let mut lengths = vec![0.0];
                 for w in points.windows(2) {
-                    let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
+                    let d = ((w[1][0] - w[0][0]).det_powi(2) + (w[1][1] - w[0][1]).det_powi(2) + (w[1][2] - w[0][2]).det_powi(2)).sqrt();
                     lengths.push(lengths.last().copied().unwrap_or(0.0) + d);
                 }
                 let all = lengths.last().copied().unwrap_or(0.0).max(1e-9);
@@ -271,7 +272,7 @@ impl Sim {
             } else {
                 at.push(clock);
                 for w in points.windows(2) {
-                    let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
+                    let len = ((w[1][0] - w[0][0]).det_powi(2) + (w[1][1] - w[0][1]).det_powi(2) + (w[1][2] - w[0][2]).det_powi(2)).sqrt();
                     let feed = if w[1][3] > 0.0 { w[1][3] } else { RAPID };
                     clock += len / feed * 60.0;
                     at.push(clock);
@@ -382,7 +383,9 @@ impl Sim {
     fn nearest_line(&self) -> Option<(usize, usize, [f64; 3])> {
         let (op, at) = self.cutter()?;
         let k = marks_reached(self, op);
-        let dist = |m: usize| op.points.get(m).map_or(f64::INFINITY, |p| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2));
+        let dist = |m: usize| {
+            op.points.get(m).map_or(f64::INFINITY, |p| (p[0] - at[0]).det_powi(2) + (p[1] - at[1]).det_powi(2) + (p[2] - at[2]).det_powi(2))
+        };
         let pick = match (k.checked_sub(1), op.marks.get(k)) {
             (Some(before), Some(&after)) => {
                 if dist(op.marks[before]) <= dist(after) {
@@ -452,7 +455,7 @@ fn usual_feed(points: &[[f64; 4]]) -> f64 {
     let mut level: Vec<(f64, f64)> = points
         .windows(2)
         .filter(|w| w[1][3] > 0.0 && (w[1][2] - w[0][2]).abs() < 1e-6)
-        .map(|w| (w[1][3], (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])))
+        .map(|w| (w[1][3], (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])))
         .collect();
     level.sort_by(|a, b| a.0.total_cmp(&b.0));
     let half = level.iter().map(|(_, len)| len).sum::<f64>() * 0.5;
@@ -513,7 +516,7 @@ fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('\u{a0}');
         }
         out.push(c);
@@ -819,7 +822,7 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     let material = material_texts(app);
     let screen = ctx.content_rect();
     let anchor = egui::pos2(screen.center().x, screen.bottom() - 14.0);
-    ui_kit::Container::navigation_card(ctx, egui::Id::new("manufacture_sim_bar"), anchor, Align2::CENTER_BOTTOM, |ui| {
+    ui_kit::Container::navigation_card(ctx, egui::Id::unique("manufacture_sim_bar"), anchor, Align2::CENTER_BOTTOM, |ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let Some(sim) = &mut app.manufacture.sim else { return };
@@ -1005,7 +1008,7 @@ fn paint_cutter(painter: &egui::Painter, proj: &crate::viewport::Proj, at: [f64;
         (0..32)
             .filter_map(|i| {
                 let a = f64::from(i) / 32.0 * std::f64::consts::TAU;
-                let (c, s) = (radius * a.cos(), radius * a.sin());
+                let (c, s) = (radius * a.det_cos(), radius * a.det_sin());
                 proj.on_screen_at([0, 1, 2].map(|k| at[k] + c * u[k] + s * v[k] + along * axis[k]))
             })
             .collect()

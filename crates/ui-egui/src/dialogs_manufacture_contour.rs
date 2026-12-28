@@ -17,6 +17,7 @@ use solidcraft_engine::geom::Vec3Geom;
 
 use crate::SolveApp;
 use crate::dialogs::Kind;
+use cad_geom::det::DetMath;
 
 /// A quantised end point, so edges that meet share it.
 type Key = (i64, i64, i64);
@@ -301,7 +302,7 @@ mod tests {
     #[test]
     fn a_single_closed_edge_is_its_own_ring() {
         let circle: Vec<Vec3> = (0..=16)
-            .map(|k| Vec3::new((k as f64 * std::f64::consts::TAU / 16.0).cos(), (k as f64 * std::f64::consts::TAU / 16.0).sin(), 0.0))
+            .map(|k| Vec3::new((k as f64 * std::f64::consts::TAU / 16.0).det_cos(), (k as f64 * std::f64::consts::TAU / 16.0).det_sin(), 0.0))
             .collect();
         let pieces = vec![Piece::of(7, &circle).unwrap()];
         let (order, closed) = ring_of(&pieces, 7);

@@ -1075,9 +1075,9 @@ pub fn tabs(app: &SolveApp, host: &mut impl ToolBody, d: &mut Dialog) -> Vec<std
     match c.tab {
         GEOMETRY if bosses => vec![0..points.min(1), points.saturating_sub(2)..points],
         GEOMETRY if !(c.kind == OpKind::Face && c.from_stock) && !c.on_part() => std::iter::once(0..points).collect(),
-        GEOMETRY => vec![points.saturating_sub(2)..points],
+        GEOMETRY => std::iter::once(points.saturating_sub(2)..points).collect(),
         HEIGHTS => c.heights.picked(c.kind).into_iter().map(|row| points + 1 + row..points + row + 2).collect(),
-        ORIENT if c.orient.picks_face() => vec![points..points + 1],
+        ORIENT if c.orient.picks_face() => std::iter::once(points..points + 1).collect(),
         _ => Vec::new(),
     }
 }

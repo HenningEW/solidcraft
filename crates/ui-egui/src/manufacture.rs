@@ -6,6 +6,7 @@ use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::SolveApp;
+use cad_geom::det::DetMath;
 
 /// The ribbon tab the workspace opens on; its others are [`crate::workspace::MANUFACTURE_TABS`].
 pub const TAB: &str = "CAM MILLING";
@@ -412,7 +413,7 @@ pub(crate) fn zero_preview(app: &SolveApp) -> Option<([f64; 3], u32)> {
 /// axes are as long as a tenth of the stock's diagonal (20 mm without stock).
 pub(crate) fn draw_zero(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
     let Some((at, _)) = zero_preview(app) else { return };
-    let length = stock_preview(app).map_or(20.0, |(lo, hi)| (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt() * 0.1).clamp(5.0, 200.0);
+    let length = stock_preview(app).map_or(20.0, |(lo, hi)| (0..3).map(|i| (hi[i] - lo[i]).det_powi(2)).sum::<f64>().sqrt() * 0.1).clamp(5.0, 200.0);
     let t = solidcraft_theme::Tokens::get();
     let from = at.map(|v| v as f32);
     let frame = frame_preview(app);
@@ -441,7 +442,7 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
         return;
     }
     let Some((lo, hi)) = stock_preview(app) else { return };
-    let diagonal = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|i| (hi[i] - lo[i]).det_powi(2)).sum::<f64>().sqrt();
     let grow = (diagonal * 1.0e-3).max(0.01);
     let (lo, hi) = (lo.map(|v| v - grow), hi.map(|v| v + grow));
     let t = solidcraft_theme::Tokens::get();

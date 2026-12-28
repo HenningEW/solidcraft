@@ -33,7 +33,7 @@ fn shown(value: Option<f64>) -> String {
     value.map(|v| ((v * 1.0e4).round() / 1.0e4).to_string()).unwrap_or_default()
 }
 
-fn group_label<'a>(app: &'a SolveApp, group: MaterialGroup) -> &'a str {
+fn group_label(app: &SolveApp, group: MaterialGroup) -> &str {
     app.tr_by_id(match group {
         MaterialGroup::Aluminium => "manufacture.materials.group_aluminium",
         MaterialGroup::UnalloyedSteel => "manufacture.materials.group_unalloyed_steel",

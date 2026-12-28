@@ -161,7 +161,7 @@ pub(super) fn show(ui: &mut egui::Ui, control: Control<'_>, scoped: Option<&str>
             });
         }
         // Without a label the slider has the whole width of the card (its label is a line of its own above).
-        Control::Slider { label, value, range, logarithmic, format, changed } if label.is_empty() => {
+        Control::Slider { label: "", value, range, logarithmic, format, changed } => {
             let response = ui_kit::slider(ui, value, range, ui_kit::Slider { format, logarithmic, ..Default::default() });
             crate::panel_runtime::register_content_focus(ui.ctx(), &response);
             *changed = response.changed();

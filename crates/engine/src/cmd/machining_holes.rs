@@ -581,7 +581,7 @@ mod tests {
         let found = run(&mut s, "machining.holes.find", json!({"setup": "Top", "body": "Block", "seed": {"body": "Block", "at": [13, 10, 5]}}));
         assert_eq!(found["holes"].as_array().unwrap().len(), 6, "{found}");
         let a = at(&found, 10.0, 10.0);
-        assert_eq!((a["diameter"].as_f64().unwrap() - 6.0).abs() < 1e-6, true);
+        assert!((a["diameter"].as_f64().unwrap() - 6.0).abs() < 1e-6);
         assert_eq!(a["through"], true);
         assert_eq!(a["kind"], "plain");
         assert!((a["depth"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{a}");
@@ -620,7 +620,7 @@ mod tests {
         // A setup that looks from below reaches none of them from above.
         run(&mut s, "machining.setup", json!({"name": "Bottom", "tool_axis": [0, 0, -1], "work_origin": [0, 0, 0]}));
         let below = run(&mut s, "machining.holes.find", json!({"setup": "Bottom", "body": "Block"}));
-        let reach = |name: &str| at(&below, if name == "A" { 10.0 } else { 30.0 }, if name == "A" { 10.0 } else { 10.0 })["reachable"].clone();
+        let reach = |name: &str| at(&below, if name == "A" { 10.0 } else { 30.0 }, 10.0)["reachable"].clone();
         assert_eq!(reach("A"), true, "a through hole opens to both sides");
         assert_eq!(reach("B"), false, "a blind hole opens upwards only");
     }

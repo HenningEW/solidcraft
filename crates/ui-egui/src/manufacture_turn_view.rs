@@ -336,7 +336,7 @@ mod tests {
             "profile_from": "section",
             "profile": [{"segments": [
                 {"kind": "line", "role": "outer", "from": [10, 0], "to": [10, -20]},
-                {"kind": "arc", "role": "outer", "from": [10, 0], "to": [7, 3], "centre": [7, 0], "radius": 3, "sweep": 1.570796326794897},
+                {"kind": "arc", "role": "outer", "from": [10, 0], "to": [7, 3], "centre": [7, 0], "radius": 3, "sweep": std::f64::consts::FRAC_PI_2},
                 {"kind": "line", "role": "inner", "from": [5, 0], "to": [5, -12]},
                 {"kind": "line", "role": "face", "from": [10, -20], "to": [0, -20]},
                 {"kind": "line", "role": "axis", "from": [0, -20], "to": [0, 0]},

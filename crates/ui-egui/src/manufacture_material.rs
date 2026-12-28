@@ -55,13 +55,13 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// A model point in work coordinates.
-    pub(crate) fn to_work(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn to_work(self, p: [f64; 3]) -> [f64; 3] {
         let d = [p[0] - self.o[0], p[1] - self.o[1], p[2] - self.o[2]];
         [self.x, self.y, self.z].map(|a| d[0] * a[0] + d[1] * a[1] + d[2] * a[2])
     }
 
     /// A work point in model coordinates.
-    pub(crate) fn to_model(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn to_model(self, p: [f64; 3]) -> [f64; 3] {
         [0, 1, 2].map(|i| self.o[i] + self.x[i] * p[0] + self.y[i] * p[1] + self.z[i] * p[2])
     }
 
@@ -401,7 +401,7 @@ impl Machine {
             self.at += end - n;
             if counting {
                 self.frontier = self.at;
-                if self.at % self.spacing == 0
+                if self.at.is_multiple_of(self.spacing)
                     && self.checkpoints.last().is_some_and(|(at, _)| *at < self.at)
                     && self.checkpoints.len() < MOST_CHECKPOINTS + 1
                 {
@@ -478,7 +478,7 @@ impl Machine {
             let at = frame.to_model([p[0] + f64::from(n[0]) * hair, p[1] + f64::from(n[1]) * hair, p[2] + f64::from(n[2]) * hair]);
             at.map(|v| v as f32)
         };
-        for (corners, normals) in surface.positions.chunks_exact(4).zip(surface.normals.chunks_exact(4)) {
+        for (corners, normals) in surface.positions.as_chunks::<4>().0.iter().zip(surface.normals.as_chunks::<4>().0.iter()) {
             let n = normals[0];
             let work: [[f64; 3]; 4] = std::array::from_fn(|i| corners[i].map(f64::from));
             let place = |q: [[f64; 3]; 4], n: [f32; 3], class: Class, quads: &mut Vec<Quad>| {

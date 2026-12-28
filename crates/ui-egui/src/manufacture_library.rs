@@ -17,6 +17,7 @@ use solidcraft_machining::silhouette::{Profile, Shape, outline};
 use crate::SolveApp;
 use crate::cutting_fields::CuttingFields;
 use crate::ui_kit::{self, Button};
+use cad_geom::det::DetMath;
 
 /// What a kind of tool has beyond the diameter, the flute length, the overall length, the shank
 /// and the flutes every tool has.
@@ -326,7 +327,7 @@ impl CutDraft {
             [("cutting_speed", cutting.vc, 1), ("feed_per_tooth", cutting.fz, 4), ("spindle_rpm", cutting.n, 0), ("feed", cutting.vf, 1)]
         {
             if let Some(value) = value {
-                let half = 0.5 * 10f64.powi(-decimals) + 1e-9;
+                let half = 0.5 * 10f64.det_powi(-decimals) + 1e-9;
                 let kept = self.stored[key].as_f64().filter(|stored| (stored - value).abs() <= half);
                 params[key] = json!(kept.unwrap_or(value));
             }
@@ -475,14 +476,14 @@ impl TurnDraft {
         put(&mut insert, "corner_radius", number(&self.insert_radius, "manufacture.library.corner_radius")?);
         put(&mut insert, "material", id(&INSERT_MATERIALS, self.insert_material));
         put(&mut insert, "coating", Some(self.coating.trim()).filter(|c| !c.is_empty()).map(|c| json!(c)));
-        put(&mut insert, "wiper", self.wiper.then(|| json!(true)));
+        put(&mut insert, "wiper", self.wiper.then_some(json!(true)));
         put(&mut holder, "style", id(&HOLDER_STYLES, self.style));
         put(&mut holder, "hand", id(&HANDS, self.hand));
         put(&mut holder, "approach_angle", number(&self.approach_angle, "manufacture.library.approach_angle")?);
         put(&mut holder, "shank_width", number(&self.shank_width, "manufacture.library.shank_width")?);
         put(&mut holder, "shank_height", number(&self.shank_height, "manufacture.library.shank_height")?);
         put(&mut holder, "tip_orientation", count(&self.tip_orientation, "manufacture.library.tip_orientation")?);
-        put(&mut holder, "internal", self.internal.then(|| json!(true)));
+        put(&mut holder, "internal", self.internal.then_some(json!(true)));
         // Only the rows the editor shows for the kind are written.
         if self.internal {
             put(&mut holder, "min_bore", number(&self.min_bore, "manufacture.library.min_bore")?);

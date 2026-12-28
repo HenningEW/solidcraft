@@ -156,7 +156,7 @@ fn along(lo: f64, hi: f64, index: usize) -> f64 {
 
 fn model_bounds(app: &SolveApp) -> Option<Bounds> {
     let b = crate::viewport::view_bounds(app);
-    (!b.is_empty()).then(|| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
+    (!b.is_empty()).then_some(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
 }
 
 fn dot(a: [f64; 3], b: cad_values::Vec3) -> f64 {

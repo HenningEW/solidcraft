@@ -3337,7 +3337,8 @@ mod tests {
         assert!(text.starts_with('%') && text.contains("T1 M6") && text.contains("G43 H1") && text.contains("G54"), "{text}");
         assert!(haas["readback"]["within"].as_bool().unwrap(), "{}", haas["readback"]);
         // The declarative posts still work next to them.
-        for name in ["rs274"] {
+        {
+            let name = "rs274";
             let old = run(&mut s, "machining.post", json!({"setup": "Top", "post": name}));
             assert!(old["readback"]["within"].as_bool().unwrap(), "{name}");
         }
@@ -3462,7 +3463,7 @@ mod tests {
                 for p in run.as_array().unwrap() {
                     let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
                     let (dx, dy) = ((10.0 - x).max(0.0).max(x - 50.0), (10.0 - y).max(0.0).max(y - 40.0));
-                    assert!(dx.hypot(dy) >= 3.0 - 0.02, "gouge at {p}");
+                    assert!(dx.det_hypot(dy) >= 3.0 - 0.02, "gouge at {p}");
                 }
             }
         }
@@ -3653,11 +3654,11 @@ mod tests {
             .collect();
         assert!(points.iter().any(|p| p[2] < 9.0), "the outline is still cut");
         for p in &points {
-            assert!(p[2] >= 16.0 || (p[0] - 40.0).hypot(p[1] - 20.0) >= 8.0 + 3.0 - 0.05, "the cutter is in the boss at {p:?}");
+            assert!(p[2] >= 16.0 || (p[0] - 40.0).det_hypot(p[1] - 20.0) >= 8.0 + 3.0 - 0.05, "the cutter is in the boss at {p:?}");
         }
         assert!(made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("stands on a picked face"))), "{made}");
         // The hole is a real opening: it is still profiled.
-        assert!(points.iter().any(|p| (p[0] - 15.0).hypot(p[1] - 20.0) < 3.5), "the hole's wall is cut");
+        assert!(points.iter().any(|p| (p[0] - 15.0).det_hypot(p[1] - 20.0) < 3.5), "the hole's wall is cut");
     }
 
     #[test]
@@ -3946,7 +3947,7 @@ mod tests {
             for run_ in feed {
                 for p in run_.as_array().unwrap() {
                     let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
-                    let outside = (x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 30.0) - y);
+                    let outside = (x.clamp(0.0, 40.0) - x).det_hypot(y.clamp(0.0, 30.0) - y);
                     let inside = x.min(40.0 - x).min(y).min(30.0 - y);
                     count += 1;
                     // The tool centre keeps 3 mm from the block's wall on one side, the leads further.
@@ -3989,7 +3990,7 @@ mod tests {
         for p in feed.iter().flat_map(|r| r.as_array().unwrap()) {
             let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
             // The tool centre keeps its 3 mm radius inside the four walls.
-            assert!(x >= 3.0 - 1e-3 && x <= 37.0 + 1e-3 && y >= 3.0 - 1e-3 && y <= 27.0 + 1e-3, "({x}, {y}) leaves the outline");
+            assert!((3.0 - 1e-3..=37.0 + 1e-3).contains(&x) && (3.0 - 1e-3..=27.0 + 1e-3).contains(&y), "({x}, {y}) leaves the outline");
             high = high.max(x);
             low = low.min(x);
             count += 1;
