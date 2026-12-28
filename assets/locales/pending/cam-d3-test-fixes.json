@@ -89,7 +89,7 @@
   "manufacture.orient.mode_plane": "Plane on the workpiece",
   "manufacture.orient.place": "Plane",
   "manufacture.orient.place_end_face": "End face",
-  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its center line along Z.",
   "manufacture.orient.place_side": "Side (tool along a radius)",
   "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft.",
   "manufacture.zero_n": "نقطة الصفر {n}"
@@ -144,7 +144,7 @@
   "manufacture.orient.mode_plane": "Plane on the workpiece",
   "manufacture.orient.place": "Plane",
   "manufacture.orient.place_end_face": "End face",
-  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its center line along Z.",
   "manufacture.orient.place_side": "Side (tool along a radius)",
   "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft.",
   "manufacture.zero_n": "נקודת אפס {n}"
@@ -199,7 +199,7 @@
   "manufacture.orient.mode_plane": "Plane on the workpiece",
   "manufacture.orient.place": "Plane",
   "manufacture.orient.place_end_face": "End face",
-  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its center line along Z.",
   "manufacture.orient.place_side": "Side (tool along a radius)",
   "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft.",
   "manufacture.zero_n": "ゼロ点 {n}"
@@ -254,7 +254,7 @@
   "manufacture.orient.mode_plane": "Plane on the workpiece",
   "manufacture.orient.place": "Plane",
   "manufacture.orient.place_end_face": "End face",
-  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its center line along Z.",
   "manufacture.orient.place_side": "Side (tool along a radius)",
   "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft.",
   "manufacture.zero_n": "Điểm gốc {n}"
@@ -309,7 +309,7 @@
   "manufacture.orient.mode_plane": "Plane on the workpiece",
   "manufacture.orient.place": "Plane",
   "manufacture.orient.place_end_face": "End face",
-  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its centre line along Z.",
+  "manufacture.orient.place_help": "End face: square to the turning axis at the free end; the C angle turns the plane about the axis. Side: a plane touching the surface at the C angle; holes and slots on its center line along Z.",
   "manufacture.orient.place_side": "Side (tool along a radius)",
   "manufacture.orient.polar_off": "This machine cannot write polar output: the end face is written as a radius and a C angle by SolidCraft.",
   "manufacture.zero_n": "零点 {n}"
