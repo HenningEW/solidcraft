@@ -818,8 +818,8 @@ mod tests {
         run(
             &mut s,
             "machining.op.rough",
-            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "stock_top",
-                   "clearance_from": "stock_top", "stepdown": "3 mm", "entry": "auto", "max_deflection": 1.0}),
+            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "model_top",
+                   "clearance_from": "model_top", "stepdown": "3 mm", "entry": "auto", "max_deflection": 1.0}),
         );
         let setup = &s.doc.machining.setups[0];
         let frame = work_frame(setup).unwrap();
