@@ -17,6 +17,7 @@ use crate::offset::Shape;
 use crate::params::Cut;
 use crate::path::{Move, Toolpath};
 use crate::piece::Piece;
+use cad_geom::det::DetMath;
 
 /// Most loops of one level.
 const MAX_LOOPS: usize = 4000;
@@ -868,7 +869,7 @@ fn smooth(pts: &mut Vec<Vec2>, closed: bool, free: &dyn Fn(Vec2) -> bool, rho: f
             let mut sum = Vec2::default();
             for k in 0..=2 * half {
                 let j = if closed { (i + n + k - half) % n } else { i + k - half };
-                sum = sum + old[j];
+                sum += old[j];
             }
             let q = sum * (1.0 / (2 * half + 1) as f64);
             if free(q) {
@@ -973,7 +974,7 @@ fn lead_in(pts: &[Vec2], climb: bool, left: &Stock, free: &dyn Fn(Vec2) -> bool,
                 .rev()
                 .map(|k| {
                     let phi = 1.2 * f64::from(k) / 12.0;
-                    start - d * (rho * phi.sin()) + normal * (side * rho * (1.0 - phi.cos()))
+                    start - d * (rho * phi.det_sin()) + normal * (side * rho * (1.0 - phi.det_cos()))
                 })
                 .collect();
             if arc.iter().any(|q| !free(*q)) {

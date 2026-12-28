@@ -15,6 +15,7 @@ use crate::material::{Material, MaterialGroup};
 use crate::stiffness::{MAX_DEFLECTION, bending_length, deflection};
 use crate::tool::{CuttingPreset, Tool};
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Below this feed per tooth an edge rubs instead of cutting (shares of the diameter); rubbing heats
 /// it and hardens stainless steel.
@@ -210,7 +211,7 @@ pub fn rough_data(
     let mut angle = typed.angle.or(start.map(|s| s.angle)).unwrap_or_else(|| params.angle()).clamp(0.16, 1.5);
     // One engagement for a deeper pass than three diameters is already smaller in the material's data.
     if start.is_none() && depth > 3.0 * d {
-        angle = angle.min(engagement_for((0.5 * d * (1.0 - angle.cos())) * (3.0 * d / depth), 0.5 * d));
+        angle = angle.min(engagement_for((0.5 * d * (1.0 - angle.det_cos())) * (3.0 * d / depth), 0.5 * d));
     }
     let mut chip = feed_per_tooth * at_half * params.chip();
     let turned = |rpm: f64| std::f64::consts::PI * d * rpm / 1000.0;

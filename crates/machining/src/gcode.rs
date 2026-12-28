@@ -10,6 +10,7 @@ use crate::path::{CompMode, Move, arc_sweep};
 use crate::post::{CommentStyle, Post, Values, fill};
 use crate::program::{Orientation, Program};
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Most operations in one program.
 const MAX_OPERATIONS: usize = 10_000;
@@ -170,7 +171,7 @@ impl Writer<'_> {
             let start = Vec2::new(from.x, from.y) - center;
             let (r, sweep) = (start.len(), arc_sweep(from, to, center, ccw));
             let tol = self.post.arc_tolerance;
-            let step = if tol < r { 2.0 * (1.0 - tol / r).acos() } else { std::f64::consts::FRAC_PI_4 };
+            let step = if tol < r { 2.0 * (1.0 - tol / r).det_acos() } else { std::f64::consts::FRAC_PI_4 };
             let n = ((sweep.abs() / step.max(1e-3)).ceil() as usize).clamp(1, 4096);
             for i in 1..n {
                 let t = i as f64 / n as f64;

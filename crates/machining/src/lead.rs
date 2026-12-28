@@ -502,11 +502,9 @@ pub(crate) fn split_runs(chunk: &[Move]) -> Vec<(Vec3, Vec<Move>)> {
             _ => false,
         };
         if cutting {
-            if !open {
-                if let Some(p) = at {
-                    runs.push((p, Vec::new()));
-                    open = true;
-                }
+            if !open && let Some(p) = at {
+                runs.push((p, Vec::new()));
+                open = true;
             }
             if let Some((_, moves)) = runs.last_mut() {
                 moves.push(*m);

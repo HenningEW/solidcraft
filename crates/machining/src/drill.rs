@@ -10,6 +10,7 @@ use crate::params::{Cut, DepthMode, DrillHole, DrillParams, Heights};
 use crate::path::{Move, Toolpath};
 use crate::tool::{Tool, ToolKind};
 use crate::{Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Most holes in one operation.
 const MAX_HOLES: usize = 100_000;
@@ -60,7 +61,7 @@ pub fn tip_length(tool: &Tool) -> f64 {
         _ => return 0.0,
     };
     let flat = if tool.kind == ToolKind::ChamferMill { tool.tip_diameter.unwrap_or(0.0) } else { 0.0 };
-    ((tool.diameter - flat) * 0.5 / (angle.to_radians() * 0.5).tan()).max(0.0)
+    ((tool.diameter - flat) * 0.5 / (angle.to_radians() * 0.5).det_tan()).max(0.0)
 }
 
 /// Z the tool tip goes to in `hole`.
@@ -83,7 +84,7 @@ fn nearest_first(holes: &[DrillHole]) -> Vec<DrillHole> {
         let mut best = 0;
         let mut best_d = f64::INFINITY;
         for (i, h) in left.iter().enumerate() {
-            let d = (h.x - x).hypot(h.y - y);
+            let d = (h.x - x).det_hypot(h.y - y);
             if d < best_d - 1e-9 {
                 best = i;
                 best_d = d;
@@ -135,15 +136,15 @@ pub fn drill(holes: &[DrillHole], tool: &Tool, params: &DrillParams, cut: &Cut) 
     if !(feed > 0.0 && feed <= 1.0e6) {
         return invalid("the feed must be above 0");
     }
-    if let DepthMode::Through { breakthrough } = params.depth {
-        if !(0.0..=1.0e3).contains(&breakthrough) {
-            return invalid("the breakthrough must be between 0 and 1000 mm");
-        }
+    if let DepthMode::Through { breakthrough } = params.depth
+        && !(0.0..=1.0e3).contains(&breakthrough)
+    {
+        return invalid("the breakthrough must be between 0 and 1000 mm");
     }
-    if let DepthMode::Depth { depth } = params.depth {
-        if !(depth > 0.0 && depth <= 1.0e6) {
-            return invalid("the depth must be above 0");
-        }
+    if let DepthMode::Depth { depth } = params.depth
+        && !(depth > 0.0 && depth <= 1.0e6)
+    {
+        return invalid("the depth must be above 0");
     }
     let mut list: Vec<DrillHole> = Vec::with_capacity(holes.len());
     for h in holes {

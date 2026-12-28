@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::load::{engagement_for, mean_chip};
 use crate::{Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Starting ranges, from gentle to fast.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,7 +314,7 @@ impl Material {
 
     /// Force per chip section (N/mm²) at mean chip `chip` (mm).
     pub fn specific_force(&self, chip: f64) -> Option<f64> {
-        Some(self.kc1? * chip.max(1e-3).powf(-self.mc?))
+        Some(self.kc1? * chip.max(1e-3).det_powf(-self.mc?))
     }
 
     /// The mean cutting force along the cutter's edge (N), all teeth together: `angle` of the cutter

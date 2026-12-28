@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use solidcraft_geom::prelude::*;
 
 use crate::piece::wrap;
+use cad_geom::det::DetMath;
 
 /// Most moves in one toolpath.
 pub const MAX_MOVES: usize = 2_000_000;
@@ -145,7 +146,7 @@ impl Toolpath {
                 Move::Arc { to, center, ccw, feed } => {
                     let len = pos.map_or(0.0, |p| {
                         let r = Vec2::new(p.x, p.y).dist(center);
-                        (r * arc_sweep(p, to, center, ccw)).hypot(to.z - p.z)
+                        (r * arc_sweep(p, to, center, ccw)).det_hypot(to.z - p.z)
                     });
                     s.cut_length += len;
                     s.cut_minutes += if feed > 0.0 { len / feed } else { 0.0 };
@@ -182,7 +183,7 @@ impl Toolpath {
                         let start = Vec2::new(p.x, p.y) - center;
                         let (r, sweep) = (start.len(), arc_sweep(p, to, center, ccw));
                         let tol = tol.max(1e-6);
-                        let step = if tol < r { 2.0 * (1.0 - tol / r).acos() } else { TAU / 8.0 };
+                        let step = if tol < r { 2.0 * (1.0 - tol / r).det_acos() } else { TAU / 8.0 };
                         let n = ((sweep.abs() / step.max(1e-3)).ceil() as usize).clamp(1, 4096);
                         for i in 1..n {
                             let t = i as f64 / n as f64;

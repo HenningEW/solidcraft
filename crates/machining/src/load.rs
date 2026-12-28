@@ -16,6 +16,7 @@ use crate::offset::Shape;
 use crate::path::{Move, Toolpath, arc_sweep};
 use crate::piece::Piece;
 use crate::{CamError, Result};
+use cad_geom::det::DetMath;
 
 /// Most cells of the material picture.
 const MAX_CELLS: f64 = 16.0e6;
@@ -28,7 +29,7 @@ pub(crate) const FREE: f64 = 0.05;
 
 /// The mean chip thickness for a feed per tooth `fz` at engagement angle `angle` (radians).
 pub fn mean_chip(fz: f64, angle: f64) -> f64 {
-    if angle > 1e-6 { fz * (1.0 - angle.min(PI).cos()) / angle.min(PI) } else { 0.0 }
+    if angle > 1e-6 { fz * (1.0 - angle.min(PI).det_cos()) / angle.min(PI) } else { 0.0 }
 }
 
 /// What to multiply the feed for half immersion by, so the mean chip stays the same at `angle`. The
@@ -36,12 +37,12 @@ pub fn mean_chip(fz: f64, angle: f64) -> f64 {
 pub fn feed_factor(angle: f64, thickest: f64) -> f64 {
     let at = mean_chip(1.0, angle);
     let mean = if at > 1e-6 { mean_chip(1.0, FRAC_PI_2) / at } else { f64::INFINITY };
-    mean.min(thickest / angle.min(FRAC_PI_2).sin().max(1e-9))
+    mean.min(thickest / angle.min(FRAC_PI_2).det_sin().max(1e-9))
 }
 
 /// The engagement angle (radians) of a straight cut `ae` wide with a cutter of `radius`.
 pub fn engagement_for(ae: f64, radius: f64) -> f64 {
-    (1.0 - ae / radius).clamp(-1.0, 1.0).acos()
+    (1.0 - ae / radius).clamp(-1.0, 1.0).det_acos()
 }
 
 /// The load of a whole path.
@@ -97,7 +98,7 @@ impl Stock {
         }
         for (row, cells) in cross.iter_mut().zip(full.chunks_mut(nx)) {
             row.sort_by(f64::total_cmp);
-            for pair in row.chunks_exact(2) {
+            for pair in row.as_chunks::<2>().0 {
                 let at = |x: f64| (((x - min.x) / cell - 0.5).ceil().max(0.0) as usize).min(nx);
                 let (a, b) = (at(pair[0]), at(pair[1]));
                 if a < b {
@@ -449,13 +450,13 @@ pub(crate) fn set_feeds(
 /// with the force growing as `angle * hm^(1 - mc)` (mc about 0.25), a chip this much thinner keeps it.
 /// A full slot planned for 60° runs at 23 % of the feed; tool makers' tables say 25 %.
 pub fn overload(angle: f64, planned: f64) -> f64 {
-    if angle > planned && planned > 0.0 { (planned / angle).powf(4.0 / 3.0) } else { 1.0 }
+    if angle > planned && planned > 0.0 { (planned / angle).det_powf(4.0 / 3.0) } else { 1.0 }
 }
 
 /// Feeds in steps of about 2 %, so a program does not change its `F` word for nothing.
 fn round_feed(feed: f64) -> f64 {
-    let step =
-        10.0_f64.powf((feed.max(1e-3)).log10().floor() - 1.0) * if feed / 10.0_f64.powf(feed.max(1e-3).log10().floor()) < 5.0 { 0.5 } else { 1.0 };
+    let step = 10.0_f64.det_powf((feed.max(1e-3)).det_log10().floor() - 1.0)
+        * if feed / 10.0_f64.det_powf(feed.max(1e-3).det_log10().floor()) < 5.0 { 0.5 } else { 1.0 };
     ((feed / step).floor() * step).max(feed.min(step))
 }
 

@@ -15,6 +15,7 @@ use solidcraft_geom::prelude::*;
 
 use crate::params::Cut;
 use crate::path::Move;
+use cad_geom::det::DetMath;
 
 /// Most samples along one link; a longer one is left alone.
 const MAX_SAMPLES: usize = 4096;
@@ -97,7 +98,7 @@ impl Linker<'_> {
         let mut best: Option<(f64, Vec2)> = None;
         for k in 0..32 {
             let a = std::f64::consts::TAU * k as f64 / 32.0;
-            let d = Vec2::new(a.cos(), a.sin());
+            let d = Vec2::new(a.det_cos(), a.det_sin());
             let limit = best.map_or(reach, |b| b.0);
             let (mut t, mut free) = (0.0, true);
             // March while the tool still touches the stock, inside the region it may be in.
@@ -190,41 +191,45 @@ pub(crate) fn apply(moves: Vec<Move>, cut: &Cut, allowed: Allowed<'_>, radius: f
     let mut i = 0;
     while i < moves.len() {
         // A link: a rapid out of a cut, more rapids, then the vertical plunge that starts the next cut.
-        if let (Move::Rapid { .. }, Some(a)) = (moves[i], pos) {
-            if a.z < retract - 1e-9 {
-                let mut j = i;
-                let mut top = a;
-                while let Some(Move::Rapid { to }) = moves.get(j) {
-                    top = *to;
-                    j += 1;
-                }
-                if let Some(Move::Feed { to: b, .. }) = moves.get(j) {
-                    if (b.x - top.x).abs() <= 1e-9 && (b.y - top.y).abs() <= 1e-9 && b.z < top.z - 1e-9 {
-                        if let Some(replacement) = linker.rewrite(a, *b) {
-                            out.extend(replacement);
-                            pos = Some(*b);
-                            i = j + 1;
-                            continue;
-                        }
-                    }
-                }
+        if let (Move::Rapid { .. }, Some(a)) = (moves[i], pos)
+            && a.z < retract - 1e-9
+        {
+            let mut j = i;
+            let mut top = a;
+            while let Some(Move::Rapid { to }) = moves.get(j) {
+                top = *to;
+                j += 1;
+            }
+            if let Some(Move::Feed { to: b, .. }) = moves.get(j)
+                && (b.x - top.x).abs() <= 1e-9
+                && (b.y - top.y).abs() <= 1e-9
+                && b.z < top.z - 1e-9
+                && let Some(replacement) = linker.rewrite(a, *b)
+            {
+                out.extend(replacement);
+                pos = Some(*b);
+                i = j + 1;
+                continue;
             }
         }
         if let (Move::Feed { to, feed }, Some(from), Some(touches)) = (moves[i], pos, in_stock) {
             let vertical = (to.x - from.x).abs() <= 1e-9 && (to.y - from.y).abs() <= 1e-9 && to.z < from.z - 1e-9;
             let p = Vec2::new(to.x, to.y);
-            if vertical && matches!(out.last(), Some(Move::Rapid { .. })) && touches(p) && !linker.cleared.at(p, to.z) {
-                if let Some(e) = linker.open_side(p, touches) {
-                    if let Some(Move::Rapid { to: last }) = out.last_mut() {
-                        *last = Vec3::new(e.x, e.y, last.z);
-                    }
-                    out.push(Move::Feed { to: Vec3::new(e.x, e.y, to.z), feed });
-                    out.push(Move::Feed { to, feed: cut.feeds.cut });
-                    linker.cleared.add_cut(Vec3::new(e.x, e.y, to.z), to);
-                    pos = Some(to);
-                    i += 1;
-                    continue;
+            if vertical
+                && matches!(out.last(), Some(Move::Rapid { .. }))
+                && touches(p)
+                && !linker.cleared.at(p, to.z)
+                && let Some(e) = linker.open_side(p, touches)
+            {
+                if let Some(Move::Rapid { to: last }) = out.last_mut() {
+                    *last = Vec3::new(e.x, e.y, last.z);
                 }
+                out.push(Move::Feed { to: Vec3::new(e.x, e.y, to.z), feed });
+                out.push(Move::Feed { to, feed: cut.feeds.cut });
+                linker.cleared.add_cut(Vec3::new(e.x, e.y, to.z), to);
+                pos = Some(to);
+                i += 1;
+                continue;
             }
         }
         match moves[i] {

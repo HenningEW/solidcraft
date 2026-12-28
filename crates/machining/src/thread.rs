@@ -27,6 +27,7 @@ use crate::params::{Cut, Heights};
 use crate::path::{MAX_MOVES, Move, Toolpath};
 use crate::tool::{Tool, ToolKind};
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Most threads in one operation.
 const MAX_TARGETS: usize = 10_000;
@@ -191,7 +192,7 @@ impl Orbit {
                 FRAC_PI_2 * if entry { 1.0 - f64::from(k) } else { f64::from(k) }
             } else {
                 let toward = polar(contact, 1.0);
-                toward.cross(p).atan2(toward.dot(p)).abs()
+                toward.cross(p).det_atan2(toward.dot(p)).abs()
             }
         };
         let height = |p: Vec2, k: u32| self.z_at(z, if entry { -about(p, k) } else { about(p, k) });

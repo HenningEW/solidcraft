@@ -25,6 +25,7 @@ use crate::params::MAX_COORD;
 use crate::path::{MAX_MOVES, Move, Toolpath, arc_sweep};
 use crate::piece::Piece;
 use crate::{Result, invalid};
+use cad_geom::det::DetMath;
 
 /// A point this much inside the rule still counts as keeping it (mm).
 const SLACK: f64 = 1e-6;
@@ -152,7 +153,7 @@ impl Curve {
     fn length(&self) -> f64 {
         match self.arc {
             None => self.from.dist(self.to),
-            Some((_, r, _, sweep)) => (r * sweep.abs()).hypot(self.to.z - self.from.z),
+            Some((_, r, _, sweep)) => (r * sweep.abs()).det_hypot(self.to.z - self.from.z),
         }
     }
 

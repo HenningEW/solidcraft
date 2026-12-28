@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
 use solidcraft_geom::prelude::*;
 
@@ -17,7 +18,7 @@ pub(crate) fn wrap(a: f64) -> f64 {
 
 /// Signed angle from `a` to `b` in `(-π, π]`.
 pub(crate) fn turn(a: Vec2, b: Vec2) -> f64 {
-    a.cross(b).atan2(a.dot(b))
+    a.cross(b).det_atan2(a.dot(b))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

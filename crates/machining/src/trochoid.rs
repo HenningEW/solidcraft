@@ -18,6 +18,7 @@ use crate::params::Cut;
 use crate::path::{MAX_MOVES, Move, Toolpath};
 use crate::skeleton::Skeleton;
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// The smallest loop, in cutter radii: a channel has to be this much wider than the cutter each side.
 pub(crate) const MIN_LOOP: f64 = 0.1;
@@ -68,15 +69,15 @@ fn angle_at(q: f64, cleared: f64, r: f64) -> f64 {
     } else if q <= 1e-12 || q - r >= cleared {
         PI
     } else {
-        ((cleared * cleared - q * q - r * r) / (2.0 * q * r)).clamp(-1.0, 1.0).acos()
+        ((cleared * cleared - q * q - r * r) / (2.0 * q * r)).clamp(-1.0, 1.0).det_acos()
     }
 }
 
 /// The loop radius at which the engagement in a circle cleared with loop radius `rho` is `limit`.
 fn grown(rho: f64, r: f64, limit: f64) -> f64 {
     let cleared = rho + r;
-    let s = r * limit.sin();
-    (cleared * cleared - s * s).max(0.0).sqrt() - r * limit.cos()
+    let s = r * limit.det_sin();
+    (cleared * cleared - s * s).max(0.0).sqrt() - r * limit.det_cos()
 }
 
 impl Tracer<'_> {
@@ -123,7 +124,7 @@ impl Tracer<'_> {
                 // that circle; it cuts with its front half, ahead of the loop's own way out.
                 let half = angle_at(p.dist(d.c), d.rho + self.r, self.r);
                 let way = p - d.c;
-                let lean = if way.len() > 1e-9 { way.dot(out.perp()).atan2(way.dot(out)) } else { 0.0 };
+                let lean = if way.len() > 1e-9 { way.dot(out.perp()).det_atan2(way.dot(out)) } else { 0.0 };
                 ((lean + half).min(PI) - (lean - half).max(0.0)).max(0.0)
             })
             .fold(PI, f64::min);
@@ -542,7 +543,7 @@ impl Tracer<'_> {
         self.z = *z;
         let mut left = material.clone();
         let mut heavy = false;
-        let wide = self.r * (1.0 - self.limit.cos());
+        let wide = self.r * (1.0 - self.limit.det_cos());
         let mut depth = 0.0_f64;
         left.keep(|p| {
             depth = depth.max(self.shape.dist(p));

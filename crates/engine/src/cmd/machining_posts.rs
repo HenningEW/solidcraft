@@ -54,8 +54,31 @@ mod native {
     /// Longest post script read from a file (bytes); the same limit the sandbox applies.
     const MAX_SOURCE: u64 = 1 << 20;
 
+    /// Most files one folder listing reads before it refuses the folder.
+    const MAX_LISTED: usize = 4096;
+
+    /// The path as text for `vfs`, which takes text; a name that is not valid text is refused.
+    fn as_text(path: &Path) -> std::io::Result<&str> {
+        path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path is not valid text"))
+    }
+
+    /// The bytes of a post file or of the list of offered posts, at most [`MAX_SOURCE`] of them.
+    fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+        solidcraft_io::vfs::read(as_text(path)?, MAX_SOURCE as usize)
+    }
+
+    /// The file written whole or not at all (`vfs::write` moves a finished temporary file into place).
+    fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        solidcraft_io::vfs::write(as_text(path)?, bytes)
+    }
+
+    /// The post files directly in a folder, by file name.
+    fn post_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+        Ok(solidcraft_io::vfs::files_in(as_text(folder)?, MAX_LISTED)?.into_iter().map(PathBuf::from).filter(|p| is_post(p)).collect())
+    }
+
     fn has_posts(folder: &Path) -> bool {
-        std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().any(|e| is_post(&e.path())))
+        post_files(folder).is_ok_and(|files| !files.is_empty())
     }
 
     fn is_post(path: &Path) -> bool {
@@ -66,7 +89,7 @@ mod native {
     /// `bin`), `posts` next to the program, or, in a build tree, the repository's `assets/machining/posts`.
     fn shipped_folder() -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()) {
+        if let Some(exe) = std::env::current_exe().ok().and_then(|p| solidcraft_io::vfs::canonicalize(p.to_str()?).ok()) {
             if let Some(bin) = exe.parent() {
                 candidates.push(bin.join("../share/solidcraft/posts"));
                 candidates.push(bin.join("share/solidcraft/posts"));
@@ -128,19 +151,18 @@ mod native {
     /// one of [`EARLIER_SHIPPED`]); an edited file is never touched.
     pub(super) fn install_shipped(folder: &Path) {
         let Some(from) = shipped_folder() else { return };
-        let Ok(entries) = std::fs::read_dir(&from) else { return };
-        let mut offered = std::fs::read_to_string(folder.join(OFFERED)).map(|text| parse_offered(&text)).unwrap_or_default();
+        let Ok(entries) = post_files(&from) else { return };
+        let mut offered = read_bytes(&folder.join(OFFERED))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|text| parse_offered(&text))
+            .unwrap_or_default();
         let before = offered.clone();
-        let mut names: Vec<(String, PathBuf)> = entries
-            .flatten()
-            .take(MAX_POSTS)
-            .map(|e| e.path())
-            .filter(|path| is_post(path))
-            .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
-            .collect();
+        let mut names: Vec<(String, PathBuf)> =
+            entries.into_iter().take(MAX_POSTS).filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path))).collect();
         names.sort();
         for (name, path) in names {
-            let Ok(text) = std::fs::read(&path) else { continue };
+            let Ok(text) = read_bytes(&path) else { continue };
             let shipped = hash(&text);
             let recorded = offered.iter().position(|(n, _)| *n == name);
             let target = folder.join(&name);
@@ -148,13 +170,13 @@ mod native {
                 Some(i) => offered[i].1 = value,
                 None => offered.push((name.clone(), value)),
             };
-            match std::fs::read(&target) {
+            match read_bytes(&target) {
                 Ok(mine) => {
                     let mine_hash = hash(&mine);
                     let known = recorded.and_then(|i| offered[i].1);
                     if mine_hash == shipped {
                         record(&mut offered, Some(shipped));
-                    } else if (known == Some(mine_hash) || EARLIER_SHIPPED.contains(&mine_hash)) && std::fs::write(&target, &text).is_ok() {
+                    } else if (known == Some(mine_hash) || EARLIER_SHIPPED.contains(&mine_hash)) && write_bytes(&target, &text).is_ok() {
                         record(&mut offered, Some(shipped));
                     } else if recorded.is_none() {
                         record(&mut offered, None);
@@ -162,18 +184,16 @@ mod native {
                 }
                 Err(_) if recorded.is_some() => {}
                 Err(_) => {
-                    if std::fs::create_dir_all(folder).is_err() {
+                    // Whatever is there already, a file too large to read too, belongs to the user and is never overwritten.
+                    if as_text(&target).is_ok_and(solidcraft_io::vfs::exists) {
+                        record(&mut offered, None);
+                        continue;
+                    }
+                    if as_text(folder).and_then(solidcraft_io::vfs::create_dir_all).is_err() {
                         return;
                     }
-                    // `create_new` refuses to open a file that exists: a user's post is never overwritten.
-                    match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-                        Ok(mut file) => {
-                            if std::io::Write::write_all(&mut file, &text).is_err() {
-                                continue;
-                            }
-                            record(&mut offered, Some(shipped));
-                        }
-                        Err(_) => record(&mut offered, None),
+                    if write_bytes(&target, &text).is_ok() {
+                        record(&mut offered, Some(shipped));
                     }
                 }
             }
@@ -186,8 +206,8 @@ mod native {
                     None => format!("{n}\n"),
                 })
                 .collect();
-            let _ = std::fs::create_dir_all(folder);
-            let _ = std::fs::write(folder.join(OFFERED), lines);
+            let _ = as_text(folder).and_then(solidcraft_io::vfs::create_dir_all);
+            let _ = write_bytes(&folder.join(OFFERED), lines.as_bytes());
         }
     }
 
@@ -208,12 +228,13 @@ mod native {
     }
 
     fn read(cmd: &str, path: &Path) -> Result<String> {
-        match std::fs::metadata(path) {
-            Ok(meta) if meta.len() > MAX_SOURCE => return Err(bad(cmd, format!("the post {} is larger than {MAX_SOURCE} bytes", path.display()))),
-            Ok(_) => {}
-            Err(e) => return Err(bad(cmd, format!("cannot read {}: {e}", path.display()))),
+        match read_bytes(path) {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|e| bad(cmd, format!("cannot read {}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Err(bad(cmd, format!("the post {} is larger than {MAX_SOURCE} bytes", path.display())))
+            }
+            Err(e) => Err(bad(cmd, format!("cannot read {}: {e}", path.display()))),
         }
-        std::fs::read_to_string(path).map_err(|e| bad(cmd, format!("cannot read {}: {e}", path.display())))
     }
 
     pub(super) fn load(cmd: &str, posts_dir: Option<&str>, spec: &str) -> Result<Option<JsPost>> {
@@ -251,8 +272,8 @@ mod native {
 
     pub(super) fn list(cmd: &str, posts_dir: Option<&str>) -> Result<PostsListResult> {
         let folder = folder(cmd, posts_dir)?;
-        let mut files: Vec<PathBuf> = match std::fs::read_dir(&folder) {
-            Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| is_post(p)).collect(),
+        let mut files: Vec<PathBuf> = match post_files(&folder) {
+            Ok(files) => files,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(bad(cmd, format!("cannot read {}: {e}", folder.display()))),
         };

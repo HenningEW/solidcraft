@@ -13,6 +13,7 @@ use crate::params::{AdaptiveParams, Cut, MAX_COORD, mills, raise_floor};
 use crate::path::{MAX_MOVES, Move, Toolpath};
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid, trochoid};
+use cad_geom::det::DetMath;
 
 /// How a pocket is cleared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +186,7 @@ pub(crate) fn pocket(region: &Region2, tool: &Tool, params: &ClearParams, entry:
         let planned = match strategy {
             Strategy::Adaptive => {
                 let p = AdaptiveParams {
-                    stepover: r * (1.0 - angle.cos()),
+                    stepover: r * (1.0 - angle.det_cos()),
                     climb: params.climb,
                     stock_to_leave: 0.0,
                     stock_to_leave_axial: 0.0,

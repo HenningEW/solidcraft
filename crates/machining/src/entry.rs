@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::path::{MAX_MOVES, Move};
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,7 +94,7 @@ impl Descent {
     }
 
     fn radius_at(&self, entry: &Entry, z: f64) -> f64 {
-        (helix_radius(self.r, self.room) + (z - self.z).max(0.0) * entry.taper.tan()).min(self.room)
+        (helix_radius(self.r, self.room) + (z - self.z).max(0.0) * entry.taper.det_tan()).min(self.room)
     }
 
     /// Winds down counter-clockwise from [`Descent::start`] at height `from`. Returns where the
@@ -103,7 +104,7 @@ impl Descent {
         let mut steps: Vec<f64> = Vec::new();
         let (mut z, mut sum) = (self.from, 0.0);
         while z > self.z + 1e-9 {
-            let step = PI * self.radius_at(entry, z) * entry.angle.tan();
+            let step = PI * self.radius_at(entry, z) * entry.angle.det_tan();
             if !(step > 1e-6) || steps.len() >= MAX_MOVES / 4 {
                 return Err(CamError::TooLarge("the way down into the material has too many turns".into()));
             }
@@ -129,7 +130,7 @@ impl Descent {
     /// To and fro along `u` about `c`, `half` to each side, from height `from`; ends at `c + u * half` or
     /// the other end. The cutter starts at `c + u * half`.
     pub fn ramp(&self, entry: &Entry, u: Vec2, half: f64, moves: &mut Vec<Move>) -> Result<Vec2> {
-        let n = ((self.from - self.z) / (2.0 * half * entry.angle.tan())).ceil().max(1.0);
+        let n = ((self.from - self.z) / (2.0 * half * entry.angle.det_tan())).ceil().max(1.0);
         if !(n < (MAX_MOVES / 4) as f64) {
             return Err(CamError::TooLarge("the ramp into the material has too many legs".into()));
         }

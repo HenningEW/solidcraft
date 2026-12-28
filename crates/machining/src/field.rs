@@ -9,6 +9,7 @@ use crate::offset::Shape;
 use crate::path::{Move, Toolpath, arc_sweep};
 use crate::tool::{Tool, ToolKind};
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Most cells of one field.
 const MAX_CELLS: f64 = 12.0e6;
@@ -40,7 +41,7 @@ fn lift(tool: &Tool, d: f64) -> Option<f64> {
         ToolKind::ChamferMill | ToolKind::Drill | ToolKind::SpotDrill => {
             let full = if tool.kind == ToolKind::ChamferMill { 90.0 } else { 118.0 };
             let half = (tool.tip_angle.unwrap_or(full).clamp(1.0, 180.0) * 0.5).to_radians();
-            (d - 0.5 * tool.tip_diameter.unwrap_or(0.0)).max(0.0) / half.tan()
+            (d - 0.5 * tool.tip_diameter.unwrap_or(0.0)).max(0.0) / half.det_tan()
         }
         _ => 0.0,
     })
@@ -141,7 +142,7 @@ impl Field {
             }
             for (k, v) in self.top[a..b].iter_mut().enumerate() {
                 let dx = ((a + k) % self.nx) as f64 - cx;
-                if let Some(up) = lift(tool, dx.hypot(dy) * self.cell) {
+                if let Some(up) = lift(tool, dx.det_hypot(dy) * self.cell) {
                     *v = v.min((at.z + up) as f32);
                 }
             }
@@ -165,7 +166,7 @@ impl Field {
                 Move::Arc { center, ccw, .. } => {
                     let start = Vec2::new(from.x, from.y) - center;
                     let sweep = arc_sweep(from, to, center, ccw);
-                    let n = ((start.len() * sweep.abs()).hypot(to.z - from.z) / step).ceil().max(1.0) as usize;
+                    let n = ((start.len() * sweep.abs()).det_hypot(to.z - from.z) / step).ceil().max(1.0) as usize;
                     for k in 1..=n {
                         let t = k as f64 / n as f64;
                         let p = center + Vec2::from_angle(start.angle() + sweep * t) * start.len();

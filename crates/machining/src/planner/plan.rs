@@ -24,6 +24,7 @@ use crate::planner::geometry::{loop_geometry, loop_group, region_polygons};
 use crate::planner::translate::{self, Clamp};
 use crate::tool::Tool;
 use crate::{CamError, invalid};
+use cad_geom::det::DetMath;
 use cad_values::Vec2;
 
 fn engine_failed(what: &str, e: impl std::fmt::Display) -> CamError {
@@ -260,7 +261,7 @@ pub(crate) fn contour_region(
                     let (mut chunk, mut at) = (Vec::new(), None);
                     translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
                     for (start, run) in split_runs(&chunk) {
-                        let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).hypot(e.y - start.y) < 1e-3);
+                        let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).det_hypot(e.y - start.y) < 1e-3);
                         let left = tool_side(start, &run, &tool_score, params.climb)?;
                         plan_run(&setup, pos, moves, start, &run, closed, left, notes)?;
                     }

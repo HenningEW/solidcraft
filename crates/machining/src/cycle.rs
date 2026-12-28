@@ -128,10 +128,10 @@ pub fn expand(cycle: &Cycle, from: Option<Vec3>) -> Vec<Move> {
     let mut out = Vec::new();
     let start_z = from.map_or(cycle.clearance, |p| p.z.max(cycle.retract));
     if from.is_none_or(|p| (p.x - x).abs() > 1e-9 || (p.y - y).abs() > 1e-9) {
-        if from.is_some_and(|p| p.z < start_z) {
-            if let Some(p) = from {
-                out.push(Move::Rapid { to: Vec3::new(p.x, p.y, start_z) });
-            }
+        if from.is_some_and(|p| p.z < start_z)
+            && let Some(p) = from
+        {
+            out.push(Move::Rapid { to: Vec3::new(p.x, p.y, start_z) });
         }
         out.push(Move::Rapid { to: at(start_z) });
     }

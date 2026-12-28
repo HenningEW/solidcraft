@@ -15,6 +15,7 @@ use crate::path::{CompMode, Move, Toolpath};
 use crate::post::Post;
 use crate::program::Program;
 use crate::{CamError, Result};
+use cad_geom::det::DetMath;
 
 /// Most grid entries the comparison builds.
 const MAX_ENTRIES: usize = 20_000_000;
@@ -101,7 +102,7 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
 /// and its centre (whose rounding can change the radius by both); the chord error of arcs
 /// written as lines; and the same chord error again where the comparison follows arcs.
 pub fn allowed_deviation(post: &Post) -> f64 {
-    let digit = 0.5 * 10f64.powi(-i32::from(post.decimals)) * post.units.mm();
+    let digit = 0.5 * 10f64.det_powi(-i32::from(post.decimals)) * post.units.mm();
     3.0 * digit * 3f64.sqrt() + 2.0 * post.arc_tolerance + 1e-6
 }
 

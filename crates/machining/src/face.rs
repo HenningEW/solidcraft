@@ -11,6 +11,7 @@ use crate::params::{Cut, FaceParams, FaceStrategy, Heights, check_leave, check_t
 use crate::path::{MAX_MOVES, Move, Toolpath};
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Most passes over one region and depth.
 const MAX_PASSES: usize = 100_000;
@@ -75,7 +76,7 @@ fn grown(region: &Region2, overrun: f64, tol: f64) -> Result<Vec<Loop2>> {
 }
 
 fn parallel_plan(region: &Region2, grown: &[Loop2], tool: &Tool, params: &FaceParams, stay_down: bool) -> Result<Plan> {
-    let (dir, normal) = (Vec2::new(params.angle.cos(), params.angle.sin()), Vec2::new(-params.angle.sin(), params.angle.cos()));
+    let (dir, normal) = (Vec2::new(params.angle.det_cos(), params.angle.det_sin()), Vec2::new(-params.angle.det_sin(), params.angle.det_cos()));
     let to_uv = |p: Vec2| (p.x * dir.x + p.y * dir.y, p.x * normal.x + p.y * normal.y);
     let from_uv = |u: f64, v: f64| Vec2::new(dir.x * u + normal.x * v, dir.y * u + normal.y * v);
     let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -114,7 +115,9 @@ fn parallel_plan(region: &Region2, grown: &[Loop2], tool: &Tool, params: &FacePa
             .collect();
         hits.sort_by(f64::total_cmp);
         let mut runs: Vec<Vec<Vec2>> = hits
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter(|c| c[1] - c[0] > 1e-9)
             .map(|c| if forward { vec![from_uv(c[0], v), from_uv(c[1], v)] } else { vec![from_uv(c[1], v), from_uv(c[0], v)] })
             .collect();

@@ -18,6 +18,7 @@ use crate::path::{MAX_MOVES, Move, Toolpath, arc_sweep};
 use crate::piece::Piece;
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Less engagement than this is not worth a visit: the rest of a wall already cut (radians, about
 /// 0.5 % of the cutter's diameter).
@@ -393,7 +394,7 @@ fn planned(
     let angle = params.angle();
     let adaptive = || {
         let p = AdaptiveParams {
-            stepover: r * (1.0 - angle.cos()),
+            stepover: r * (1.0 - angle.det_cos()),
             climb: params.climb,
             stock_to_leave: 0.0,
             stock_to_leave_axial: 0.0,
@@ -457,7 +458,7 @@ fn around(
         stock.keep(|p| field.height(p) > z + 1e-3);
         if stock.area() >= 1e-3 * r * r {
             // Loops parallel to the stock's outline, from the outside in; the planner takes what they leave in narrow places.
-            let ae = r * (1.0 - params.angle().cos());
+            let ae = r * (1.0 - params.angle().det_cos());
             // Only the first visit: what is left afterwards is for the planner for rests.
             // The walls of the parts are offset in a ground that is wide enough to leave room for the cutter.
             let wide = outside_ring(

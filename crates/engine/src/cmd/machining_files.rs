@@ -41,9 +41,10 @@ impl Library {
     pub fn read<T: DeserializeOwned + Default>(&self, cmd: &str, path: &Path) -> Result<T> {
         // A file bigger than any sensible library is refused before it is read.
         const MAX_BYTES: u64 = 8 * 1024 * 1024;
-        let text = match std::fs::metadata(path) {
-            Ok(meta) if meta.len() > MAX_BYTES => return Err(bad(cmd, format!("the {} file is too large", self.what))),
-            Ok(_) => std::fs::read_to_string(path).map_err(|e| bad(cmd, format!("cannot read {}: {e}", path.display())))?,
+        let name = path.to_str().ok_or_else(|| bad(cmd, format!("the path {} is not valid text", path.display())))?;
+        let text = match solidcraft_io::vfs::read(name, MAX_BYTES as usize) {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|e| bad(cmd, format!("cannot read {}: {e}", path.display())))?,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Err(bad(cmd, format!("the {} file is too large", self.what))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(e) => return Err(bad(cmd, format!("cannot read {}: {e}", path.display()))),
         };
@@ -54,20 +55,15 @@ impl Library {
     /// never leaves half a library (a file that Syncthing could then spread).
     pub fn write<T: Serialize>(&self, cmd: &str, path: &Path, content: &T) -> Result<()> {
         let text = serde_json::to_string_pretty(content).map_err(|e| bad(cmd, e.to_string()))?;
+        let name = path.to_str().ok_or_else(|| bad(cmd, format!("the path {} is not valid text", path.display())))?;
         if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
-            std::fs::create_dir_all(folder).map_err(|e| bad(cmd, format!("cannot make {}: {e}", folder.display())))?;
+            let folder_name = folder.to_str().ok_or_else(|| bad(cmd, format!("the path {} is not valid text", folder.display())))?;
+            solidcraft_io::vfs::create_dir_all(folder_name).map_err(|e| bad(cmd, format!("cannot make {}: {e}", folder.display())))?;
         }
-        // A file of its own for each call: writers of one library at the same moment (tests in parallel, two windows) never
-        // write, move or find missing the same temporary file.
-        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(format!(".{}-{}.tmp", std::process::id(), CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let temporary = PathBuf::from(temporary);
-        std::fs::write(&temporary, text + "\n").map_err(|e| bad(cmd, format!("cannot write {}: {e}", temporary.display())))?;
-        std::fs::rename(&temporary, path).map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            bad(cmd, format!("cannot write {}: {e}", path.display()))
-        })
+        // `vfs::write` puts the bytes in a temporary file of its own beside the file and moves it into place in one rename,
+        // so a crash or a full disk never leaves half a library (a file that Syncthing could then spread), and writers of
+        // one library at the same moment (tests in parallel, two windows) never share a temporary file.
+        solidcraft_io::vfs::write(name, (text + "\n").as_bytes()).map_err(|e| bad(cmd, format!("cannot write {}: {e}", path.display())))
     }
 }
 

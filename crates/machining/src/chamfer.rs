@@ -10,6 +10,7 @@ use crate::params::{ChamferParams, Cut, Feeds, Heights, Side};
 use crate::path::Toolpath;
 use crate::tool::{Tool, ToolKind};
 use crate::{Result, invalid};
+use cad_geom::det::DetMath;
 
 /// Where a chamfer mill goes to cut a chamfer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +44,7 @@ pub fn plan(tool: &Tool, params: &ChamferParams, edge_z: f64) -> Result<ChamferP
         return invalid("the edge height must be a finite number");
     }
     let half = half_angle(tool);
-    let tan = half.to_radians().tan();
+    let tan = half.to_radians().det_tan();
     if !(tan > 1e-6) || !tan.is_finite() {
         return invalid("the tool's tip angle does not make a chamfer");
     }

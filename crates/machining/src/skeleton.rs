@@ -12,6 +12,7 @@ use spade::{DelaunayTriangulation, Point2, Triangulation};
 
 use crate::offset::Shape;
 use crate::{CamError, Result};
+use cad_geom::det::DetMath;
 
 /// Most boundary samples of one pocket.
 const MAX_SAMPLES: usize = 40_000;
@@ -88,7 +89,7 @@ impl Skeleton {
             };
             let [a, b] = edge.vertices().map(|v| Vec2::new(v.position().x, v.position().y));
             let apart = a.dist(b);
-            let seen = 2.0 * (apart / (2.0 * nodes[i].room.min(nodes[j].room))).clamp(0.0, 1.0).asin();
+            let seen = 2.0 * (apart / (2.0 * nodes[i].room.min(nodes[j].room))).clamp(0.0, 1.0).det_asin();
             if i != j && apart > 2.2 * spacing && seen > MIN_ANGLE {
                 next[i].push(j);
                 next[j].push(i);
