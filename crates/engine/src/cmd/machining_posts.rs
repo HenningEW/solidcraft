@@ -9,21 +9,66 @@ use solidcraft_machining_js::JsPost;
 
 use super::CommandSpec;
 use crate::params::{bad, str_};
-use crate::schema::machining::{PostsListParams, PostsListResult};
+use crate::schema::machining::{PostsListParams, PostsListResult, PostsReadParams, PostsRemoveParams, PostsSaveParams};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
 const LIST: TypedContract<PostsListParams> = TypedContract::new();
+const READ: TypedContract<PostsReadParams> = TypedContract::new();
+const SAVE: TypedContract<PostsSaveParams> = TypedContract::new();
+const REMOVE: TypedContract<PostsRemoveParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("machining.posts.list", "List Posts", crate::checked!("machining.posts.list", list_cmd))
-    .icon("list")
-    .noundo()
-    .contract(&LIST)
-    .output(output_schema_for::<PostsListResult>)
-    .params(
-        "posts_dir?: folder (default `posts` in the user's settings folder) → {folder, posts: [{name, path, title, description, extension, error}]}. \
-         `name` is what machining.post takes as `post`",
-    )];
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("machining.posts.list", "List Posts", crate::checked!("machining.posts.list", list_cmd))
+        .icon("list")
+        .noundo()
+        .contract(&LIST)
+        .output(output_schema_for::<PostsListResult>)
+        .params(
+            "posts_dir?: folder (default `posts` in the user's settings folder) → {folder, posts: [{name, path, title, description, extension, error}]}. \
+             `name` is what machining.post takes as `post`",
+        ),
+    CommandSpec::new("machining.posts.read", "Read Post", crate::checked!("machining.posts.read", read_cmd))
+        .icon("list")
+        .noundo()
+        .contract(&READ)
+        .params("name; posts_dir? → {name, path, source}: the script of the post file, as it is on disk"),
+    CommandSpec::new("machining.posts.save", "Save Post", crate::checked!("machining.posts.save", save_cmd))
+        .icon("save")
+        .noundo()
+        .contract(&SAVE)
+        .params(
+            "name; source; posts_dir? → {name, path}: writes `<name>.js` (the name is letters, digits, `-`, `_`). A script that does not load as a post is refused \
+             and nothing is written; an existing file of that name is replaced",
+        ),
+    CommandSpec::new("machining.posts.remove", "Remove Post", crate::checked!("machining.posts.remove", remove_cmd))
+        .icon("delete")
+        .noundo()
+        .contract(&REMOVE)
+        .params("name; posts_dir? → {name}: deletes the post file; a post that ships with SolidCraft is not brought back"),
+];
+
+fn read_cmd(_: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.posts.read";
+    let name = str_(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?;
+    let (path, source) = native::read_source(cmd, str_(p, "posts_dir"), name)?;
+    Ok(serde_json::json!({"name": name.trim(), "path": path, "source": source}))
+}
+
+fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.posts.save";
+    let name = str_(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?;
+    let source = p.get("source").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`source` is required"))?;
+    let path = native::save(cmd, str_(p, "posts_dir"), name, source)?;
+    Ok(serde_json::json!({"name": name.trim(), "path": path}))
+}
+
+fn remove_cmd(_: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "machining.posts.remove";
+    let name = str_(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?;
+    native::remove(cmd, str_(p, "posts_dir"), name)?;
+    Ok(serde_json::json!({"name": name.trim()}))
+}
 
 fn list_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.posts.list";
@@ -271,6 +316,47 @@ mod native {
         JsPost::load(&source).map(Some).map_err(|e| bad(cmd, format!("{}: {e}", path.display())))
     }
 
+    /// The file of the post `name` in the folder; the name must be a plain key, never a path.
+    fn post_path(cmd: &str, posts_dir: Option<&str>, name: &str) -> Result<PathBuf> {
+        let name = name.trim();
+        if !valid_key(name) {
+            return Err(bad(cmd, format!("`{name}` is not a post name: use letters, digits, `-` and `_` (at most 64)")));
+        }
+        Ok(folder(cmd, posts_dir)?.join(format!("{name}.js")))
+    }
+
+    /// The path and the script of the post `name`.
+    pub(super) fn read_source(cmd: &str, posts_dir: Option<&str>, name: &str) -> Result<(String, String)> {
+        let path = post_path(cmd, posts_dir, name)?;
+        if !path.is_file() {
+            return Err(bad(cmd, format!("there is no post file {}", path.display())));
+        }
+        let source = read(cmd, &path)?;
+        Ok((path.display().to_string(), source))
+    }
+
+    /// Write the script as `<name>.js` once it loads as a post; the path written.
+    pub(super) fn save(cmd: &str, posts_dir: Option<&str>, name: &str, source: &str) -> Result<String> {
+        if source.len() as u64 > MAX_SOURCE {
+            return Err(bad(cmd, format!("the post is larger than {MAX_SOURCE} bytes")));
+        }
+        JsPost::load(source).map_err(|e| bad(cmd, format!("the script is not a post: {e}")))?;
+        let path = post_path(cmd, posts_dir, name)?;
+        if let Some(parent) = path.parent() {
+            as_text(parent).and_then(solidcraft_io::vfs::create_dir_all).map_err(|e| bad(cmd, format!("cannot make {}: {e}", parent.display())))?;
+        }
+        write_bytes(&path, source.as_bytes()).map_err(|e| bad(cmd, format!("cannot write {}: {e}", path.display())))?;
+        Ok(path.display().to_string())
+    }
+
+    pub(super) fn remove(cmd: &str, posts_dir: Option<&str>, name: &str) -> Result<()> {
+        let path = post_path(cmd, posts_dir, name)?;
+        if !path.is_file() {
+            return Err(bad(cmd, format!("there is no post file {}", path.display())));
+        }
+        as_text(&path).and_then(solidcraft_io::vfs::remove).map_err(|e| bad(cmd, format!("cannot delete {}: {e}", path.display())))
+    }
+
     pub(super) fn list(cmd: &str, posts_dir: Option<&str>) -> Result<PostsListResult> {
         let folder = folder(cmd, posts_dir)?;
         let mut files: Vec<PathBuf> = match post_files(&folder) {
@@ -318,6 +404,18 @@ mod native {
     }
 
     pub(super) fn list(cmd: &str, _: Option<&str>) -> Result<PostsListResult> {
+        Err(bad(cmd, NONE))
+    }
+
+    pub(super) fn read_source(cmd: &str, _: Option<&str>, _: &str) -> Result<(String, String)> {
+        Err(bad(cmd, NONE))
+    }
+
+    pub(super) fn save(cmd: &str, _: Option<&str>, _: &str, _: &str) -> Result<String> {
+        Err(bad(cmd, NONE))
+    }
+
+    pub(super) fn remove(cmd: &str, _: Option<&str>, _: &str) -> Result<()> {
         Err(bad(cmd, NONE))
     }
 }
@@ -373,6 +471,34 @@ mod tests {
     /// A copy of a shipped post that the user did not edit is upgraded to the newer shipped version
     /// (by the recorded hash, or by the hash of an earlier shipped version for old installs); an
     /// edited copy is left alone.
+    /// A post can be read, saved under a new name, changed and deleted; a script that is no post, or a name
+    /// that is a path, writes nothing.
+    #[test]
+    fn a_post_is_read_saved_changed_and_deleted_by_name() {
+        let mut s = Session::default();
+        let dir = std::env::temp_dir().join(format!("sc-post-lib-{}", std::process::id()));
+        let at = dir.display().to_string();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p);
+        let shipped = run(&mut s, "machining.posts.read", json!({"name": "linuxcnc", "posts_dir": concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/machining/posts")}))
+            .expect("the shipped post reads");
+        let source = shipped["source"].as_str().unwrap_or_default().to_owned();
+        assert!(!source.is_empty());
+        let saved = run(&mut s, "machining.posts.save", json!({"name": "my-copy", "source": source, "posts_dir": at})).expect("saves");
+        assert!(saved["path"].as_str().is_some_and(|p| p.ends_with("my-copy.js")));
+        let listed = run(&mut s, "machining.posts.list", json!({"posts_dir": at})).expect("lists");
+        assert_eq!(listed["posts"].as_array().map(Vec::len), Some(1));
+        let changed = format!("{source}\n// edited\n");
+        run(&mut s, "machining.posts.save", json!({"name": "my-copy", "source": changed, "posts_dir": at})).expect("replaces");
+        let back = run(&mut s, "machining.posts.read", json!({"name": "my-copy", "posts_dir": at})).expect("reads");
+        assert_eq!(back["source"].as_str(), Some(changed.as_str()));
+        assert!(run(&mut s, "machining.posts.save", json!({"name": "broken", "source": "this is not a post {", "posts_dir": at})).is_err());
+        assert!(run(&mut s, "machining.posts.save", json!({"name": "../evil", "source": source, "posts_dir": at})).is_err());
+        assert!(run(&mut s, "machining.posts.read", json!({"name": "broken", "posts_dir": at})).is_err(), "nothing was written for the refused script");
+        run(&mut s, "machining.posts.remove", json!({"name": "my-copy", "posts_dir": at})).expect("deletes");
+        assert!(run(&mut s, "machining.posts.remove", json!({"name": "my-copy", "posts_dir": at})).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_unmodified_shipped_post_is_upgraded_and_an_edited_one_is_not() {
         let dir = std::env::temp_dir().join(format!("sc-posts-up-{}", std::process::id()));

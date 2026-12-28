@@ -50,6 +50,22 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Open the tool library in the app. Headless callers use machining.library.list, machining.library.save_tool and machining.library.remove_tool"
     ),
     ui_button!(
+        "ui.manufacture.holders",
+        "Holders",
+        "CAM MILLING",
+        "TOOLS",
+        "cam_holder_library",
+        "Open the holder library in the app: the chucks, collets and vises, each editable; a setup picks one and keeps a copy. Headless callers use machining.holders.list, machining.holders.save and machining.holders.remove"
+    ),
+    ui_button!(
+        "ui.manufacture.posts",
+        "Post Library",
+        "CAM MILLING",
+        "TOOLS",
+        "cam_post_library",
+        "Open the post library in the app: the post files, each editable. Headless callers use machining.posts.list, machining.posts.read, machining.posts.save and machining.posts.remove"
+    ),
+    ui_button!(
         "ui.manufacture.materials",
         "Workpiece Materials",
         "CAM MILLING",

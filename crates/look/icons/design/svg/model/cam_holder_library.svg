@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Cam holder library</title>
+  <path d="M56 32A24 24 0 1 0 8 32A24 24 0 1 0 56 32Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37.00 40.00L27.00 40.00L27.00 53.00L37.00 53.00Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.57 32.33L27.57 23.67L16.31 17.17L11.31 25.83Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36.43 23.67L41.43 32.33L52.69 25.83L47.69 17.17Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M38 32A6 6 0 1 0 26 32A6 6 0 1 0 38 32Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

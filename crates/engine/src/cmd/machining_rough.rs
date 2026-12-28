@@ -282,7 +282,16 @@ pub(super) fn build(
         for q in picked.iter().flat_map(|r| r.outer.polyline(0.05)) {
             (lo, hi) = (Vec2::new(lo.x.min(q.x), lo.y.min(q.y)), Vec2::new(hi.x.max(q.x), hi.y.max(q.y)));
         }
-        Field::new(Vec3::new(lo.x, lo.y, floor - 1.0), Vec3::new(hi.x, hi.y, heights.top), tool.radius()).map_err(text)?
+        // The raw material limits it: where the setup has stock, nothing above its top or beside it is material.
+        let mut top = heights.top;
+        if let Some((slo, shi)) = stock {
+            (lo, hi) = (Vec2::new(lo.x.max(slo[0]), lo.y.max(slo[1])), Vec2::new(hi.x.min(shi[0]), hi.y.min(shi[1])));
+            top = top.min(shi[2]);
+            if hi.x <= lo.x || hi.y <= lo.y || top <= floor {
+                return Err("the stock lies outside what this operation cuts: there is no material to rough".into());
+            }
+        }
+        Field::new(Vec3::new(lo.x, lo.y, floor - 1.0), Vec3::new(hi.x, hi.y, top), tool.radius()).map_err(text)?
     };
     done.cut(&mut field, !(p.rest || model))?;
 
@@ -797,6 +806,40 @@ mod tests {
         run(&mut s, "machining.op.rough", op("ramp"));
         let text = s.doc.to_json();
         assert!(text.contains("\"rough\"") && text.contains("\"ramp\""));
+    }
+
+    /// A picked pocket is cut only where the setup's stock is: with stock reaching up to 12 mm (8 mm below the part's top,
+    /// the work zero 20 mm up) no feed move runs above the stock's top, where there is only air.
+    #[test]
+    fn a_picked_pocket_is_not_cut_in_the_air_above_the_stock() {
+        let mut s = part();
+        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [-2, -2, 0], "max": [62, 42, 12]}}));
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "stock_top",
+                   "clearance_from": "stock_top", "stepdown": "3 mm", "entry": "auto", "max_deflection": 1.0}),
+        );
+        let setup = &s.doc.machining.setups[0];
+        let frame = work_frame(setup).unwrap();
+        let (_, hi) = stock_local(setup, &frame).unwrap();
+        assert!((hi[2] + 8.0).abs() < 1e-9, "the stock top is 8 mm under the work zero: {hi:?}");
+        let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
+        let tool = s.doc.machining.tool(*tool).unwrap();
+        let made = build(&s, setup, geometry, params, cut, tool, &Done::default()).unwrap();
+        let mut at = Vec3::new(0.0, 0.0, f64::INFINITY);
+        let mut in_air = 0;
+        for m in &made.path.moves {
+            if let Some(to) = m.target() {
+                if matches!(m, solidcraft_machining::Move::Feed { .. }) && at.z > hi[2] + 0.1 && to.z > hi[2] + 0.1 {
+                    in_air += 1;
+                }
+                at = to;
+            }
+        }
+        assert!(!made.path.moves.is_empty());
+        assert_eq!(in_air, 0, "feed moves above the stock's top, in air");
     }
 
     #[test]

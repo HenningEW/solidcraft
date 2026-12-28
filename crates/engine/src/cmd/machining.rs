@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          (the third axis follows right-handed; the reply's `orientation.axes` has the resolved axes; stock is then in work coordinates relative to the zero, made around the model from stock_spec unless given); \
          work_origin?: [x,y,z] mm part zero in the model (default [0,0,0]); \
          stock?: {min:[x,y,z], max:[x,y,z]}; \
-         workholding?: {kind?: chuck|collet|center|vise|other (default chuck), end?: min|max (the held end of the stock along work Z, default min), length (mm held), diameter (mm, the holder's outer diameter), body_length? (mm behind the stock end, default 0)}, or null for none; kept when omitted (see machining.turn.profile); \
+         workholding?: {depth? (a vise: the footprint is diameter × depth, mm), kind?: chuck|collet|center|vise|other (default chuck), end?: min|max (the held end of the stock along work Z, default min), length (mm held), diameter (mm, the holder's outer diameter), body_length? (mm behind the stock end, default 0)}, or null for none; kept when omitted (see machining.turn.profile); \
          material?: workpiece material by id or name in the material library (machining.materials.list), or a whole material {id, name, …}; null = the design's material of the setup's bodies (default); \
          hardness?: Brinell HB, 10…1000, null = the usual one of the material (default); delete?: bool \
          → the setup; its `workpiece` says which material counts, from where, and the hardness's factor for the cutting speed",
@@ -1640,9 +1640,10 @@ fn stock_around_model(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Optio
     let (lo, hi) = part_box(s, setup, frame)?;
     use solidcraft_doc::machining::{CamStock, StockOffsetMode};
     match &setup.stock_spec {
-        CamStock::Box { width, depth, height } => {
-            let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
-            Some(StockBox { min: [cx - width / 2.0, cy - depth / 2.0, lo[2]], max: [cx + width / 2.0, cy + depth / 2.0, lo[2] + height] })
+        CamStock::Box { width, depth, height, offset } => {
+            let (cx, cy) = ((lo[0] + hi[0]) / 2.0 + offset[0], (lo[1] + hi[1]) / 2.0 + offset[1]);
+            let z = lo[2] + offset[2];
+            Some(StockBox { min: [cx - width / 2.0, cy - depth / 2.0, z], max: [cx + width / 2.0, cy + depth / 2.0, z + height] })
         }
         CamStock::RelativeBox { mode, side_offset, top_offset, bottom_offset, .. } => {
             let (side, top, bottom) = match mode {

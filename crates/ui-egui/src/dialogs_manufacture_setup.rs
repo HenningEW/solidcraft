@@ -39,6 +39,10 @@ const WORKHOLDING: usize = 3;
 /// tube of fixed size, a cylinder around the model.
 const STOCK_AROUND: usize = 0;
 const STOCK_FIXED: usize = 1;
+/// The index of the vise among the holder kinds (`HOLD_KINDS`).
+const HOLD_VISE: usize = 3;
+/// The index of the chuck among the holder kinds (`HOLD_KINDS`).
+const HOLD_CHUCK: usize = 0;
 const STOCK_CYLINDER: usize = 2;
 const STOCK_TUBE: usize = 3;
 const STOCK_ROUND: usize = 4;
@@ -87,6 +91,10 @@ pub struct Setup {
     pub width: String,
     pub depth: String,
     pub height: String,
+    /// Fixed box: where it lies against the part, in work X, Y and Z.
+    pub stock_dx: String,
+    pub stock_dy: String,
+    pub stock_dz: String,
     /// Cylinder and tube: the outer diameter, the bore (tube) and the length along the work Z axis.
     pub diameter: String,
     pub bore: String,
@@ -102,6 +110,16 @@ pub struct Setup {
     pub hold_end: usize,
     pub hold_length: String,
     pub hold_diameter: String,
+    /// A vise's depth (its footprint is rectangular); unused for a round holder.
+    pub hold_depth: String,
+    /// A chuck's number of jaws; empty when not stated.
+    pub hold_jaws: String,
+    /// The holder library entry picked (0: none) and the one whose values were last copied in.
+    pub hold_pick: usize,
+    pub hold_picked: usize,
+    /// One jaw's width (across) and height (radial); 0 mm when not stated.
+    pub hold_jaw_width: String,
+    pub hold_jaw_height: String,
     pub hold_body: String,
     pub program: String,
     pub comment: String,
@@ -245,6 +263,40 @@ impl Setup {
         Some((least, most))
     }
 
+    /// Copy a holder library entry's description into the holder fields; the setup keeps the copy.
+    fn take_holder(&mut self, hold: &Value) {
+        let text = |key: &str| hold[key].as_f64().map_or_else(|| "0 mm".to_owned(), mm);
+        self.hold = true;
+        self.hold_kind = HOLD_KINDS.iter().position(|k| hold["kind"].as_str() == Some(k)).unwrap_or(HOLD_CHUCK);
+        self.hold_end = usize::from(hold["end"].as_str() == Some("max"));
+        (self.hold_length, self.hold_diameter, self.hold_body) = (text("length"), text("diameter"), text("body_length"));
+        (self.hold_jaw_width, self.hold_jaw_height) = (text("jaw_width"), text("jaw_height"));
+        if hold["depth"].as_f64().is_some_and(|d| d > 0.0) {
+            self.hold_depth = text("depth");
+        }
+        self.hold_jaws = hold["jaws"].as_u64().filter(|n| *n > 0).map_or_else(String::new, |n| n.to_string());
+    }
+
+    /// The chuck's number of jaws: 0 when the field is empty, else a whole number from 2 to 12.
+    fn jaws(&self, app: &SolveApp) -> Result<u8, String> {
+        let text = self.hold_jaws.trim();
+        if text.is_empty() {
+            return Ok(0);
+        }
+        text.parse::<u8>()
+            .ok()
+            .filter(|n| (2..=solidcraft_machining::workholding::MOST_JAWS).contains(n))
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id("manufacture.hold_jaws")).to_owned())
+    }
+
+    /// A length that may be negative (a shift along an axis), in mm.
+    fn signed(&self, app: &SolveApp, text: &str, key: &str) -> Result<f64, String> {
+        crate::length_input::eval(&app.session.doc, &crate::dialogs_manufacture::decimal(text), ValueKind::Length)
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| tr!(app, "manufacture.needs_number", what = app.tr_by_id(key)).to_owned())
+    }
+
     /// A length the window holds as an expression (a parameter, a unit, a sum), in mm; `positive`
     /// asks for more than 0, else 0 is allowed.
     fn value(&self, app: &SolveApp, text: &str, key: &str, positive: bool) -> Result<f64, String> {
@@ -276,7 +328,13 @@ impl Setup {
                     value(&self.depth, "manufacture.stock_depth", true)?,
                     value(&self.height, "manufacture.stock_height", true)?,
                 );
-                Ok(([cx - w / 2.0, cy - d / 2.0, lo[2]], [cx + w / 2.0, cy + d / 2.0, lo[2] + h]))
+                let (dx, dy, dz) = (
+                    self.signed(app, &self.stock_dx, "manufacture.stock_offset_x")?,
+                    self.signed(app, &self.stock_dy, "manufacture.stock_offset_y")?,
+                    self.signed(app, &self.stock_dz, "manufacture.stock_offset_z")?,
+                );
+                let (cx, cy, z) = (cx + dx, cy + dy, lo[2] + dz);
+                Ok(([cx - w / 2.0, cy - d / 2.0, z], [cx + w / 2.0, cy + d / 2.0, z + h]))
             }
             STOCK_CYLINDER | STOCK_TUBE => {
                 let (d, h) = (value(&self.diameter, "manufacture.stock_diameter", true)?, value(&self.length, "manufacture.stock_length", true)?);
@@ -309,7 +367,9 @@ impl Setup {
             }
             STOCK_FIXED => {
                 json!({"kind": "box", "width": value(&self.width, "manufacture.stock_width", true)?, "depth": value(&self.depth, "manufacture.stock_depth", true)?,
-                                  "height": value(&self.height, "manufacture.stock_height", true)?})
+                                  "height": value(&self.height, "manufacture.stock_height", true)?,
+                                  "offset": [self.signed(app, &self.stock_dx, "manufacture.stock_offset_x")?, self.signed(app, &self.stock_dy, "manufacture.stock_offset_y")?,
+                                             self.signed(app, &self.stock_dz, "manufacture.stock_offset_z")?]})
             }
             STOCK_CYLINDER => {
                 json!({"kind": "cylinder", "diameter": value(&self.diameter, "manufacture.stock_diameter", true)?, "height": value(&self.length, "manufacture.stock_length", true)?})
@@ -323,6 +383,11 @@ impl Setup {
         })
     }
 
+    /// The holder the window describes, or `None` for none or values that do not hold yet.
+    fn holder(&self, app: &SolveApp) -> Option<solidcraft_machining::workholding::Workholding> {
+        serde_json::from_value(self.workholding(app).ok()?).ok()
+    }
+
     /// The holder as `machining.setup`'s `workholding` takes it: `null` for none.
     fn workholding(&self, app: &SolveApp) -> Result<Value, String> {
         if !self.hold {
@@ -332,7 +397,11 @@ impl Setup {
             "kind": HOLD_KINDS.get(self.hold_kind).copied().unwrap_or("chuck"),
             "end": HOLD_ENDS.get(self.hold_end).copied().unwrap_or("min"),
             "length": self.value(app, &self.hold_length, "manufacture.hold_length", true)?,
-            "diameter": self.value(app, &self.hold_diameter, "manufacture.hold_diameter", true)?,
+            "diameter": self.value(app, &self.hold_diameter, if self.hold_kind == HOLD_VISE { "manufacture.hold_width" } else { "manufacture.hold_diameter" }, true)?,
+            "jaws": if self.hold_kind == HOLD_CHUCK { self.jaws(app)? } else { 0 },
+            "jaw_width": if self.hold_kind == HOLD_CHUCK { self.value(app, &self.hold_jaw_width, "manufacture.hold_jaw_width", false)? } else { 0.0 },
+            "jaw_height": if self.hold_kind == HOLD_CHUCK { self.value(app, &self.hold_jaw_height, "manufacture.hold_jaw_height", false)? } else { 0.0 },
+            "depth": if self.hold_kind == HOLD_VISE { self.value(app, &self.hold_depth, "manufacture.hold_depth", true)? } else { 0.0 },
             "body_length": self.value(app, &self.hold_body, "manufacture.hold_body", false)?,
         }))
     }
@@ -369,6 +438,11 @@ impl Setup {
 /// numbers (the view then shows the stored stock).
 pub(crate) fn stock_of_window(app: &SolveApp, c: &Setup, inputs: &[SelInput]) -> Option<Bounds> {
     c.stock(app, inputs).ok()
+}
+
+/// The holder the open window describes, for the 3D view; `None` without one or while its values are not numbers.
+pub(crate) fn holder_of_window(app: &SolveApp, c: &Setup) -> Option<solidcraft_machining::workholding::Workholding> {
+    c.holder(app)
 }
 
 /// The picked work frame the open window describes (zero, X, Y, Z axes), for the 3D view; `None`
@@ -423,6 +497,9 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         width: mm(size(0) + 2.0),
         depth: mm(size(1) + 2.0),
         height: mm(size(2) + 1.0),
+        stock_dx: "0 mm".into(),
+        stock_dy: "0 mm".into(),
+        stock_dz: "0 mm".into(),
         diameter: mm(((size(0) * size(0) + size(1) * size(1)).sqrt() + 2.0).ceil()),
         bore: "0 mm".into(),
         length: mm(size(2) + 1.0),
@@ -434,6 +511,12 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
         hold_end: 0,
         hold_length: "20 mm".into(),
         hold_diameter: "100 mm".into(),
+        hold_depth: "100 mm".into(),
+        hold_jaws: "3".into(),
+        hold_pick: 0,
+        hold_picked: 0,
+        hold_jaw_width: "0 mm".into(),
+        hold_jaw_height: "0 mm".into(),
         hold_body: "0 mm".into(),
         program: "1001".into(),
         comment: String::new(),
@@ -487,9 +570,10 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
             CamStock::RelativeBox { side_offset, top_offset, bottom_offset, .. } => {
                 (c.side, c.top, c.bottom) = (mm(*side_offset), mm(*top_offset), mm(*bottom_offset));
             }
-            CamStock::Box { width, depth, height } => {
+            CamStock::Box { width, depth, height, offset } => {
                 c.stock_mode = STOCK_FIXED;
                 (c.width, c.depth, c.height) = (mm(*width), mm(*depth), mm(*height));
+                (c.stock_dx, c.stock_dy, c.stock_dz) = (mm(offset[0]), mm(offset[1]), mm(offset[2]));
             }
             CamStock::Cylinder { diameter, height } => {
                 c.stock_mode = STOCK_CYLINDER;
@@ -517,6 +601,11 @@ pub fn open_setup(app: &SolveApp, name: Option<&str>) -> Result<(Kind, Vec<SelIn
             };
             c.hold_end = usize::from(hold.end == HoldEnd::Max);
             (c.hold_length, c.hold_diameter, c.hold_body) = (mm(hold.length), mm(hold.diameter), mm(hold.body_length));
+            if hold.depth > 0.0 {
+                c.hold_depth = mm(hold.depth);
+            }
+            (c.hold_jaw_width, c.hold_jaw_height) = (mm(hold.jaw_width), mm(hold.jaw_height));
+            c.hold_jaws = if hold.jaws > 0 { hold.jaws.to_string() } else { String::new() };
         }
         c.program = setup.post_opts.program_name.clone();
         c.comment = setup.post_opts.program_comment.clone();
@@ -729,6 +818,9 @@ fn stock_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup, inputs: &
             fields.push(Field::expr("manufacture_stock_width", tr!(app, "manufacture.stock_width"), &mut c.width, ""));
             fields.push(Field::expr("manufacture_stock_depth", tr!(app, "manufacture.stock_depth"), &mut c.depth, ""));
             fields.push(Field::expr("manufacture_stock_height", tr!(app, "manufacture.stock_height"), &mut c.height, ""));
+            fields.push(Field::expr("manufacture_stock_offset_x", tr!(app, "manufacture.stock_offset_x"), &mut c.stock_dx, ""));
+            fields.push(Field::expr("manufacture_stock_offset_y", tr!(app, "manufacture.stock_offset_y"), &mut c.stock_dy, ""));
+            fields.push(Field::expr("manufacture_stock_offset_z", tr!(app, "manufacture.stock_offset_z"), &mut c.stock_dz, ""));
             fields.push(Field::hint("manufacture_stock_fixed_hint", tr!(app, "manufacture.stock_fixed_hint")));
         }
         STOCK_CYLINDER | STOCK_TUBE => {
@@ -764,19 +856,55 @@ fn workholding_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Setup) -> 
         tr!(app, "manufacture.hold_other"),
     ];
     let ends = [tr!(app, "manufacture.hold_end_min"), tr!(app, "manufacture.hold_end_max")];
+    // A holder picked from the library is copied into the fields first; the setup keeps the copy.
+    if c.hold && c.hold_pick != c.hold_picked {
+        c.hold_picked = c.hold_pick;
+        if let Some(entry) = c.hold_pick.checked_sub(1).and_then(|i| app.manufacture.holders.get(i)) {
+            let hold = entry["hold"].clone();
+            c.take_holder(&hold);
+        }
+    }
     let on = c.hold;
+    let vise = c.hold_kind == HOLD_VISE;
+    let chuck = c.hold_kind == HOLD_CHUCK;
     let mut fields = vec![Field::toggle("manufacture_hold_on", tr!(app, "manufacture.hold_on"), &mut c.hold)];
+    let library: Vec<String> = app.manufacture.holders.iter().filter_map(|h| h["name"].as_str().map(str::to_owned)).collect();
+    let mut library_names = vec![tr!(app, "manufacture.hold_library_none")];
+    library_names.extend(library.iter().map(String::as_str));
     if on {
+        if !library.is_empty() {
+            fields.push(Field::choice("manufacture_hold_library", tr!(app, "manufacture.hold_library"), &mut c.hold_pick, &library_names));
+        }
         fields.push(Field::choice("manufacture_hold_kind", tr!(app, "manufacture.hold_kind"), &mut c.hold_kind, &kinds));
         fields.push(Field::choice("manufacture_hold_end", tr!(app, "manufacture.hold_end"), &mut c.hold_end, &ends));
         fields.push(
             Field::expr("manufacture_hold_length", tr!(app, "manufacture.hold_length"), &mut c.hold_length, "")
                 .with_help(tr!(app, "manufacture.hold_length_help")),
         );
-        fields.push(
-            Field::expr("manufacture_hold_diameter", tr!(app, "manufacture.hold_diameter"), &mut c.hold_diameter, "")
-                .with_help(tr!(app, "manufacture.hold_diameter_help")),
-        );
+        // A vise is rectangular: its footprint is a width across the jaws and a depth, not a diameter.
+        if vise {
+            fields.push(
+                Field::expr("manufacture_hold_width", tr!(app, "manufacture.hold_width"), &mut c.hold_diameter, "")
+                    .with_help(tr!(app, "manufacture.hold_width_help")),
+            );
+            fields.push(Field::expr("manufacture_hold_depth", tr!(app, "manufacture.hold_depth"), &mut c.hold_depth, ""));
+        } else {
+            fields.push(
+                Field::expr("manufacture_hold_diameter", tr!(app, "manufacture.hold_diameter"), &mut c.hold_diameter, "")
+                    .with_help(tr!(app, "manufacture.hold_diameter_help")),
+            );
+        }
+        if chuck {
+            fields.push(
+                Field::expr("manufacture_hold_jaws", tr!(app, "manufacture.hold_jaws"), &mut c.hold_jaws, "")
+                    .with_help(tr!(app, "manufacture.hold_jaws_help")),
+            );
+            fields.push(
+                Field::expr("manufacture_hold_jaw_width", tr!(app, "manufacture.hold_jaw_width"), &mut c.hold_jaw_width, "")
+                    .with_help(tr!(app, "manufacture.hold_jaw_size_help")),
+            );
+            fields.push(Field::expr("manufacture_hold_jaw_height", tr!(app, "manufacture.hold_jaw_height"), &mut c.hold_jaw_height, ""));
+        }
         fields.push(
             Field::expr("manufacture_hold_body", tr!(app, "manufacture.hold_body"), &mut c.hold_body, "")
                 .with_help(tr!(app, "manufacture.hold_body_help")),
@@ -1189,7 +1317,7 @@ mod tests {
         let setup = store(&mut h, &c, &inputs);
         assert_eq!(
             setup.workholding,
-            Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, body_length: 0.0 })
+            Some(Workholding { kind: HoldKind::Collet, end: HoldEnd::Max, length: 15.0, diameter: 60.0, depth: 0.0, jaws: 0, jaw_width: 0.0, jaw_height: 0.0, body_length: 0.0 })
         );
         let reopened = setup_window(open(&h.app).unwrap().0);
         assert_eq!((reopened.hold, reopened.hold_kind, reopened.hold_end), (true, 1, 1));

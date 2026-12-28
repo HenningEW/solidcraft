@@ -148,7 +148,9 @@ impl TurnView {
 fn wanted(app: &SolveApp) -> Option<String> {
     let setup = crate::manufacture::previewed_setup(app)?;
     let round = matches!(setup.stock_spec, CamStock::Cylinder { .. } | CamStock::Tube { .. } | CamStock::RelativeCylinder { .. });
-    (round || setup.workholding.is_some() || setup.operations.iter().any(|op| op.is_turning())).then(|| setup.name.clone())
+    // A vise is not round: it is drawn as a box round the stock, never as the revolved holder of a lathe.
+    let held_round = setup.workholding.is_some_and(|h| h.kind != solidcraft_machining::workholding::HoldKind::Vise);
+    (round || held_round || setup.operations.iter().any(|op| op.is_turning())).then(|| setup.name.clone())
 }
 
 /// Whether the previewed setup has round stock (and no setup window shows its box): the half section stands for it.

@@ -1,0 +1,26 @@
+{
+  "en": {
+    "Holders": "Holders",
+    "cmd.ui_manufacture_holders": "Holder Library",
+    "manufacture.hold_library": "From library",
+    "manufacture.hold_library_none": "None",
+    "manufacture.holders.add": "New Holder",
+    "manufacture.holders.change": "Edit Holder",
+    "manufacture.holders.col_kind": "Kind",
+    "manufacture.holders.col_size": "Size",
+    "manufacture.holders.empty": "There are no holders in the library yet",
+    "manufacture.holders.saved": "Holder saved"
+  },
+  "de": {
+    "Holders": "Spannmittel",
+    "cmd.ui_manufacture_holders": "Spannmittel",
+    "manufacture.hold_library": "Aus Bibliothek",
+    "manufacture.hold_library_none": "Keines",
+    "manufacture.holders.add": "Neues Spannmittel",
+    "manufacture.holders.change": "Spannmittel bearbeiten",
+    "manufacture.holders.col_kind": "Art",
+    "manufacture.holders.col_size": "Größe",
+    "manufacture.holders.empty": "Die Bibliothek enthält noch keine Spannmittel",
+    "manufacture.holders.saved": "Spannmittel gespeichert"
+  }
+}

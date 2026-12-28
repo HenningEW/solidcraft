@@ -386,6 +386,10 @@ pub(crate) fn toggle(app: &mut SolveApp) {
         return;
     }
     let mut window = Window { path: String::new(), selected: None, message: None, editor: None };
+    // The editor offers the posts of the folder; they are read here, not only when the output window opens.
+    if let Err(error) = super::manufacture_output::refresh_posts(app) {
+        window.message = Some((error, true));
+    }
     match refresh(app) {
         Ok(path) => window.path = path,
         Err(error) => window.message = Some((error, true)),
@@ -625,18 +629,26 @@ fn general_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, posts: &[Strin
     ui_kit::choice_row(ui, tr!(app, "manufacture.post_label"), "manufacture_machine_post", &mut chosen, &names);
     d.post = if chosen == 0 { String::new() } else { posts.get(chosen - 1).cloned().unwrap_or_default() };
     let t = &mut d.technologies;
-    ui_kit::row(ui, tr!(app, "manufacture.machines.technologies"), |ui| {
-        ui.vertical(|ui| {
-            for (label, on) in [
-                (tr!(app, "manufacture.machines.tech_milling"), &mut t.milling),
-                (tr!(app, "manufacture.machines.tech_turning"), &mut t.turning),
-                (tr!(app, "manufacture.machines.tech_cutting"), &mut t.cutting),
-                (tr!(app, "manufacture.machines.tech_printing"), &mut t.printing),
-            ] {
-                ui_kit::checkbox(ui, label, on);
-            }
+    check_rows(
+        ui,
+        tr!(app, "manufacture.machines.technologies"),
+        [
+            (tr!(app, "manufacture.machines.tech_milling"), &mut t.milling),
+            (tr!(app, "manufacture.machines.tech_turning"), &mut t.turning),
+            (tr!(app, "manufacture.machines.tech_cutting"), &mut t.cutting),
+            (tr!(app, "manufacture.machines.tech_printing"), &mut t.printing),
+        ],
+    );
+}
+
+/// One row per checkbox, the first with the label: a row is one line high, so checkboxes stacked inside one
+/// row were cut off after the first.
+fn check_rows<'a>(ui: &mut egui::Ui, label: &str, items: impl IntoIterator<Item = (&'a str, &'a mut bool)>) {
+    for (i, (text, on)) in items.into_iter().enumerate() {
+        ui_kit::row(ui, if i == 0 { label } else { "" }, |ui| {
+            ui_kit::checkbox(ui, text, on);
         });
-    });
+    }
 }
 
 fn axes_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft) {
@@ -663,13 +675,11 @@ fn tilt_rows(app: &SolveApp, ui: &mut egui::Ui, r: &mut TiltDraft) {
     ui.separator();
     ui.strong(tr!(app, "manufacture.machines.rotary"));
     ui.weak(tr!(app, "manufacture.machines.rotary_help"));
-    ui_kit::row(ui, tr!(app, "manufacture.machines.rotary_abilities"), |ui| {
-        ui.vertical(|ui| {
-            for ((_, label), on) in TILT_FLAGS.iter().zip(r.flags.iter_mut()) {
-                ui_kit::checkbox(ui, app.tr_by_id(label), on);
-            }
-        });
-    });
+    check_rows(
+        ui,
+        tr!(app, "manufacture.machines.rotary_abilities"),
+        TILT_FLAGS.iter().zip(r.flags.iter_mut()).map(|((_, label), on)| (app.tr_by_id(label), on)),
+    );
     if !r.any() {
         return;
     }
@@ -729,13 +739,11 @@ fn lathe_rows(app: &SolveApp, ui: &mut egui::Ui, l: &mut LatheDraft) {
     ui.separator();
     ui.strong(tr!(app, "manufacture.machines.lathe"));
     ui.weak(tr!(app, "manufacture.machines.lathe_help"));
-    ui_kit::row(ui, tr!(app, "manufacture.machines.lathe_abilities"), |ui| {
-        ui.vertical(|ui| {
-            for ((_, label), on) in LATHE_FLAGS.iter().zip(l.flags.iter_mut()) {
-                ui_kit::checkbox(ui, app.tr_by_id(label), on);
-            }
-        });
-    });
+    check_rows(
+        ui,
+        tr!(app, "manufacture.machines.lathe_abilities"),
+        LATHE_FLAGS.iter().zip(l.flags.iter_mut()).map(|((_, label), on)| (app.tr_by_id(label), on)),
+    );
     ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_turrets"), &mut l.turrets, "");
     ui_kit::text_row(ui, tr!(app, "manufacture.machines.lathe_stations"), &mut l.stations, "");
     // The flags are in the order of LATHE_FLAGS: counter spindle (3), constant surface speed (5).

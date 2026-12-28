@@ -56,6 +56,41 @@ pub struct PostsListParams {
     pub posts_dir: Option<String>,
 }
 
+/// Read the script of one post.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PostsReadParams {
+    /// The post's name, as `machining.posts.list` gives it (the file name without `.js`).
+    pub name: String,
+    /// The folder the post is in. Default: `posts` in the user's settings folder.
+    #[serde(default)]
+    pub posts_dir: Option<String>,
+}
+
+/// Write the script of a post: a new one, or the new text of an existing one.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PostsSaveParams {
+    /// The post's name: letters, digits, `-` and `_`; the file is `<name>.js`.
+    pub name: String,
+    /// The post script. It must load as a post; a script that does not is refused and no file is written.
+    pub source: String,
+    /// The folder to write to. Default: `posts` in the user's settings folder.
+    #[serde(default)]
+    pub posts_dir: Option<String>,
+}
+
+/// Delete a post file.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct PostsRemoveParams {
+    /// The post's name.
+    pub name: String,
+    /// The folder the post is in. Default: `posts` in the user's settings folder.
+    #[serde(default)]
+    pub posts_dir: Option<String>,
+}
+
 /// One post file.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PostEntry {
@@ -512,6 +547,54 @@ pub struct MaterialsResult {
     pub path: String,
     /// Each with id, name, aliases, group, hardness, kc1, mc, range and notes.
     pub materials: Vec<serde_json::Value>,
+}
+
+/// The holders in the holder library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HoldersListParams {
+    /// A holder library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Add a holder to the library, or replace the one with the same id.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HoldersSaveParams {
+    /// A holder library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The holder's key (letters, digits, `.`, `-`, `_`). Default: made from the name.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    /// Remarks: what it is for, where its sizes come from.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The holder as a setup's `workholding` takes it: `kind`, `end`, `length`, `diameter` (a vise: its width), `depth`, `jaws`,
+    /// `jaw_width`, `jaw_height` and `body_length`.
+    pub hold: serde_json::Value,
+}
+
+/// Take a holder out of the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct HoldersRemoveParams {
+    /// A holder library file (`.json`). Default: the per-user library.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The holder's id.
+    pub id: String,
+}
+
+/// The holders in the library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HoldersResult {
+    /// The library file read or written.
+    pub path: String,
+    /// Each with id, name, notes and hold.
+    pub holders: Vec<serde_json::Value>,
 }
 
 /// Add a tool to the library, or replace the one with the same number.

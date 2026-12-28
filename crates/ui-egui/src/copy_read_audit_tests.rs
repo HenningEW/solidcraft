@@ -92,6 +92,7 @@ const ON_THE_WINDOW: &[(&str, &str)] = &[
     ("library.entry.list", "lists a library"),
     ("library.inspect", "reads a library"),
     ("library.places.list", "lists the library places"),
+    ("machining.holders.list", "lists the holder library file in the user's folder, nothing computed"),
     ("machining.library.list", "lists the tool library file in the user's folder, nothing computed"),
     ("machining.list", "lists the CAM records and the post files of the user's folder, nothing computed"),
     ("machining.machines.list", "lists the machine library file in the user's folder, nothing computed"),

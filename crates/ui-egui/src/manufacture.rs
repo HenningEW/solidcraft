@@ -59,6 +59,12 @@ pub struct State {
     pub(crate) materials_window: Option<crate::manufacture_materials::Window>,
     /// The post files of the posts folder, as `machining.posts.list` gave them.
     pub(crate) posts: Vec<Value>,
+    /// The post library window, while it is open.
+    pub(crate) posts_window: Option<crate::manufacture_posts::Window>,
+    /// The holders of the holder library file when a window that offers them was last opened.
+    pub(crate) holders: Vec<Value>,
+    /// The holder library window, while it is open.
+    pub(crate) holders_window: Option<crate::manufacture_holders::Window>,
     /// The toolpaths being planned off the window thread, while they are.
     pub(crate) planning: Option<Planning>,
     /// The simulation of a setup's toolpaths, while it is on.
@@ -234,6 +240,7 @@ fn open_setup_named(app: &mut SolveApp, name: Option<&str>) {
     // A machine list that cannot be read only leaves the machines out.
     let _ = crate::manufacture_machines::refresh(app);
     let _ = crate::manufacture_materials::refresh(app);
+    let _ = crate::manufacture_holders::refresh(app);
     match crate::dialogs_manufacture_setup::open_setup(app, name) {
         Ok((kind, inputs)) => {
             app.dialog = Some(crate::dialogs::Dialog::new(kind, inputs));
@@ -310,6 +317,8 @@ pub(crate) fn run_button(app: &mut SolveApp, id: &str) -> bool {
         "machines" => crate::manufacture_machines::toggle(app),
         "tool_library" => crate::manufacture_library::toggle(app),
         "materials" => crate::manufacture_materials::toggle(app),
+        "posts" => crate::manufacture_posts::toggle(app),
+        "holders" => crate::manufacture_holders::toggle(app),
         // An operation's window offers the library's tools beside the design's: read the library
         // now, and let the normal start open the window.
         "op.rough" | "op.face" | "op.contour" | "op.pocket" | "op.adaptive" | "op.drill" | "op.tap" | "op.chamfer" | "op.thread" | "op.turn_face"
@@ -334,6 +343,8 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_library::show(app, ui.ctx());
     crate::manufacture_machines::show(app, ui.ctx());
     crate::manufacture_materials::show(app, ui.ctx());
+    crate::manufacture_posts::show(app, ui.ctx());
+    crate::manufacture_holders::show(app, ui.ctx());
     crate::manufacture_sim::bar(app, ui.ctx());
 }
 
@@ -433,6 +444,7 @@ pub(crate) fn draw_zero(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
 /// pick, no hover, not cut by a section). The box is grown by a hair so a stock face that lies on
 /// a part face (offset 0) does not fight it for depth.
 pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    draw_jaws(sc, app);
     // The simulation's material takes the stock's place.
     if crate::manufacture_sim::material_replaces_stock(app) {
         return;
@@ -442,6 +454,7 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
         return;
     }
     let Some((lo, hi)) = stock_preview(app) else { return };
+    let (stock_lo, stock_hi) = (lo, hi);
     let diagonal = (0..3).map(|i| (hi[i] - lo[i]).det_powi(2)).sum::<f64>().sqrt();
     let grow = (diagonal * 1.0e-3).max(0.01);
     let (lo, hi) = (lo.map(|v| v - grow), hi.map(|v| v + grow));
@@ -465,6 +478,98 @@ pub(crate) fn draw_stock(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
         for bit in [1usize, 2, 4] {
             if i & bit == 0 {
                 sc.guide_line(corner(i), corner(i | bit), edge, 1.4);
+            }
+        }
+    }
+    draw_vise(sc, app, (stock_lo, stock_hi), frame);
+}
+
+/// The holder of the setup (the open window's, live, else the stored one) when it is a vise: a
+/// rectangular box about the stock, `length` of the stock's held end deep with the body behind it.
+/// Round holders are drawn with the turned part.
+pub(crate) fn holder_preview(app: &SolveApp) -> Option<solidcraft_machining::workholding::Workholding> {
+    if !active(app) {
+        return None;
+    }
+    if let Some(dialog) = &app.dialog
+        && let crate::dialogs::Kind::ManufactureSetup(c) = &dialog.kind
+    {
+        return crate::dialogs_manufacture_setup::holder_of_window(app, c);
+    }
+    previewed_setup(app)?.workholding
+}
+
+/// The vise's box in the stock's frame: its width across X and depth across Y centred on the stock, from the
+/// stock's held end `length` along Z, and its body `body_length` further out.
+fn vise_box(hold: &solidcraft_machining::workholding::Workholding, stock: ([f64; 3], [f64; 3])) -> Option<([f64; 3], [f64; 3])> {
+    use solidcraft_machining::workholding::{HoldEnd, HoldKind};
+    if hold.kind != HoldKind::Vise {
+        return None;
+    }
+    let (lo, hi) = stock;
+    let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    let width = hold.diameter.max(hi[0] - lo[0]);
+    let depth = if hold.depth > 0.0 { hold.depth } else { hold.diameter }.max(hi[1] - lo[1]);
+    let grip = hold.length.min(hi[2] - lo[2]);
+    let (z0, z1) = match hold.end {
+        HoldEnd::Min => (lo[2] - hold.body_length, lo[2] + grip),
+        HoldEnd::Max => (hi[2] - grip, hi[2] + hold.body_length),
+    };
+    Some(([cx - width / 2.0, cy - depth / 2.0, z0], [cx + width / 2.0, cy + depth / 2.0, z1]))
+}
+
+/// The jaws of a chuck that has a number of them: boxes round the stock's axis, the first on C0 (work X+), the
+/// others at equal angles, from the stock's radius out to the chuck's, along the gripped length.
+fn draw_jaws(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
+    use solidcraft_machining::workholding::{HoldEnd, HoldKind};
+    let Some(hold) = holder_preview(app).filter(|h| h.kind == HoldKind::Chuck && h.jaws > 0) else { return };
+    let Some((lo, hi)) = stock_preview(app) else { return };
+    let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    let r0 = (hi[0] - lo[0]).min(hi[1] - lo[1]) / 2.0;
+    let r1 = if hold.jaw_height > 0.0 { r0 + hold.jaw_height } else { hold.diameter / 2.0 };
+    if r1 <= r0 {
+        return;
+    }
+    let grip = hold.length.min(hi[2] - lo[2]);
+    let (z0, z1) = match hold.end {
+        HoldEnd::Min => (lo[2], lo[2] + grip),
+        HoldEnd::Max => (hi[2] - grip, hi[2]),
+    };
+    let width = if hold.jaw_width > 0.0 { hold.jaw_width } else { (0.35 * std::f64::consts::TAU * (r0 + r1) / 2.0 / f64::from(hold.jaws)).max(2.0) };
+    let t = solidcraft_theme::Tokens::get();
+    let edge = sc.color(crate::viewport::c4(t.warning));
+    let frame = frame_preview(app);
+    for angle in hold.jaw_angles() {
+        let (sin, cos) = (angle.det_sin(), angle.det_cos());
+        let corner = |i: usize| {
+            let r = if i & 1 == 0 { r0 } else { r1 };
+            let s = if i & 2 == 0 { -width / 2.0 } else { width / 2.0 };
+            let z = if i & 4 == 0 { z0 } else { z1 };
+            in_model(frame, [cx + r * cos - s * sin, cy + r * sin + s * cos, z]).map(|v| v as f32)
+        };
+        for i in 0..8usize {
+            for bit in [1usize, 2, 4] {
+                if i & bit == 0 {
+                    sc.guide_line(corner(i), corner(i | bit), edge, 2.0);
+                }
+            }
+        }
+    }
+}
+
+/// The vise as an outline round the stock, in the warning colour, so the window's width and depth can be seen.
+fn draw_vise(sc: &mut crate::gpu::GpuScene, app: &SolveApp, stock: ([f64; 3], [f64; 3]), frame: Option<[[f64; 3]; 4]>) {
+    let Some((lo, hi)) = holder_preview(app).and_then(|hold| vise_box(&hold, stock)) else { return };
+    let t = solidcraft_theme::Tokens::get();
+    let edge = sc.color(crate::viewport::c4(t.warning));
+    let corner = |i: usize| {
+        in_model(frame, [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }])
+            .map(|v| v as f32)
+    };
+    for i in 0..8usize {
+        for bit in [1usize, 2, 4] {
+            if i & bit == 0 {
+                sc.guide_line(corner(i), corner(i | bit), edge, 2.0);
             }
         }
     }
@@ -503,6 +608,7 @@ pub(crate) fn hash_drawn(app: &SolveApp, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     stock_preview(app).map(|(lo, hi)| (lo.map(f64::to_bits), hi.map(f64::to_bits))).hash(h);
     zero_preview(app).map(|(at, offset)| (at.map(f64::to_bits), offset)).hash(h);
+    holder_preview(app).map(|hold| format!("{hold:?}")).hash(h);
     frame_preview(app).map(|f| f.map(|v| v.map(f64::to_bits))).hash(h);
     crate::manufacture_sim::hash_material(app, h);
     for level in shown_levels(app) {

@@ -365,6 +365,7 @@ mod machining_heights;
 mod machining_holes;
 mod machining_library;
 mod machining_machines;
+mod machining_holders;
 mod machining_materials;
 mod machining_mill_turn;
 mod machining_orient;
@@ -1062,6 +1063,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(machining_holes::COMMANDS.iter());
     v.extend(machining_library::COMMANDS.iter());
     v.extend(machining_machines::COMMANDS.iter());
+    v.extend(machining_holders::COMMANDS.iter());
     v.extend(machining_materials::COMMANDS.iter());
     v.extend(machining_posts::COMMANDS.iter());
     v.extend(machining_tilt::COMMANDS.iter());

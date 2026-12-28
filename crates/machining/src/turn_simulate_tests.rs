@@ -122,7 +122,7 @@ fn a_rapid_through_the_material_is_found_and_one_in_the_air_is_not() {
 #[test]
 fn the_jaws_and_the_grip_of_the_chuck_are_locked_zones() {
     // Chuck on the far end (z -50 .. -30 gripped), Ø100 holder with a 30 mm body behind.
-    let hold = Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length: 20.0, diameter: 100.0, body_length: 30.0 };
+    let hold = Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length: 20.0, diameter: 100.0, depth: 0.0, jaws: 0, jaw_width: 0.0, jaw_height: 0.0, body_length: 30.0 };
     let zones = hold.zones(&bar());
     let cutter = Cutter::new(&sharp(), TurnSide::Outside, false).unwrap();
     // A rapid to r 30 at z -40: in the jaws (r 20 .. 50, z -50 .. -30), where there is no stock.
@@ -403,7 +403,7 @@ fn scenario_with(
     strategy: RoughStrategy,
 ) -> Vec<Ran> {
     let stock = Rect { r0: 0.0, r1: 22.0, z0, z1: 1.0 };
-    let hold = grip.map(|length| Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length, diameter: 100.0, body_length: 30.0 });
+    let hold = grip.map(|length| Workholding { kind: HoldKind::Chuck, end: HoldEnd::Min, length, diameter: 100.0, depth: 0.0, jaws: 0, jaw_width: 0.0, jaw_height: 0.0, body_length: 30.0 });
     let tool = tool_with("DNMG150408", kappa, hand);
     let tt = turn_tool(&tool, TurnSide::Outside).unwrap();
     let spec = CutterSpec::Insert { wedge: tt.wedge, orientation: tt.orientation, shank: Some(20.0), holder_length: holder };

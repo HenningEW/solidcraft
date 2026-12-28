@@ -1,0 +1,32 @@
+{
+  "en": {
+    "Post Library": "Post Library",
+    "cmd.ui_manufacture_posts": "Post Library",
+    "manufacture.posts.add": "New Post",
+    "manufacture.posts.change": "Edit Post",
+    "manufacture.posts.col_description": "Description",
+    "manufacture.posts.col_extension": "Extension",
+    "manufacture.posts.col_name": "Name",
+    "manufacture.posts.col_title": "Title",
+    "manufacture.posts.deleted": "Post deleted",
+    "manufacture.posts.empty": "There are no posts in the folder",
+    "manufacture.posts.saved": "Post saved",
+    "manufacture.posts.source": "Script",
+    "manufacture.posts.source_help": "The script is read again on every use. A script that is not a valid post is not saved."
+  },
+  "de": {
+    "Post Library": "Postprozessoren",
+    "cmd.ui_manufacture_posts": "Postprozessoren",
+    "manufacture.posts.add": "Neuer Postprozessor",
+    "manufacture.posts.change": "Postprozessor bearbeiten",
+    "manufacture.posts.col_description": "Beschreibung",
+    "manufacture.posts.col_extension": "Endung",
+    "manufacture.posts.col_name": "Name",
+    "manufacture.posts.col_title": "Titel",
+    "manufacture.posts.deleted": "Postprozessor gelöscht",
+    "manufacture.posts.empty": "Im Ordner liegen keine Postprozessoren",
+    "manufacture.posts.saved": "Postprozessor gespeichert",
+    "manufacture.posts.source": "Skript",
+    "manufacture.posts.source_help": "Das Skript wird bei jeder Nutzung neu gelesen. Ein Skript, das kein gültiger Postprozessor ist, wird nicht gespeichert."
+  }
+}

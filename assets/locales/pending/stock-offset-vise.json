@@ -1,0 +1,28 @@
+{
+  "en": {
+    "manufacture.hold_depth": "Depth (Y)",
+    "manufacture.hold_jaw_height": "Jaw height",
+    "manufacture.hold_jaw_size_help": "One jaw as a box: its width across and its height from the stock's surface outward. 0 draws the jaw out to the chuck's diameter.",
+    "manufacture.hold_jaw_width": "Jaw width",
+    "manufacture.hold_jaws": "Jaws",
+    "manufacture.hold_jaws_help": "The number of jaws of the chuck. One jaw lies on C0, and C0 points along X+; the others follow at equal angles.",
+    "manufacture.hold_width": "Width (X)",
+    "manufacture.hold_width_help": "The width of the vise across its jaws. The simulation checks the tool and its holder against it.",
+    "manufacture.stock_offset_x": "Offset X",
+    "manufacture.stock_offset_y": "Offset Y",
+    "manufacture.stock_offset_z": "Offset Z"
+  },
+  "de": {
+    "manufacture.hold_depth": "Tiefe (Y)",
+    "manufacture.hold_jaw_height": "Backenhöhe",
+    "manufacture.hold_jaw_size_help": "Eine Backe als Quader: ihre Breite quer und ihre Höhe von der Rohteiloberfläche nach außen. 0 zeichnet die Backe bis zum Futterdurchmesser.",
+    "manufacture.hold_jaw_width": "Backenbreite",
+    "manufacture.hold_jaws": "Backen",
+    "manufacture.hold_jaws_help": "Anzahl der Backen des Futters. Eine Backe liegt immer auf C0, und C0 zeigt nach X+; die anderen folgen in gleichem Abstand.",
+    "manufacture.hold_width": "Breite (X)",
+    "manufacture.hold_width_help": "Breite des Schraubstocks über die Backen. Die Simulation prüft Werkzeug und Halter dagegen.",
+    "manufacture.stock_offset_x": "Versatz X",
+    "manufacture.stock_offset_y": "Versatz Y",
+    "manufacture.stock_offset_z": "Versatz Z"
+  }
+}
