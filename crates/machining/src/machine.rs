@@ -248,7 +248,7 @@ pub struct RotaryCaps {
     /// coordinates are those of the machine's axes. SolidCraft's own 3+2 does not need it.
     pub tcp: bool,
     /// The control can run a path as a radial axis and a rotary axis (X/C polar interpolation: `G112`, `G12.1`,
-    /// `TRANSMIT`): an operation may ask for polar output. SolidCraft only carries the request to the post for now.
+    /// `TRANSMIT`): an operation may ask for polar output. On a lathe with driven tools SolidCraft converts the end face itself (`crate::polar`); elsewhere the request is only carried to the post.
     pub polar: bool,
     pub axes: Vec<RotaryAxis>,
 }

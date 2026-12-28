@@ -38,8 +38,9 @@ pub struct Operation {
 }
 
 /// How the path of an operation is written for the control: as X, Y, Z (with the rotary axes of a tilted plane), or
-/// as a radial axis and a rotary axis (X/C polar interpolation). The conversion is not done yet: the field is carried
-/// to the post (`onOrientation`'s `o.output`) and a program is written cartesian.
+/// as a radial axis and a rotary axis (X/C polar interpolation). The field is carried to the post (`onOrientation`'s
+/// `o.output`); the conversion of a path to radius and C angle is made by [`crate::polar`] for the end face of a lathe with driven tools
+/// (see [`DrivenMode::Polar`]), a milling machine's program is still written cartesian.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathOutput {
