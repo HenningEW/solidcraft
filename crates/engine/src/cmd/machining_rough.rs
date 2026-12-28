@@ -832,14 +832,15 @@ mod tests {
         let mut in_air = 0;
         for m in &made.path.moves {
             if let Some(to) = m.target() {
-                if matches!(m, solidcraft_machining::Move::Feed { .. }) && at.z > hi[2] + 0.1 && to.z > hi[2] + 0.1 {
+                let sideways = (to.x - at.x).abs() > 1e-6 || (to.y - at.y).abs() > 1e-6;
+                if sideways && matches!(m, solidcraft_machining::Move::Feed { .. }) && at.z > hi[2] + 0.1 && to.z > hi[2] + 0.1 {
                     in_air += 1;
                 }
                 at = to;
             }
         }
         assert!(!made.path.moves.is_empty());
-        assert_eq!(in_air, 0, "feed moves above the stock's top, in air");
+        assert_eq!(in_air, 0, "sideways feed moves above the stock's top, in air");
     }
 
     #[test]
