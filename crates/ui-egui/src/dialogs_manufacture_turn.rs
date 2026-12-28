@@ -1084,9 +1084,12 @@ mod tests {
         c.strategy = 1;
         c.lead_in = LeadUi { kind: 3, size: "1.5".into() };
         c.lead_out = LeadUi { kind: 1, size: String::new() };
+        // The shaft's contour runs from the axis: the end face (0 to 12.5 mm) and the step (32.5 to 40 mm) rise at 90 degrees, the sections
+        // of 80 to 100 degrees take them, so the length section lies on the cylinder between (12.5 to 32.5 mm): two sections that give
+        // the feed differently over the same stretch are refused, as they should be.
         c.sections = vec![
             SectionUi { range: 2, from: "80".into(), to: "100 deg".into(), direction: 2, feed_mode: 2, feed: "50".into() },
-            SectionUi { range: 0, from: "0".into(), to: "10".into(), direction: 0, feed_mode: 1, feed: "0.15".into() },
+            SectionUi { range: 0, from: "15".into(), to: "30".into(), direction: 0, feed_mode: 1, feed: "0.15".into() },
         ];
         make(&mut h, &c);
         let stored = h.app.session.doc.machining.setup("Turn").unwrap().operations.iter().find(|o| o.name() == c.name).cloned().unwrap();
