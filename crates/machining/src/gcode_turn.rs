@@ -214,7 +214,7 @@ impl TurnWriter<'_> {
     /// The moves of a driven operation as blocks, in the plane its mode names.
     fn driven_moves(&mut self, op: &crate::program::Operation, work: &crate::DrivenWork, values: &mut Values) -> Result<()> {
         use crate::DrivenMode;
-        let side = work.mode == DrivenMode::Lateral;
+        let side = work.mode.unrolled();
         let name = plain(&op.name);
         let mut at: Option<Vec3> = None;
         for m in &op.path.moves {
@@ -289,8 +289,8 @@ impl TurnWriter<'_> {
         self.block(&fpm);
         let plane = match work.mode {
             DrivenMode::Face => &face_plane,
-            DrivenMode::Lateral if work.y_offset != 0.0 => &side_y,
-            DrivenMode::Lateral => &side_plane,
+            DrivenMode::Lateral | DrivenMode::Polar if work.y_offset != 0.0 => &side_y,
+            DrivenMode::Lateral | DrivenMode::Polar => &side_plane,
         };
         self.block(plane);
         if let Some(c) = &c_on {

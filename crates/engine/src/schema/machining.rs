@@ -276,6 +276,9 @@ pub struct LatheParams {
     /// The speed limit for constant surface speed (rev/min).
     #[serde(default)]
     pub css_rpm_limit: Option<f64>,
+    /// Highest speed of a driven tool (rev/min): the limit of milling operations on a lathe.
+    #[serde(default)]
+    pub driven_max_rpm: Option<f64>,
 }
 
 /// Take a machine out of the list.
@@ -324,8 +327,19 @@ pub struct PostReadback {
     pub cut_length: f64,
     /// Time at feed as written, dwells included (minutes).
     pub cut_minutes: f64,
-    /// Whether the written program stays within the post's precision.
+    /// Whether the written program stays within the post's precision. `false` too where the program could not be checked (see `checked`).
     pub within: bool,
+    /// Whether the code was read back and compared with the toolpaths. `false` for a program that changes between technologies
+    /// (milling and turning): the readers know one technology each, so nothing was compared; `unchecked` says why.
+    #[serde(default = "checked_default")]
+    pub checked: bool,
+    /// Why the code was not checked; absent when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<String>,
+}
+
+fn checked_default() -> bool {
+    true
 }
 
 /// What `machining.post` returns: the machine code, how it is tagged, and the

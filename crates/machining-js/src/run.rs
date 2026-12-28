@@ -149,7 +149,7 @@ pub(crate) fn machine_json(m: &solidcraft_machining::Machine, per: f64) -> Value
         json!({
             "drivenTools": l.driven_tools, "cAxis": l.c_axis, "yAxis": l.y_axis, "subSpindle": l.sub_spindle, "tailstock": l.tailstock,
             "constantSurfaceSpeed": l.constant_surface_speed, "turrets": l.turrets, "stationsPerTurret": l.stations_per_turret,
-            "subSpindleMaxRpm": l.sub_spindle_max_rpm, "cssRpmLimit": l.css_rpm_limit,
+            "subSpindleMaxRpm": l.sub_spindle_max_rpm, "cssRpmLimit": l.css_rpm_limit, "drivenMaxRpm": l.driven_max_rpm,
         }),
     );
     without_nulls(Value::Object(map))
@@ -163,7 +163,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: O
     }
     let finite = |to: Vec3| to.x.is_finite() && to.y.is_finite() && to.z.is_finite();
     let driven = op.lathe.and_then(|l| l.driven);
-    let lateral = driven.is_some_and(|d| d.mode == solidcraft_machining::DrivenMode::Lateral);
+    let lateral = driven.is_some_and(|d| d.mode.unrolled());
     let mut pos: Option<Vec3> = None;
     let mut moves: Vec<Value> = Vec::with_capacity(op.path.moves.len());
     for m in &op.path.moves {
@@ -235,7 +235,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: O
     let cycles = cycles_json(op, per)?;
     let tilt = tilt_json(op, before, per)?;
     let mut value = json!({
-        "index": index, "name": op.name, "cycles": cycles, "previousTool": previous, "tool": tool_json(&op.tool, per),
+        "index": index, "name": op.name, "technology": op.technology().key(), "cycles": cycles, "previousTool": previous, "tool": tool_json(&op.tool, per),
         "spindleRpm": op.spindle_rpm, "coolant": !op.coolant.is_off(), "coolantMode": op.coolant.key(), "moves": moves,
     });
     if let (Some(t), Some(map)) = (tilt, value.as_object_mut()) {
@@ -251,10 +251,7 @@ fn operation_json(index: usize, op: &Operation, previous: Option<u32>, before: O
         if let (Some(d), Some(m)) = (l.driven, lathe.as_object_mut()) {
             // A driven tool at work: where, the Y offset and the stock diameter the control's C feed is taken at (post units), where the first move is.
             let first_z = op.path.moves.iter().find_map(|m| m.target()).map_or(0.0, |t| t.z);
-            let mode = match d.mode {
-                solidcraft_machining::DrivenMode::Face => "face",
-                solidcraft_machining::DrivenMode::Lateral => "lateral",
-            };
+            let mode = d.mode.key();
             m.insert("driven".into(), json!({"mode": mode, "yOffset": d.y_offset / per, "diameter": d.diameter / per, "firstZ": first_z / per}));
         }
         map.insert("lathe".into(), without_nulls(lathe));
@@ -330,7 +327,7 @@ pub(crate) fn encode(
     machine: Option<&solidcraft_machining::Machine>,
     properties: &Map<String, Value>,
     limits: &Limits,
-) -> Result<String, CamError> {
+) -> Result<(String, Vec<[usize; 2]>), CamError> {
     if program.operations.is_empty() {
         return Err(CamError::Invalid("the program has no operation".into()));
     }
@@ -356,6 +353,16 @@ pub(crate) fn encode(
             return Err(CamError::Unsupported(format!("machine `{}` has no rotary axes set up for a tilted work plane (3+2)", m.name)));
         }
     }
+    // The tilted plane's coordinates are those of a table that turns the workpiece. With a head axis (the tool swivels) the linear axes do
+    // not turn with it, so a post that writes the angles as axis words would move the tool to the wrong place: refused until the tool tip is computed.
+    if info.orientation_event
+        && info.angle_words
+        && program.operations.iter().filter_map(|op| op.orientation.as_ref()).any(|o| o.axes.iter().any(|a| a.kind == solidcraft_machining::RotaryKind::Head))
+    {
+        return Err(CamError::Unsupported(
+            "a rotary axis that swivels the tool (a head axis) is not written by a post that gives the angles as axis words: the coordinates of the tilted plane would be wrong for it (use a post that sets a tilted plane by a control function, or a table axis)".into(),
+        ));
+    }
     let cfg = json!({ "maxLines": limits.max_lines, "maxBytes": limits.max_output, "props": properties });
     let mut prog = json!({
         "name": program.name, "comment": program.comment, "workOffset": offset, "operationCount": program.operations.len(),
@@ -378,7 +385,9 @@ pub(crate) fn encode(
         previous = Some(op.tool.number);
     }
     let text = sandbox.run("post script", "__host.end()")?.unwrap_or_default();
-    Ok(printable(&text))
+    let marks = sandbox.run("post script", "__host.marks()")?.unwrap_or_default();
+    let marks: Vec<[usize; 2]> = serde_json::from_str(&marks).map_err(|e| CamError::Invalid(format!("the post's line marks could not be read: {e}")))?;
+    Ok((printable(&text), marks))
 }
 
 /// Controllers read printable ASCII: a tab is a space, any other character becomes `?`.

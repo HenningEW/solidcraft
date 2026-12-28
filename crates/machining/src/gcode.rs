@@ -202,6 +202,13 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     if program.operations.len() > MAX_OPERATIONS {
         return Err(CamError::TooLarge(format!("more than {MAX_OPERATIONS} operations")));
     }
+    // Changing between technologies inside one program is a post's business (it writes the mode change); a declarative post has no event for it.
+    if program.mixed() {
+        return Err(CamError::Unsupported(format!(
+            "post `{}` writes one technology: a program that mixes milling and turning needs a post that declares both (a JavaScript post with `technologies`)",
+            plain(&post.name)
+        )));
+    }
     // A program of turning operations goes to the lathe writer; a milling post refuses it and a lathe post refuses milling.
     if program.turns() {
         let Some(lathe) = &post.lathe else {

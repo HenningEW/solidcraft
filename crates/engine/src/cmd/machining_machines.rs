@@ -36,7 +36,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name from js_posts of `machining.list`); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
              tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only); \
-             lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed: booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (the speed limit under constant surface speed, rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe); \
+             lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed: booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (the speed limit under constant surface speed), driven_max_rpm? (highest speed of a driven tool; milling operations on a lathe are limited by it) (rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe); \
              rotary?: {positioned (3+2), fourth (4th axis), simultaneous (5 axes), tcp (the control keeps the tool tip in place while the axes turn), polar (the control can run a path as a radial and a rotary axis: operations may ask for polar output): booleans; axes: [{name: one letter, A|B|C|E|U|V|W; direction: x|-x|y|-y|z|-z or any vector [x, y, z]; kind?: table|head; endless? (bool: turns without end, no angle limit), min?, max? (degrees, default -360…360), offset? [x, y, z] mm}] (one or two axes listed from the workpiece to the tool; angles are ISO 841: the tool turns right-handed about the direction); default none; a post reads it as program.machine.rotary} (what a mill can do with rotary axes) → adds the machine or replaces the one with its id",
         ),
     CommandSpec::new("machining.setup.refresh_library", "Update Setup from Library", crate::checked!("machining.setup.refresh_library", refresh_cmd))
@@ -132,6 +132,7 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
             stations_per_turret: l.stations_per_turret,
             sub_spindle_max_rpm: l.sub_spindle_max_rpm,
             css_rpm_limit: l.css_rpm_limit,
+            driven_max_rpm: l.driven_max_rpm,
         };
     }
     if let Some(r) = params.rotary {

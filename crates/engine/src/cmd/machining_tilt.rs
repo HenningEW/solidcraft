@@ -11,7 +11,7 @@
 
 use cad_values::Vec3;
 use serde_json::{Value, json};
-use solidcraft_doc::machining::{CamOperation, CamOrientation, CamOrientationSource, CamOutput, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem};
+use solidcraft_doc::machining::{CamApproach, CamOperation, CamOrientation, CamOrientationSource, CamOutput, CamSetup, StockBox, WcsOrientationMode, WorkCoordinateSystem};
 use solidcraft_machining::kinematics as kin;
 use solidcraft_machining::{Machine, Orientation, PathOutput};
 
@@ -47,7 +47,7 @@ fn machine_with_axes(setup: &CamSetup) -> std::result::Result<Machine, String> {
 }
 
 /// A direction in model coordinates as the setup's own work coordinates.
-fn to_setup(frame: &WorkFrame, n: Vec3) -> [f64; 3] {
+pub(super) fn to_setup(frame: &WorkFrame, n: Vec3) -> [f64; 3] {
     [n.x * frame.x.x + n.y * frame.x.y + n.z * frame.x.z, n.x * frame.y.x + n.y * frame.y.y + n.z * frame.y.z, n.x * frame.z.x + n.y * frame.z.y + n.z * frame.z.z]
 }
 
@@ -116,7 +116,7 @@ pub(super) fn resolve(s: &Session, setup: &CamSetup, o: &CamOrientation) -> std:
     let mut notes = notes;
     if o.output == CamOutput::Polar {
         tilt.output = PathOutput::Polar;
-        notes.push("polar output is asked for: the conversion to a radial and a rotary axis is not done yet, the program is written cartesian".to_owned());
+        notes.push("polar output is asked for: a milling machine writes its rotary axes as tilt angles, the conversion to a radial and a rotary axis is made for the end face of a lathe with driven tools only; the program is written cartesian".to_owned());
     }
     Ok((tilt, notes))
 }
@@ -128,7 +128,7 @@ pub(super) fn tilted_frame(base: &WorkFrame, o: &Orientation) -> WorkFrame {
 }
 
 /// A copy of `base` whose work frame is the tilted plane `t` (`frame` is base's own), with the stock boxed again in it.
-fn t_setup(base: &CamSetup, frame: &WorkFrame, t: &WorkFrame) -> CamSetup {
+pub(super) fn t_setup(base: &CamSetup, frame: &WorkFrame, t: &WorkFrame) -> CamSetup {
     let mut eff = base.clone();
     eff.tool_axis = [t.z.x, t.z.y, t.z.z];
     eff.x_axis = Some([t.x.x, t.x.y, t.x.z]);
@@ -160,6 +160,11 @@ pub(super) fn plan_in(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::
 
 /// [`plan_in`] for an orientation `own` that is not in an operation yet: the operation's, else the setup's default.
 pub(super) fn plan_with(s: &Session, setup: &CamSetup, own: Option<&CamOrientation>) -> std::result::Result<Option<(CamSetup, Orientation, Vec<String>)>, String> {
+    // A lathe with driven tools: every milling operation works in a plane of the workpiece (the end face unless it says
+    // otherwise), also the one without an orientation, so this never returns `None` there and `output: polar` is not lost.
+    if super::machining_mill_turn::applies(setup).is_some() {
+        return super::machining_mill_turn::plan(s, setup, own).map(Some);
+    }
     let Some(o) = own.or(setup.default_orientation.as_ref()) else { return Ok(None) };
     // Only a machine that can do polar output may be asked for it.
     if o.output == CamOutput::Polar && !for_setup(setup).is_some_and(|m| m.rotary.polar) {
@@ -190,8 +195,8 @@ pub(super) fn clearance_warning(s: &Session, eff: &CamSetup, op: &CamOperation) 
 /// angles (angles given with a face hold those axes while the others turn to the face).
 pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> {
     let Some(map) = v.as_object() else { return Err(bad(cmd, "`orientation` must be an object (or null for none)")) };
-    if let Some(k) = map.keys().find(|k| !["angles", "face", "solution", "pivot", "output", "source"].contains(&k.as_str())) {
-        return Err(bad(cmd, format!("`orientation` has no field `{k}` (angles, face, solution, pivot, output, source)")));
+    if let Some(k) = map.keys().find(|k| !["angles", "face", "solution", "pivot", "output", "source", "approach"].contains(&k.as_str())) {
+        return Err(bad(cmd, format!("`orientation` has no field `{k}` (angles, face, solution, pivot, output, source, approach)")));
     }
     let angle = |what: &str, v: &Value| -> Result<solidcraft_doc::Expr> {
         match v {
@@ -234,6 +239,12 @@ pub(super) fn read(s: &Session, cmd: &str, v: &Value) -> Result<CamOrientation> 
         Some(Some("polar")) => Some(CamOutput::Polar),
         Some(_) => return Err(bad(cmd, "`orientation.output` is cartesian or polar")),
     };
+    match map.get("approach").filter(|a| !a.is_null()).map(|a| a.as_str()) {
+        None => {}
+        Some(Some("axial")) => out.approach = CamApproach::Axial,
+        Some(Some("radial")) => out.approach = CamApproach::Radial,
+        Some(_) => return Err(bad(cmd, "`orientation.approach` is axial or radial")),
+    }
     if let Some(n) = map.get("solution") {
         out.solution = match n.as_u64() {
             Some(0) => 0,
@@ -399,7 +410,8 @@ mod tests {
     }
 
     /// Polar output (X/C) is a field of the operation's orientation: refused for a machine that cannot do it, kept for one
-    /// that can (also upright), shown to the post as `output`; the conversion itself is not done yet and says so.
+    /// that can (also upright), shown to the post as `output`. A milling machine writes its rotary axes as tilt angles: the conversion to a
+    /// radial and a rotary axis exists for the end face of a lathe with driven tools only (machining_mill_turn), so the planner says that here.
     #[test]
     fn polar_output_needs_a_machine_that_can_and_is_kept_with_the_operation() {
         let mut s = mill();
@@ -415,7 +427,7 @@ mod tests {
         );
         run(&mut s, "machining.setup", json!({"name": "Pol", "machine": "turnmill", "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [40, 30, 10]}}));
         let r = op(&mut s, "Pol", "P", json!({"angles": {"A": -90}, "output": "polar"})).unwrap();
-        assert!(r.to_string().contains("polar output"), "the planner says the conversion is not done: {r}");
+        assert!(r.to_string().contains("polar output") && r.to_string().contains("lathe with driven tools"), "the planner says where the conversion is made: {r}");
         assert!(op(&mut s, "Pol", "U", json!({"source": "untilted", "output": "polar"})).is_ok());
         let saved = serde_json::to_value(s.doc.machining.setup("Pol").unwrap()).unwrap();
         assert!(saved.to_string().contains("\"output\":\"polar\""), "{saved}");

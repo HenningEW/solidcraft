@@ -11,7 +11,7 @@ use solidcraft_machining::turn_driven::{
     DrivenBase, DrivenCommon, DrivenPlan, FaceDrillParams, FaceMillParams, FaceShape, LateralDrillParams, LateralMillParams, bolt_circle, plan_face_drill, plan_face_mill, plan_lateral_drill,
     plan_lateral_mill,
 };
-use solidcraft_machining::{DrivenMode, Side};
+use solidcraft_machining::Side;
 
 use super::CommandSpec;
 use super::machining::{coolant_param, engine_lead, live_setup};
@@ -256,16 +256,13 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
             }
         }
     };
+    solidcraft_machining::turn_driven::check_speed(plan.rpm, machine.as_ref()).map_err(|e| e.to_string())?;
     warnings.extend(plan.warnings.iter().cloned());
     warnings.push("driven operations are not shown in the turning simulation (the column model cannot hold work off the axis): `machining.turn.simulate` lists them as not simulated".into());
     let rapid_rate = super::machining_rough::machine(setup).2.unwrap_or(5000.0);
     let minutes = plan.minutes + plan.path.stats().rapid_length / rapid_rate.max(1.0);
     let info = DrivenPlanInfo {
-        mode: match plan.work.mode {
-            DrivenMode::Face => "face",
-            DrivenMode::Lateral => "lateral",
-        }
-        .into(),
+        mode: plan.work.mode.key().into(),
         holes: plan.holes as u32,
         rpm: plan.rpm,
         feed: plan.feed,

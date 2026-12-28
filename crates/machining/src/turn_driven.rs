@@ -111,11 +111,24 @@ pub fn permit(tool: &Tool, machine: Option<&Machine>, y_offset: f64) -> Result<(
     if !m.lathe.driven_tools {
         return invalid(format!("machine `{}` has no driven tools", m.name));
     }
-    if !m.lathe.c_axis {
+    if !m.has_c() {
         return invalid(format!("machine `{}` has no C axis: a driven tool needs it to position or interpolate the workpiece", m.name));
     }
     if y_offset != 0.0 && !m.lathe.y_axis {
         return invalid(format!("machine `{}` has no Y axis: a Y offset ({y_offset} mm) is not possible (drill and mill on the centre line, or use a machine with a Y axis)", m.name));
+    }
+    Ok(())
+}
+
+/// A driven tool's speed against what the machine's driven tools can do (not the main spindle's limit).
+///
+/// # Errors
+/// A speed above [`Machine::milling_rpm_limit`].
+pub fn check_speed(rpm: f64, machine: Option<&Machine>) -> Result<()> {
+    if let Some(max) = machine.and_then(Machine::milling_rpm_limit)
+        && rpm > max
+    {
+        return invalid(format!("the driven tool would run at {rpm:.0} rev/min, above the {max:.0} rev/min the machine's driven tools reach: lower the speed"));
     }
     Ok(())
 }

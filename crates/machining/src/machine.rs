@@ -70,6 +70,10 @@ pub struct LatheCaps {
     /// The speed limit for constant surface speed (G50 or G92 S, rev/min); `None` where not known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub css_rpm_limit: Option<f64>,
+    /// Highest speed of a driven (live) tool (rev/min); `None` where not known. `Machine::max_spindle_rpm` is the main
+    /// spindle's: a milling operation on a driven tool is limited by this one instead (see [`Machine::milling_rpm_limit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven_max_rpm: Option<f64>,
 }
 
 /// Most turrets a machine record holds.
@@ -89,7 +93,11 @@ impl LatheCaps {
         if self.stations_per_turret > MAX_STATIONS {
             return invalid(format!("a turret has at most {MAX_STATIONS} stations"));
         }
-        for (what, value) in [("the counter spindle speed", self.sub_spindle_max_rpm), ("the constant surface speed limit", self.css_rpm_limit)] {
+        for (what, value) in [
+            ("the counter spindle speed", self.sub_spindle_max_rpm),
+            ("the constant surface speed limit", self.css_rpm_limit),
+            ("the driven tool speed", self.driven_max_rpm),
+        ] {
             if let Some(v) = value
                 && !(v.is_finite() && v > 0.0 && v <= 1.0e7)
             {
@@ -384,6 +392,43 @@ impl Machine {
         if self.rotary.axes.is_empty() { self.rotary_axes.clone() } else { self.rotary.axes.iter().map(|a| a.name.clone()).collect() }
     }
 
+    /// Whether the machine can mill: a milling machine, or a turning machine whose tool stations drive their tool.
+    pub fn can_mill(&self) -> bool {
+        self.technologies.milling || (self.technologies.turning && self.lathe.driven_tools)
+    }
+
+    /// Whether tools sit in stations that move along the work (a lathe's driven tools) and not in a spindle that
+    /// changes them: milling there is done with driven tools.
+    pub fn mills_with_driven_tools(&self) -> bool {
+        self.technologies.turning && self.lathe.driven_tools
+    }
+
+    /// The word of the rotary axis that turns the workpiece about the tool axis (Z): a described table axis
+    /// along ±Z, else `C` where the machine says it has a C axis. `None`: the workpiece cannot be positioned about Z.
+    pub fn spin_axis(&self) -> Option<String> {
+        let about_z = |a: &&RotaryAxis| {
+            let [x, y, z] = a.direction.vector();
+            a.kind == RotaryKind::Table && x.abs() < 1.0e-6 && y.abs() < 1.0e-6 && z.abs() > 1.0 - 1.0e-6
+        };
+        self.rotary.axes.iter().find(about_z).map(|a| a.name.clone()).or_else(|| self.lathe.c_axis.then(|| "C".to_owned()))
+    }
+
+    /// Whether the workpiece can be positioned or turned about Z (see [`Machine::spin_axis`]).
+    pub fn has_c(&self) -> bool {
+        self.spin_axis().is_some()
+    }
+
+    /// Whether an operation may ask for polar output: the machine says so and has the axis (a path as radius and angle).
+    pub fn can_polar(&self) -> bool {
+        self.rotary.polar && self.has_c()
+    }
+
+    /// The highest speed (rev/min) a milling operation may run at: the driven tools' on a machine that mills with
+    /// them, else the spindle's. `None` where not known.
+    pub fn milling_rpm_limit(&self) -> Option<f64> {
+        if self.mills_with_driven_tools() { self.lathe.driven_max_rpm } else { self.max_spindle_rpm }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !valid_key(&self.id) {
             return invalid("a machine id is 1 to 64 letters, digits, `-` or `_`");
@@ -436,8 +481,8 @@ impl Machine {
         }
         self.lathe.validate()?;
         self.rotary.validate()?;
-        if self.rotary.can_tilt() && !self.technologies.milling {
-            return invalid("rotary axes for tilting are for a milling machine");
+        if self.rotary.can_tilt() && !self.can_mill() {
+            return invalid("rotary axes for tilting are for a machine that mills (a milling machine, or a lathe with driven tools)");
         }
         if self.tool_positions > 999 {
             return invalid("a tool changer has at most 999 positions");
@@ -602,6 +647,70 @@ mod tests {
         x.lathe.turrets = 1;
         x.lathe.stations_per_turret = MAX_STATIONS + 1;
         assert!(x.validate().is_err());
+    }
+
+    fn c_table() -> RotaryAxis {
+        RotaryAxis { name: "C".into(), direction: AxisDirection::Z, kind: RotaryKind::Table, endless: true, ..RotaryAxis::default() }
+    }
+
+    /// A lathe whose tool stations drive their tool: the main spindle's limit is not the driven tool's, and the workpiece
+    /// turns about Z by a C axis (described as a rotary axis, or only said to exist).
+    #[test]
+    fn a_lathe_with_driven_tools_mills_with_its_own_speed_limit_and_finds_its_c_axis() {
+        let mut m = Machine::new("sprint", "Sprint");
+        m.technologies = Technologies { milling: false, turning: true, cutting: false, printing: false };
+        m.max_spindle_rpm = Some(4000.0);
+        m.lathe = LatheCaps { driven_tools: true, c_axis: true, driven_max_rpm: Some(6000.0), ..LatheCaps::default() };
+        m.validate().unwrap();
+        assert!(m.can_mill() && m.mills_with_driven_tools() && m.has_c());
+        // Derived: the driven tools reach 6000, the main spindle's 4000 does not limit them.
+        assert_eq!(m.milling_rpm_limit(), Some(6000.0));
+        m.lathe.driven_max_rpm = None;
+        assert_eq!(m.milling_rpm_limit(), None, "unknown is unknown: never the main spindle's limit");
+        // Without driven tools a turning machine does not mill; a mill's limit is its spindle's.
+        m.lathe.driven_tools = false;
+        assert!(!m.can_mill() && !m.mills_with_driven_tools());
+        let mut mill = Machine::new("m", "Mill");
+        mill.max_spindle_rpm = Some(12000.0);
+        assert_eq!(mill.milling_rpm_limit(), Some(12000.0));
+        assert!(!mill.has_c() && !mill.can_polar());
+        // The C axis described as a table axis about +Z or -Z is found by its direction, whatever its name.
+        let mut described = Machine::new("d", "Described");
+        described.technologies = Technologies { milling: false, turning: true, cutting: false, printing: false };
+        described.lathe.driven_tools = true;
+        described.rotary = RotaryCaps { positioned: true, fourth: true, polar: true, axes: vec![RotaryAxis { name: "W".into(), direction: AxisDirection::NEG_Z, ..c_table() }], ..RotaryCaps::default() };
+        described.validate().unwrap();
+        assert_eq!(described.spin_axis().as_deref(), Some("W"));
+        assert!(described.can_polar());
+        // A table axis about X is no spin axis; polar needs the spin axis.
+        described.rotary.axes = vec![RotaryAxis { name: "A".into(), direction: AxisDirection::X, ..RotaryAxis::default() }];
+        assert!(described.spin_axis().is_none() && !described.can_polar());
+        // A head axis about Z is not a table that turns the workpiece.
+        described.rotary.axes = vec![RotaryAxis { kind: RotaryKind::Head, ..c_table() }];
+        assert!(described.spin_axis().is_none());
+    }
+
+    #[test]
+    fn the_driven_tool_speed_is_checked_written_only_when_set_and_old_files_load() {
+        let old: Machine = serde_json::from_str(r#"{"id":"a","name":"x","technologies":{"turning":true},"lathe":{"driven_tools":true}}"#).unwrap();
+        old.validate().unwrap();
+        assert_eq!(old.lathe.driven_max_rpm, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("driven_max_rpm"));
+        let mut m = old.clone();
+        m.lathe.driven_max_rpm = Some(5000.0);
+        let back: Machine = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.lathe.driven_max_rpm, Some(5000.0));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 2.0e7] {
+            m.lathe.driven_max_rpm = Some(bad);
+            assert!(m.validate().is_err(), "{bad}");
+        }
+        // A lathe with driven tools may describe rotary axes for positioning (a C axis); without them it may not.
+        let mut turning_only = Machine::new("t", "T");
+        turning_only.technologies = Technologies { milling: false, turning: true, cutting: false, printing: false };
+        turning_only.rotary = RotaryCaps { positioned: true, axes: vec![c_table()], ..RotaryCaps::default() };
+        assert!(turning_only.validate().is_err(), "a lathe without driven tools has nothing to tilt");
+        turning_only.lathe.driven_tools = true;
+        turning_only.validate().unwrap();
     }
 
     #[test]

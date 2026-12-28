@@ -62,7 +62,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → the setup; its `workpiece` says which material counts, from where, and the hardness's factor for the cutting speed",
     ),
     CommandSpec::new("machining.op.contour", "2D Contour", contour_cmd).icon("cut").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
          or outer: [[x,y],…] (or regions: [{outer, holes?}]); holes?: [[[x,y],…]]; \
          side?: outside|inside|on (default outside); climb?: bool (default true); stock_to_leave? (sideways); \
          stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
@@ -74,20 +74,20 @@ pub static COMMANDS: &[CommandSpec] = &[
          feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through); sections? (contour and chamfer: stretches of the part's contour at another feed: [{from?, to? (mm along the contour) | piece_from?, piece_to? | angle_from?, angle_to? (degrees, the slope in the direction of travel), feed: {mode: absolute|percent, value}}]; the feed changes at the start of a stretch)",
     ),
     CommandSpec::new("machining.op.pocket", "2D Pocket", pocket_cmd).icon("hole").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb? (default true); stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; ramp_angle?: deg; \
          region?: pocket|outside (default pocket; outside: clear around the picked outlines, inside the setup's stock outline, entered from the open side); \
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through)",
     ),
     CommandSpec::new("machining.op.adaptive", "Adaptive Clear", adaptive_cmd).icon("hole").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; \
          stepover? (default half the tool diameter); climb?; stock_to_leave? (sideways); stock_to_leave_axial? (floor); tolerance?; \
          region?: pocket|outside (default pocket; outside: roughing around the picked outlines from the stock boundary inwards, needs the setup's stock); \
          clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from?: what the height is measured from (zero|stock_top|stock_bottom|model_top|model_bottom|geometry|top|bottom|retract or {body, at, kind?: face}; default zero); detail?: bool (the window shows every field); stay_down?: bool (links inside cleared ground at the cutting level), lift_height? (lift above the cutting level for a link that cannot stay down, default none: retract height), lift_at_feed?: bool; limit?: {faces|sketch|regions: the area the tool must not leave (only outer loops), tool?: inside (whole tool inside, default)|center|outside (may go over the edge), open?: [edge picks that are no limit]}; auto_feed?: bool (the feed follows the tool's hmax and, for a contour's wall, rz); rz? (µm, the wall's roughness, with auto_feed); top?; bottom; stepdown?; feed?; plunge_feed?; spindle_rpm?; coolant? (true|false|water|water_through|air|air_through|high_pressure|high_pressure_through) \
          → constant-engagement clearing; narrow slots are crossed, not cleared",
     ),
     CommandSpec::new("machining.op.rough", "Roughing", rough_cmd).icon("cut").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); picked outlines (2D): sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; none of them: the setup's part, cleared around, above and inside \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); picked outlines (2D): sketch?: id or name, with profiles?; faces?; or outer/regions; holes?; none of them: the setup's part, cleared around, above and inside \
          (3D, needs the setup's stock); pace?: 0 (gentle: a weak clamping, a fragile part) … 1 (fast: a firm one), default 0.5: engagement angle, chip, cutting speed and entry follow it; \
          region?: pocket|outside (2D, default pocket); rest?: bool (cut only what the setup's operations before this one have left of the stock; default false in 2D, always so in 3D); \
          area_by_area?: bool (finish each pocket or separate area through all its depths before the next, default false: level by level); step_up? (3D: after each full depth, levels this far apart going up along sloped and curved walls; default none); stock_to_leave?; stock_to_leave_axial?; tolerance?; climb?; \
@@ -98,7 +98,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → loops with a constant mean chip and a bounded engagement; feeds and speeds are worked out from the tool's data, the setup's material, hardness and machine; also {minutes, peak_angle (deg), spindle_rpm}",
     ),
     CommandSpec::new("machining.op.face", "Face Milling", face_cmd).icon("cut").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
          strategy?: zigzag|one_way|spiral (default zigzag); stepover? (default 75% of the tool diameter, at most the diameter); \
          angle?: deg, direction of the passes in the setup's XY (default 0); overrun? (how far the tool passes beyond the outline, default 50% of the \
          tool diameter); stock_to_leave? (on the floor, default 0); finish_stepdown? (depth of the last pass); climb? (default true: decides the direction \
@@ -108,7 +108,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          → the tool starts and ends outside the material and never plunges into it",
     ),
     CommandSpec::new("machining.op.drill", "Drilling", drill_cmd).icon("hole").params(
-        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number: drill, spot drill, end mill; a chamfer mill for centre-drilling); seeds: [{body, at: [x,y,z] on the wall of a hole | name, \
+        "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number: drill, spot drill, end mill; a chamfer mill for centre-drilling); seeds: [{body, at: [x,y,z] on the wall of a hole | name, \
          same_diameter?: bool (default true: every reachable hole of that diameter)}] (or faces: the same); diameter_tolerance? (default 0.01); \
          excluded?: [[x,y,z]] (holes taken out again), exclude_seeds?: [{body, at}] (the same, by a point on the wall); cycle?: drill|dwell|peck|chip_break|bore (default drill); \
          depth_mode?: bottom|full_diameter|through|depth (default full_diameter: the full diameter reaches the hole's bottom, the drill point \
@@ -134,7 +134,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&THREAD_CONTRACT)
         .output(output_schema_for::<ThreadOpResult>)
         .params(
-            "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can; the conversion follows later), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number of a thread mill); internal threads: seeds: [{body, at: [x,y,z] on the wall of a hole | name, same_diameter?}], \
+            "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number of a thread mill); internal threads: seeds: [{body, at: [x,y,z] on the wall of a hole | name, same_diameter?}], \
              diameter_tolerance?, excluded?, exclude_seeds? (as machining.op.drill); external threads: bosses: [{body, at: [x,y,z] on the cylindrical face | name}]; \
              diameter? (nominal, mm; default the model's thread, else the ISO metric coarse size that fits), pitch? (mm), length? (from the top), hand?: right|left, \
              climb? (default true), passes? (radial, default 2), spring_passes? (default 0), allowance? (mm radially, above 0 cuts deeper), \
@@ -671,6 +671,10 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
         return Err(bad(cmd, format!("tool {tool_n} is a turning tool ({}): the milling operations cannot use it", tool.kind.label())));
     }
     let setup = live_setup(s, &setup_name).map_err(|e| bad(cmd, e))?;
+    // A machine that turns and has no driven tools has nothing to mill with.
+    if let Some(m) = super::machining_machines::for_setup(&setup).filter(|m| !m.can_mill()) {
+        return Err(bad(cmd, format!("machine `{}` cannot mill: it turns and has no driven tools (tick driven tools and the C axis in the machine window, or choose a machine that mills)", m.name)));
+    }
     // 3+2: the operation's own tilted plane (`null`: none, whatever the setup's default says; absent: the default).
     let orientation = match p.get("orientation") {
         None => None,
@@ -1461,7 +1465,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         // Up to the next operation's clearance before the way to it (a turning path has no height above a work plane).
         if let (Some(last), Some(height), false) = (program.operations.last_mut(), built.path.start_height(), op.is_turning()) {
             // Two operations in different planes: each ends at its own clearance, a height in the other plane means nothing.
-            if last.lathe.is_none() && last.orientation == built.orientation {
+            if last.lathe.is_none() && built.lathe.is_none() && last.orientation == built.orientation {
                 last.path.rise_to(height);
             }
         }
@@ -1476,10 +1480,18 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let code = code.map_err(|e| bad(cmd, e.to_string()))?;
-    let rb = readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?;
-    if !rb.within() {
+    // A program that changes between milling and turning is read by no reader (each knows one technology): said, not passed off as checked.
+    let unchecked = program.mixed().then(|| "the program changes between milling and turning: the written code was not read back against the toolpaths".to_owned());
+    let rb = match &unchecked {
+        Some(_) => None,
+        None => Some(readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?),
+    };
+    if let Some(rb) = &rb
+        && !rb.within()
+    {
         return Err(bad(cmd, format!("G-code read-back deviation {:.4} mm exceeds allowed {:.4} mm", rb.max_deviation, rb.allowed)));
     }
+    notes_warnings.extend(unchecked.clone());
     let result = PostResult {
         format: code.format,
         extension: code.extension,
@@ -1487,12 +1499,9 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         post: post_name,
         operations: program.operations.len() as u64,
         work_offset: setup.work_offset,
-        readback: PostReadback {
-            max_deviation: rb.max_deviation,
-            allowed: rb.allowed,
-            cut_length: rb.cut_length,
-            cut_minutes: rb.cut_minutes,
-            within: rb.within(),
+        readback: match &rb {
+            Some(rb) => PostReadback { max_deviation: rb.max_deviation, allowed: rb.allowed, cut_length: rb.cut_length, cut_minutes: rb.cut_minutes, within: rb.within(), checked: true, unchecked: None },
+            None => PostReadback { max_deviation: 0.0, allowed: 0.0, cut_length: 0.0, cut_minutes: 0.0, within: false, checked: false, unchecked },
         },
         thinning: notes,
         warnings: notes_warnings,
@@ -1511,6 +1520,10 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// the owner's rule: 0.01 mm is enough.
 pub(super) fn thin_rough(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Built) -> Option<crate::schema::machining::ThinNote> {
     let CamOperation::Rough { params, cut, name, .. } = op else { return None };
+    // A driven tool's path is in radius and angle: nothing to thin by the milling look-ahead.
+    if built.lathe.is_some() {
+        return None;
+    }
     let (lookahead, acceleration, block_rate) = super::machining_rough::lookahead(setup)?;
     let allowance = eval_len(s, &params.stock_to_leave, "stock_to_leave").unwrap_or(0.0);
     let tolerance = (allowance * 0.1).max(0.01);
@@ -2097,7 +2110,7 @@ fn engine_chamfer(s: &Session, p: &CamChamferParams) -> std::result::Result<Cham
 }
 
 /// The spindle speed an operation runs at (also what tapping feeds from).
-fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
+pub(super) fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
     let rpm = match op {
         CamOperation::Contour { spindle_rpm, .. }
         | CamOperation::Pocket { spindle_rpm, .. }
@@ -2161,13 +2174,16 @@ pub(super) struct Built {
     lathe: Option<solidcraft_machining::LatheSpindle>,
     /// The tilted plane a 3+2 operation works in; its path is in that plane's coordinates.
     pub(super) orientation: Option<solidcraft_machining::Orientation>,
+    /// A milling operation of a lathe with driven tools: the path as shown (X, Y, Z of the setup; `path` is the driven tool's), and what to tell about it.
+    shown: Option<solidcraft_machining::Toolpath>,
+    mill_turn: Option<Value>,
 }
 
 impl Built {
     /// Remembers the path for the operations after it.
     fn keep(&self, s: &Session, op: &CamOperation, done: &mut Done) {
         // The dexel simulation of milling knows nothing of a lathe's path.
-        if op.is_turning() {
+        if op.is_turning() || self.lathe.is_some() {
             return;
         }
         // The path of a tilted operation is in another plane than the field the later operations cut.
@@ -2205,6 +2221,23 @@ pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done:
         Some((eff, tilt, notes)) => {
             let mut built = build_cuts(s, &eff, op, &Done::default())?;
             built.warnings.extend(notes);
+            // A lathe with driven tools: the plane path is turned into the driven tool's path (nothing is tilted in the program).
+            if super::machining_mill_turn::applies(setup).is_some() {
+                if let Some(clearance) = built.path.start_height() {
+                    built.path.rise_to(clearance);
+                }
+                let tool = s.doc.machining.tool(op.tool()).ok_or_else(|| format!("there is no tool {}", op.tool()))?;
+                let rpm = built.rpm.unwrap_or_else(|| op_spindle(op, tool));
+                let made = super::machining_mill_turn::finish(s, setup, op, &built.path, rpm, &tilt)?;
+                built.shown = Some(made.shown);
+                built.path = made.path;
+                built.cycles.clear();
+                built.lathe = Some(solidcraft_machining::LatheSpindle::driven(made.work));
+                built.rpm = Some(made.rpm);
+                built.warnings.extend(made.warnings);
+                built.mill_turn = Some(made.info);
+                return Ok(built);
+            }
             if matches!(op, CamOperation::Rough { .. }) && !done.paths.is_empty() {
                 built.warnings.push("a tilted roughing operation does not take the material of the operations before it into account".into());
             }
@@ -2785,7 +2818,10 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut built = built;
                 let note = thin_rough(s, &setup, op, &mut built);
-                let Built { path, cycles, warnings, rough, turn_minutes, turn, orientation, .. } = built;
+                let Built { path, cycles, warnings, rough, turn_minutes, turn, orientation, shown: plane, mill_turn, .. } = built;
+                let driven = mill_turn.is_some();
+                // A driven tool's path is in radius and angle: the view shows the path in the setup.
+                let path = plane.unwrap_or(path);
                 // A tilted operation is shown in its own plane.
                 let frame = match &orientation {
                     Some(o) => super::machining_tilt::tilted_frame(&frame, o),
@@ -2825,10 +2861,13 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                         },
                     });
                 }
+                if let Some(info) = mill_turn {
+                    shown["mill_turn"] = info;
+                }
                 if let Some(note) = note {
                     shown["thinning"] = json!(note);
                 }
-                if want_sim {
+                if want_sim && !driven {
                     sim_paths.push((operations.len(), path, frame, orientation));
                 }
                 operations.push(shown);
