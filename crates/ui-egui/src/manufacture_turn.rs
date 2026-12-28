@@ -8,7 +8,6 @@ use std::f64::consts::TAU;
 use serde_json::Value;
 
 use crate::manufacture_material::{Class, Frame, Hit, MOST_MARKERS, MOST_QUADS, Material, MaterialMesh, Quad, Totals};
-use cad_geom::det::DetMath;
 
 /// A stretch of the stock: Z range and the `(r_in, r_out)` rings of material.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +196,7 @@ pub(crate) fn material(reply: &Value, frame: Frame, ops: &[(String, Vec<[f64; 4]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath;
 
     fn frame() -> Frame {
         Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }

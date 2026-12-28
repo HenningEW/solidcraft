@@ -17,7 +17,6 @@ use solidcraft_engine::geom::Vec3Geom;
 
 use crate::SolveApp;
 use crate::dialogs::Kind;
-use cad_geom::det::DetMath;
 
 /// A quantised end point, so edges that meet share it.
 type Key = (i64, i64, i64);
@@ -240,6 +239,7 @@ pub(crate) fn click(app: &mut SolveApp, sel: &Sel, shift: bool, ctrl: bool) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath;
 
     /// A square of four edges 0..3 (0 bottom, 1 right, 2 top, 3 left), side 10, and an edge 4 hanging off a corner.
     fn square() -> Vec<Piece> {

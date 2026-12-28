@@ -8,7 +8,6 @@ use crate::dialogs::tool_body::ToolBody;
 use crate::dialogs_manufacture::{Operation, decimal, number};
 use crate::selection::SelInput;
 use crate::tool_form::{Control, Field};
-use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::machining::{CamEntryKind, CamRoughParams};
@@ -428,6 +427,7 @@ mod tests {
     use crate::dialogs::Kind;
     use crate::dialogs_manufacture::{commands, for_operation, start};
     use crate::scenario::Harness;
+    use cad_geom::det::DetMath;
 
     /// The window starts on the whole part with everything worked out, makes the operation and opens
     /// again on what was typed; switched to picked faces it measures its depth from them.
