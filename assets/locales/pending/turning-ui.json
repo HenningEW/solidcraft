@@ -31,7 +31,7 @@
     "manufacture.turn.css_on": "Constant surface speed",
     "manufacture.turn.depth": "Depth per pass",
     "manufacture.turn.direction": "Travel direction",
-    "manufacture.turn.direction_help": "Forward travels towards the chuck, backward away from it. A section can travel the other way.",
+    "manufacture.turn.direction_help": "Forward travels toward the chuck, backward away from it. A section can travel the other way.",
     "manufacture.turn.drill_centre": "Center drilling",
     "manufacture.turn.drill_deep": "Deep hole drilling",
     "manufacture.turn.drill_depth": "Depth of the full diameter",

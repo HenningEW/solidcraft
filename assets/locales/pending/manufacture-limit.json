@@ -6,7 +6,7 @@
     "manufacture.limit_help": "The tool does not leave the outline of the picked faces: everything beyond is cut off. Where the cut is made depends on the tool's position at the limit.",
     "manufacture.limit_open": "Open edges of the limit",
     "manufacture.limit_tool": "Tool at the limit",
-    "manufacture.limit_tool_center": "Tool centre on the edge",
+    "manufacture.limit_tool_center": "Tool center on the edge",
     "manufacture.limit_tool_inside": "Whole tool inside",
     "manufacture.limit_tool_outside": "May go fully beyond"
   }

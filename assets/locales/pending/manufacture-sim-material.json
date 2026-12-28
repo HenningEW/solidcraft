@@ -24,7 +24,7 @@
     "manufacture.sim_class_rest": "Rest over the part",
     "manufacture.sim_class_stock": "Stock",
     "manufacture.sim_compare": "Against part",
-    "manufacture.sim_compare_tip": "Colour the remaining material against the finished part: rest, on size, cut into the part",
+    "manufacture.sim_compare_tip": "Color the remaining material against the finished part: rest, on size, cut into the part",
     "manufacture.sim_incomplete": "Incomplete: an operation could not be planned or its path was cut short, so the material may differ from the program",
     "manufacture.sim_material": "Material",
     "manufacture.sim_material_busy": "Material: calculating {percent} %",
