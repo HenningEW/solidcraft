@@ -76,6 +76,8 @@ pub struct State {
     pub(crate) progress_shown: bool,
     /// The simulation of a setup's toolpaths, while it is on.
     pub(crate) sim: Option<crate::manufacture_sim::Sim>,
+    /// The simulation's toolpaths being planned off the window thread, while they are.
+    pub(crate) sim_job: Option<crate::manufacture_sim::Job>,
     /// The turned part's half section, stock and holder in the view, for a lathe setup.
     pub(crate) turn_view: Option<crate::manufacture_turn_view::TurnView>,
 }

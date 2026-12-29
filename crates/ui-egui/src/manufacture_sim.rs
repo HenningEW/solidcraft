@@ -143,6 +143,91 @@ pub(crate) struct Sim {
     pub legend_other: usize,
     /// The stock minus what the cutter has taken, run beside the window; `None` without a stock in the setup.
     pub material: Option<mat::Material>,
+    /// The names of the operations of the material's plan, in its order (for the progress window).
+    pub plan_names: Vec<String>,
+    /// When the simulation was set up ([`crate::now_ms`]): the material's run is timed from here.
+    pub started: f64,
+}
+
+/// The toolpaths of a simulation being planned beside the window thread, while they are.
+pub(crate) struct Job {
+    setup: String,
+    revision: u64,
+    started: f64,
+    done: std::sync::mpsc::Receiver<Vec<Result<serde_json::Value, String>>>,
+    progress: std::sync::Arc<solidcraft_engine::doc::progress::Progress>,
+}
+
+impl Job {
+    /// What the planning is on, and how long it has run (seconds).
+    pub(crate) fn state(&self) -> (Option<solidcraft_engine::doc::progress::Phase>, f64) {
+        (self.progress.phase(), ((crate::now_ms() - self.started) / 1000.0).max(0.0))
+    }
+}
+
+impl Drop for Job {
+    /// Closing the card, a newer design or leaving stops the planning nobody waits for.
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
+
+/// Starts the planning of `setup`'s simulation on a copy of the session. False where it cannot run beside the window
+/// (no threads, or the app plans on its own thread); the caller then builds the simulation at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_job(app: &mut SolveApp, setup: &str) -> bool {
+    if app.apply_off_thread.is_none() {
+        return false;
+    }
+    let lathe = app.session.doc.machining.setup(setup).is_some_and(|s| s.operations.iter().any(|o| o.is_turning()));
+    let mut commands = vec![("machining.toolpaths".to_owned(), json!({"setup": setup, "sim": true}))];
+    if lathe {
+        commands.push(("machining.turn.simulate".to_owned(), json!({"setup": setup, "steps": true, "max_runs": 300})));
+    }
+    let ahead = app.session.ahead();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
+    let watching = progress.clone();
+    let spawned = std::thread::Builder::new().name("simulation".into()).spawn(move || {
+        let replies = solidcraft_engine::doc::progress::watch(watching, || ahead.replies(&commands));
+        let _ = tx.send(replies.into_iter().map(|r| r.map_err(|e| e.to_string())).collect());
+    });
+    if spawned.is_err() {
+        return false;
+    }
+    app.manufacture.sim_job = Some(Job { setup: setup.to_owned(), revision: app.session.revision, started: crate::now_ms(), done: rx, progress });
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_job(_app: &mut SolveApp, _setup: &str) -> bool {
+    false
+}
+
+/// Takes the planned simulation in when it is done; a newer design drops it. Call once a frame.
+pub(crate) fn poll_job(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(job) = app.manufacture.sim_job.as_ref() else { return };
+    if job.revision != app.session.revision {
+        app.manufacture.sim_job = None;
+        return;
+    }
+    match job.done.try_recv() {
+        Ok(mut replies) => {
+            let Some(job) = app.manufacture.sim_job.take() else { return };
+            let turn = if replies.len() > 1 { replies.pop() } else { None };
+            match replies.pop() {
+                Some(Ok(reply)) => match Sim::assemble(app, &job.setup, reply, turn) {
+                    Ok(sim) => app.manufacture.sim = Some(sim),
+                    Err(error) => app.set_status(error, true),
+                },
+                Some(Err(error)) => app.set_status(error, true),
+                None => {}
+            }
+            ctx.request_repaint();
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => app.manufacture.sim_job = None,
+    }
 }
 
 /// The height the cutter has cleared each cell of the ground down to.
@@ -213,6 +298,12 @@ impl Ground {
 impl Sim {
     fn build(app: &mut SolveApp, setup: &str) -> Result<Sim, String> {
         let reply = app.run("machining.toolpaths", json!({"setup": setup, "sim": true}))?;
+        Sim::assemble(app, setup, reply, None)
+    }
+
+    /// The simulation of `setup` from its `machining.toolpaths` `reply` (with `sim`) and, for a lathe, the reply of
+    /// `machining.turn.simulate` when it was run beside the window; without it that is run here.
+    fn assemble(app: &mut SolveApp, setup: &str, reply: serde_json::Value, turn: Option<Result<serde_json::Value, String>>) -> Result<Sim, String> {
         let mut ops = Vec::new();
         let mut clock = 0.0;
         let hidden = crate::manufacture::hidden_ops(app, setup);
@@ -220,6 +311,7 @@ impl Sim {
         let lathe_setup = app.session.doc.machining.setup(setup).is_some_and(|s| s.operations.iter().any(|o| o.is_turning()));
         let inputs = material_inputs(&reply).or_else(|| if lathe_setup { material_frame(&reply).map(|f| (f, ([0.0; 3], [0.0; 3]))) } else { None });
         let mut plan_ops: Vec<mat::PlanOp> = Vec::new();
+        let mut plan_names: Vec<String> = Vec::new();
         let mut plan_times: Vec<Vec<f64>> = Vec::new();
         let mut incomplete = false;
         // A lathe setup: the material is the rotation body of `machining.turn.simulate`, not the dexel grid of a mill.
@@ -295,6 +387,7 @@ impl Sim {
                     let w = frame.to_work([p[0], p[1], p[2]]);
                     [w[0], w[1], w[2], p[3]]
                 });
+                plan_names.push(name.clone());
                 plan_ops.push(mat::PlanOp { tool, points: work.collect(), marks: marks.clone(), axis: work_axis });
                 plan_times.push(at.clone());
             } else {
@@ -314,7 +407,10 @@ impl Sim {
         let ground = if upright && !lathe { Ground::new(&ops) } else { None };
         let (legend, legend_other) = legend_of(&ops);
         let turn_reply = match (&inputs, lathe && !turn_ops.is_empty()) {
-            (Some(_), true) => app.run("machining.turn.simulate", json!({"setup": setup, "steps": true, "max_runs": 300})).ok(),
+            (Some(_), true) => match turn {
+                Some(done) => done.ok(),
+                None => app.run("machining.turn.simulate", json!({"setup": setup, "steps": true, "max_runs": 300})).ok(),
+            },
             _ => None,
         };
         if let (Some(r), Some((frame, _))) = (&turn_reply, &inputs) {
@@ -336,7 +432,20 @@ impl Sim {
                 mat::Material::new(mat::Plan { frame, stock, cell, ops: plan_ops, model }, plan_times, incomplete)
             })
         };
-        Ok(Sim { ops, time: 0.0, total: clock.max(1e-6), playing: true, speed: 8.0, ground, points: false, legend, legend_other, material })
+        Ok(Sim {
+            ops,
+            time: 0.0,
+            total: clock.max(1e-6),
+            playing: true,
+            speed: 8.0,
+            ground,
+            points: false,
+            legend,
+            legend_other,
+            material,
+            plan_names,
+            started: crate::now_ms(),
+        })
     }
 
     /// How many points of `op` have been reached, and where the cutter stands between the last of them and the next.
@@ -534,8 +643,15 @@ pub(crate) fn toggle(app: &mut SolveApp) {
     if app.manufacture.sim.take().is_some() {
         return;
     }
+    // A simulation that is being planned is not started a second time; its card cancels it.
+    if app.manufacture.sim_job.is_some() {
+        return;
+    }
     let setup = app.manufacture.picked.as_ref().map(|(s, _)| s.clone()).or_else(|| app.session.doc.machining.setups.first().map(|s| s.name.clone()));
     if let Some(setup) = setup {
+        if start_job(app, &setup) {
+            return;
+        }
         match Sim::build(app, &setup) {
             Ok(sim) => app.manufacture.sim = Some(sim),
             Err(error) => app.set_status(error, true),
@@ -808,6 +924,7 @@ fn paint_material_row(ui: &mut egui::Ui, material: Option<&mut mat::Material>, t
 
 /// The bar at the bottom of the view while a simulation is on: play/pause, the position and the speed.
 pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
+    poll_job(app, ctx);
     if app.manufacture.sim.is_none() {
         return;
     }

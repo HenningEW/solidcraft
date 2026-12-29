@@ -655,6 +655,15 @@ impl Material {
         self.prefix.get(op).copied().unwrap_or(0) + point
     }
 
+    /// Where the first run through the program stands: (operation from 0, operations, points done in it, its points).
+    pub(crate) fn frontier_place(&self) -> (usize, usize, usize, usize) {
+        let count = self.prefix.len();
+        let op = self.prefix.partition_point(|first| *first <= self.frontier).saturating_sub(1).min(count.saturating_sub(1));
+        let first = self.prefix.get(op).copied().unwrap_or(0);
+        let end = self.prefix.get(op + 1).copied().unwrap_or(self.total);
+        (op, count, self.frontier.saturating_sub(first).min(end - first.min(end)), end - first.min(end))
+    }
+
     /// Asks for the material at `position`; the newest ask wins.
     pub(crate) fn want(&mut self, position: usize) {
         self.wanted = Some(position.min(self.total));
@@ -829,6 +838,18 @@ mod tests {
             ops: vec![PlanOp { tool: tool(6.0), points, marks, axis: [0.0, 0.0, 1.0] }],
             model,
         })
+    }
+
+    /// The progress window names the operation and the move the first run is on.
+    #[test]
+    fn manufacture_material_frontier_place_names_operation_and_move() {
+        let mut m = Material::new(plan(slot_points(4.0), 0.1, Vec::new()).as_ref().clone(), vec![vec![0.0, 1.0, 2.0, 3.0]], false);
+        m.frontier = 0;
+        assert_eq!(m.frontier_place(), (0, 1, 0, 4));
+        m.frontier = 3;
+        assert_eq!(m.frontier_place(), (0, 1, 3, 4));
+        m.frontier = 4;
+        assert_eq!(m.frontier_place(), (0, 1, 4, 4));
     }
 
     /// The cell: 0.25 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so

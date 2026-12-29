@@ -1,0 +1,8 @@
+{
+  "en": {
+    "manufacture.progress.moves": "Move {step} of {steps} · {seconds} s"
+  },
+  "de": {
+    "manufacture.progress.moves": "Bewegung {step} von {steps} · {seconds} s"
+  }
+}
