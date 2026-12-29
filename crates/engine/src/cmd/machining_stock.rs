@@ -3,6 +3,7 @@
 //! corners beside a round bar or in a tube's bore. Where the shape cannot be read with certainty it is not
 //! guessed: the box is used and a note says so.
 
+use cad_geom::vec_geom::Vec2Geom;
 use cad_values::{Loop2, Region2, Vec2};
 use solidcraft_doc::machining::{CamSetup, CamStock};
 use solidcraft_machining::Field;
