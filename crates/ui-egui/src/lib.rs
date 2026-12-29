@@ -228,6 +228,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 pub mod manufacture;
 mod manufacture_browser;
+mod manufacture_contour_window;
 mod manufacture_library;
 mod manufacture_machines;
 mod manufacture_material;
