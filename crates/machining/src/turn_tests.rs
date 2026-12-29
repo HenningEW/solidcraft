@@ -1339,6 +1339,7 @@ fn stepped_program() -> Program {
             },
         ],
         work_offset: Some(1),
+        stock: None,
     }
 }
 

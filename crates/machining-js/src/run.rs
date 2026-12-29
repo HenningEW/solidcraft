@@ -409,6 +409,10 @@ pub(crate) fn encode(
     if let (Some(machine), Some(map)) = (machine, prog.as_object_mut()) {
         map.insert("machine".into(), machine_json(machine, per));
     }
+    if let (Some(stock), Some(map)) = (&program.stock, prog.as_object_mut()) {
+        let scaled = |v: [f64; 3]| json!([v[0] / per, v[1] / per, v[2] / per]);
+        map.insert("stock".into(), json!({"min": scaled(stock.min), "max": scaled(stock.max)}));
+    }
     let mut sandbox = boot(source, limits)?;
     sandbox.set_text("__cfg", &cfg.to_string())?;
     sandbox.set_text("__prog", &prog.to_string())?;

@@ -437,6 +437,7 @@ fn drill_program() -> Program {
     Program {
         comment: String::new(),
         work_offset: None,
+        stock: None,
         name: "Bracket (rev 2)".into(),
         operations: vec![Operation {
             name: "Drill".into(),
@@ -523,6 +524,7 @@ fn written_program_reads_back_as_the_same_path() {
     let program = Program {
         comment: String::new(),
         work_offset: None,
+        stock: None,
         name: "p".into(),
         operations: vec![Operation {
             name: "Contour".into(),
@@ -566,6 +568,7 @@ fn every_post_writes_within_its_own_precision() {
     let mut program = Program {
         comment: String::new(),
         work_offset: None,
+        stock: None,
         name: "p".into(),
         operations: vec![Operation {
             name: "Pocket".into(),
@@ -612,6 +615,7 @@ fn every_post_writes_within_its_own_precision() {
     let empty = Program {
         comment: String::new(),
         work_offset: None,
+        stock: None,
         name: "e".into(),
         operations: vec![Operation {
             path: Toolpath { moves: vec![Move::Rapid { to: Vec3::new(0.0, 0.0, 10.0) }] },
@@ -636,6 +640,7 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
     let program = Program {
         comment: String::new(),
         work_offset: None,
+        stock: None,
         name: "p".into(),
         operations: vec![Operation {
             name: "o".into(),
@@ -739,6 +744,7 @@ fn hostile_values_are_errors_never_panics() {
         let program = Program {
             comment: String::new(),
             work_offset: None,
+            stock: None,
             name: "x".into(),
             operations: vec![Operation {
                 name: "o".into(),
@@ -1582,6 +1588,7 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
             orientation: None,
         }],
         work_offset: None,
+        stock: None,
     };
     let post = Post::rs274();
     let text = emit(&program, &post).unwrap();
@@ -2086,6 +2093,7 @@ fn tilted_program() -> Program {
         comment: String::new(),
         operations: vec![plain_op("flat", -1.0, None), plain_op("side", -2.0, Some(tilt)), plain_op("flat again", -3.0, None)],
         work_offset: None,
+        stock: None,
     }
 }
 

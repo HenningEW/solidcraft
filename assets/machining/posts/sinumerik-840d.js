@@ -63,6 +63,8 @@ const post = {
   properties: {
     // "siemens" or "iso".
     dialect: "siemens",
+    // Writes the raw part (the setup's stock box) as WORKPIECE after the work offset, for the control's simulation. Siemens dialect only.
+    workpiece: true,
     // ISO dialect only: G291 at the start and G290 at the end switch the control into and out of it.
     isoMode: true,
     // Line numbers: 0 for none, otherwise the step (N10, N20, ...).
@@ -219,6 +221,24 @@ function onProgramStart(program) {
   // 5 and 6 are G505 and G506 in the Siemens dialect (G58 and G59 are shifts there).
   const wo = program.workOffset;
   blk(!iso && wo >= 5 ? "G50" + wo : "G" + (53 + wo));
+  writeWorkpiece(program);
+}
+
+// The raw part for the control's simulation: WORKPIECE(,,"","BOX",112,ZA,ZI,X0,Y0,X1,Y1), a box in the work
+// coordinates of the work offset just written (the manual: the definition refers to the active zero offset), ZA the top and ZI the
+// bottom (absolute), X0 Y0 and X1 Y1 the opposite corners (absolute). NOT checked against a control.
+function writeWorkpiece(program) {
+  if (!property("workpiece")) return;
+  const s = program.stock;
+  if (!s) {
+    note("raw part unknown: no WORKPIECE");
+    return;
+  }
+  if (iso) {
+    note("ISO dialect: no WORKPIECE");
+    return;
+  }
+  blk('WORKPIECE(,,"","BOX",112,' + [s.max[2], s.min[2], s.min[0], s.min[1], s.max[0], s.max[1]].map((v) => fmt(v)).join(",") + ")");
 }
 
 function onOperationStart(op) {

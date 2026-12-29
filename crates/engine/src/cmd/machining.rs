@@ -1491,7 +1491,8 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or(setup.name.as_str())
         .to_string();
     let comment = str_(p, "comment").unwrap_or(setup.post_opts.program_comment.as_str()).trim().to_string();
-    let mut program = Program { name: program_name, comment, operations: Vec::new(), work_offset: Some(setup.work_offset) };
+    let mut program =
+        Program { name: program_name, comment, operations: Vec::new(), work_offset: Some(setup.work_offset), stock: setup_stock(&setup) };
     let mut done = Done::default();
     let mut notes: Vec<crate::schema::machining::ThinNote> = Vec::new();
     let mut notes_warnings: Vec<String> = Vec::new();
@@ -1651,6 +1652,13 @@ pub(super) fn live_setup(s: &Session, name: &str) -> std::result::Result<CamSetu
 /// The setup's stock as a box in work coordinates (least, greatest corner). With a picked
 /// orientation the stock is stored in work coordinates; else it is a model-axis box, taken
 /// through the frame.
+/// The setup's stock as a box in its work coordinates, for the post's header.
+fn setup_stock(setup: &CamSetup) -> Option<solidcraft_machining::StockBounds> {
+    let frame = work_frame(setup).ok()?;
+    let (min, max) = stock_local(setup, &frame)?;
+    min.iter().chain(&max).all(|v| v.is_finite()).then_some(solidcraft_machining::StockBounds { min, max })
+}
+
 pub(super) fn stock_local(setup: &CamSetup, frame: &WorkFrame) -> Option<([f64; 3], [f64; 3])> {
     let stock = setup.stock?;
     if setup.wcs_orientation.from_picks() {
@@ -4192,6 +4200,33 @@ mod tests {
             let code = posted["code"].as_str().unwrap();
             assert!(code.contains(&format!("G42 {wanted}")), "{properties}: {code}");
         }
+    }
+
+    /// The Sinumerik post declares the setup's stock to the control's simulation (`WORKPIECE`), and the read-back passes over the line.
+    #[test]
+    fn the_sinumerik_post_writes_the_raw_part_for_the_controls_simulation() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 20, "height": 5, "body_name": "Plate"}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top", "stock": {"min": [0, 0, -5], "max": [50, 25, 15]}}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Edge", "tool": 1, "body": "Plate", "edges": [[20, 0, 5], [40, 10, 5], [20, 20, 5], [0, 10, 5]], "side": "outside",
+                   "clearance": 20, "retract": 12, "top": 5, "bottom": 3, "stepdown": 2}),
+        );
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d"}));
+        assert!(posted["readback"]["within"].as_bool().unwrap(), "{posted}");
+        let code = posted["code"].as_str().unwrap();
+        assert!(code.contains("\nWORKPIECE(,,\"\",\"BOX\",112,15,-5,0,0,50,25)\n"), "{code}");
+        let head = code.find("G54").unwrap();
+        assert!(head < code.find("WORKPIECE").unwrap() && code.find("WORKPIECE").unwrap() < code.find("T1 M6").unwrap(), "{code}");
+        let off = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d", "properties": {"workpiece": false}}));
+        assert!(!off["code"].as_str().unwrap().contains("WORKPIECE"), "{off}");
     }
 
     #[test]

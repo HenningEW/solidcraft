@@ -254,6 +254,7 @@ fn program_of(plan: &DrivenPlan, tool: &Tool) -> Program {
             orientation: None,
         }],
         work_offset: None,
+        stock: None,
     }
 }
 

@@ -16,7 +16,6 @@
 #![forbid(unsafe_code)]
 
 mod auto;
-pub mod progress;
 mod chain;
 mod chamfer;
 mod check;
@@ -52,6 +51,7 @@ mod planner;
 pub mod polar;
 mod post;
 mod program;
+pub mod progress;
 mod readback;
 mod rough;
 pub mod section_feed;
@@ -108,7 +108,8 @@ pub use params::{
 pub use path::{CompMode, Move, PathStats, Toolpath, arc_sweep, arc_sweep_xz};
 pub use post::{CommentStyle, LathePost, LineNumbers, LiveCodes, Post, RotaryPost, Units};
 pub use program::{
-    DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, OpTechnology, Operation, Orientation, PathOutput, Program, TiltAxis,
+    DrivenMode, DrivenWork, LatheSpindle, MachineCode, MachineOutput, OpTechnology, Operation, Orientation, PathOutput, Program, StockBounds,
+    TiltAxis,
 };
 pub use readback::{Readback, allowed_deviation, readback, turn_mismatches};
 pub use rough::{RoughLevel, Roughed, rough};

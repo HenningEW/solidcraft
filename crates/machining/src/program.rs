@@ -302,6 +302,17 @@ pub struct Program {
     /// `G54` to `G59`); left out, the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_offset: Option<u8>,
+    /// The raw part as a box in the program's work coordinates (mm), for a post that declares it to the control's
+    /// simulation; `None` when the setup has no stock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<StockBounds>,
+}
+
+/// The corners of a box (work coordinates, mm): lowest and highest X, Y and Z.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StockBounds {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
 }
 
 /// The machine code a backend wrote for a program: the text plus how it is

@@ -76,7 +76,7 @@ fn machining_program() -> Program {
     Program {
         comment: String::new(),
         name: "Plate (rev 2)".into(),
-        work_offset: Some(2),
+        work_offset: Some(2), stock: None,
         operations: vec![op("Contour", tool(1, 6.0), true, contour_path), op("Pocket", tool(2, 4.0), false, pocket_path)],
     }
 }
@@ -96,7 +96,7 @@ fn arc_program() -> Program {
             Move::Rapid { to: at(10.0, 20.0, 10.0) },
         ],
     };
-    Program { comment: String::new(), name: "arcs".into(), work_offset: None, operations: vec![op("Arcs", tool(1, 6.0), false, path)] }
+    Program { comment: String::new(), name: "arcs".into(), work_offset: None, stock: None, operations: vec![op("Arcs", tool(1, 6.0), false, path)] }
 }
 
 /// A script with `post` metadata and the two needed events, then `extra`.
@@ -606,7 +606,7 @@ fn a_post_is_a_machine_output() {
 #[test]
 fn a_program_the_post_cannot_hold_is_refused() {
     let post = bundled("linuxcnc");
-    let empty = Program { comment: String::new(), name: "x".into(), operations: vec![], work_offset: None };
+    let empty = Program { comment: String::new(), name: "x".into(), operations: vec![], work_offset: None, stock: None };
     assert!(post.encode(&empty).is_err());
     let mut p = arc_program();
     p.work_offset = Some(7);
@@ -637,7 +637,7 @@ fn drilling_program_as(cycle: solidcraft_machining::CycleKind, tool: Tool, expan
     let (path, cycles) = drill(&[hole(10.0), hole(20.0), hole(30.0)], &tool, &params, &cut(-8.0, 1.0)).unwrap();
     let mut o = op("Drill", tool, false, path);
     o.cycles = cycles;
-    Program { comment: String::new(), name: "Holes".into(), work_offset: None, operations: vec![o] }
+    Program { comment: String::new(), name: "Holes".into(), work_offset: None, stock: None, operations: vec![o] }
 }
 
 #[test]
@@ -994,7 +994,7 @@ fn turning_program() -> Program {
     Program {
         name: "Welle".into(),
         comment: String::new(),
-        work_offset: Some(1),
+        work_offset: Some(1), stock: None,
         operations: vec![
             Operation {
                 name: "Schruppen".into(),
@@ -1181,7 +1181,7 @@ fn driven_program(plan: &solidcraft_machining::turn_driven::DrivenPlan, tool: &T
     Program {
         name: "Driven".into(),
         comment: String::new(),
-        work_offset: Some(1),
+        work_offset: Some(1), stock: None,
         operations: vec![Operation {
             name: "Bohren".into(),
             tool: tool.clone(),
@@ -1317,7 +1317,7 @@ fn compensated_program() -> Program {
             Move::Rapid { to: at(25.0, 15.0, 10.0) },
         ],
     };
-    Program { comment: String::new(), name: "comp".into(), work_offset: None, operations: vec![op("Comp", tool(5, 6.0), false, path)] }
+    Program { comment: String::new(), name: "comp".into(), work_offset: None, stock: None, operations: vec![op("Comp", tool(5, 6.0), false, path)] }
 }
 
 #[test]
@@ -1709,7 +1709,7 @@ fn tilted_program() -> Program {
     Program {
         comment: String::new(),
         name: "tilt".into(),
-        work_offset: None,
+        work_offset: None, stock: None,
         operations: vec![side("flat", -1.0, None), side("side", -2.0, Some(tilt)), side("flat again", -3.0, None)],
     }
 }
@@ -2048,7 +2048,7 @@ fn mill_turn_mill() -> Program {
     Program {
         name: "Mixed".into(),
         comment: String::new(),
-        work_offset: Some(1),
+        work_offset: Some(1), stock: None,
         operations: vec![
             mill("Fraesen", true, vec![Move::Rapid { to: at3(0.0, 0.0, 10.0) }, Move::Feed { to: at3(0.0, 0.0, -1.0), feed: 200.0 }]),
             turn,
