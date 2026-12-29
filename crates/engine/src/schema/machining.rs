@@ -476,7 +476,7 @@ pub struct CuttingPresetParams {
     #[serde(default)]
     pub entry_angle: Option<f64>,
     #[serde(default)]
-    pub coolant: Option<bool>,
+    pub coolant: Option<serde_json::Value>,
 }
 
 /// Where the material library file is: `path`, else `machining-materials.json` in the user's
@@ -651,8 +651,8 @@ pub struct LibrarySaveToolParams {
     #[serde(default)]
     pub entry_angle: Option<f64>,
     /// Whether operations start with coolant on.
-    #[serde(default)]
-    pub coolant: Option<bool>,
+    /// The coolant operations start with: `true` (water from outside, or the first kind the machine has), `false` or a kind (water, water_through, air, air_through, high_pressure, high_pressure_through).
+    pub coolant: Option<serde_json::Value>,
     /// Overall length from the holder (mm).
     #[serde(default)]
     pub overall_length: Option<f64>,

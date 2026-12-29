@@ -583,13 +583,13 @@ impl Operation {
         let plunge = tool.real("plunge_feed");
         let stepdown = tool.real("stepdown").unwrap_or(diameter * 0.5);
         let stepover = tool.real("stepover").unwrap_or(diameter * 0.5);
-        let coolant = tool.tool["coolant"].as_bool();
+        let coolant = json_coolant(&tool.tool["coolant"]);
         self.cut = CuttingFields::of(known);
         self.plunge_feed = plain(plunge.or(Some(200.0)));
         self.stepdown = mm(stepdown);
         self.stepover = mm(stepover);
         if let Some(coolant) = coolant {
-            self.coolant = if coolant { Coolant::Water } else { Coolant::Off };
+            self.coolant = coolant;
         }
         if self.kind == OpKind::Face {
             // A facing pass is wide: three quarters of the diameter, and the tool leaves the
@@ -1337,6 +1337,11 @@ fn tool_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> boo
     coolant_rows(app, host, machine.as_deref(), &mut c.coolant) | shown
 }
 
+/// The coolant a tool or preset holds: `true`, `false` or a kind's key; none when it says nothing.
+pub(crate) fn json_coolant(v: &serde_json::Value) -> Option<Coolant> {
+    serde_json::from_value::<Coolant>(v.clone()).ok()
+}
+
 /// The words for a coolant in the operation's list.
 pub(crate) fn coolant_name(app: &SolveApp, coolant: Coolant) -> &str {
     match coolant {
@@ -1361,7 +1366,8 @@ pub(crate) fn offered_coolants(app: &SolveApp, machine: Option<&str>) -> Vec<Coo
 }
 
 /// The coolant row: a list of what the machine has, and a warning when the operation holds a
-/// coolant the machine lacks (the choice stays visible rather than being swapped silently).
+/// coolant the machine lacks (the choice stays visible; the program is then milled with the next kind
+/// the machine has or without coolant).
 pub(crate) fn coolant_rows(app: &SolveApp, host: &mut impl ToolBody, machine: Option<&str>, coolant: &mut Coolant) -> bool {
     let mut kinds = offered_coolants(app, machine);
     let missing = !kinds.contains(coolant);
@@ -1372,7 +1378,7 @@ pub(crate) fn coolant_rows(app: &SolveApp, host: &mut impl ToolBody, machine: Op
     let mut at = kinds.iter().position(|k| k == coolant).unwrap_or(0);
     let before = at;
     let label = tr!(app, "manufacture.coolant");
-    let warning = missing.then(|| tr!(app, "manufacture.coolant_missing", name = coolant_name(app, *coolant)).to_owned());
+    let warning = missing.then(|| tr!(app, "manufacture.coolant_unavailable", name = coolant_name(app, *coolant)).to_owned());
     let mut fields = vec![Field::choice("manufacture_coolant", label, &mut at, &names)];
     if let Some(w) = &warning {
         fields.push(Field::warning("manufacture_coolant_missing", w));
