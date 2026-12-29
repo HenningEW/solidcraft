@@ -336,6 +336,11 @@ pub(super) fn build(
     // The same material the path is planned in, followed again along the finished path: volume and rates are the path's own.
     let mut after = field.clone();
     let made = planned(&levels, outline.as_ref(), field, tool, &clear, &entry, &one)?;
+    // In the air beside the stock or in a bore the cutter does not feed: it lifts and crosses at rapid.
+    let mut made = made;
+    if let Some(m) = &raw {
+        made.path = super::machining_stock::lift_over_air(made.path, m, tool.radius(), heights.retract);
+    }
     let taken = after.measure(&made.path, tool).map_err(text)?;
     if made.path.moves.is_empty() {
         return Err("there is no material left that this tool reaches".into());
@@ -983,7 +988,7 @@ mod tests {
     fn a_setup_without_stock_uses_the_part_box_and_says_so() {
         let mut s = part();
         // A new setup: setting an existing one again keeps its stock.
-        run(&mut s, "machining.setup", json!({"name": "Frei", "work_origin": [0, 0, 20]}));
+        run(&mut s, "machining.setup", json!({"name": "Frei", "work_origin": [0, 0, 20], "material": "C45"}));
         let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
         let reply = run(
             &mut s,
