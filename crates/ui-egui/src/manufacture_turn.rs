@@ -81,7 +81,7 @@ pub(crate) fn revolve(runs: &[TurnRun], frame: &Frame, class: &dyn Fn(f64, f64) 
         if quads.len() >= MOST_QUADS {
             truncated = true;
         } else {
-            quads.push(Quad { p, n: nrm, class });
+            quads.push(Quad { p, n: nrm, ns: [nrm; 4], class });
         }
     };
     for (k, run) in runs.iter().enumerate() {
