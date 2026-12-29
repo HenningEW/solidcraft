@@ -118,7 +118,7 @@ pub(crate) fn revolve(runs: &[TurnRun], frame: &Frame, class: &dyn Fn(f64, f64) 
             }
         }
     }
-    MaterialMesh { at: 0, quads, truncated }
+    MaterialMesh { at: 0, part: 0, quads, truncated }
 }
 
 /// The nearest of `points` (work coordinates `[x, y, z, feed]`) to the collision at `[r, z]`.

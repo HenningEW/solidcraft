@@ -33,16 +33,32 @@ const CHUNK: usize = 400;
 const SLICE: usize = 2_000;
 /// Most quads of the material mesh (the grid's surface is clipped there).
 pub(crate) const MOST_QUADS: usize = 250_000;
+/// Into how many parts a move between two points is divided for the material shown while the cutter is on it (part 0 is the
+/// material at the point reached; part `k` has cut `k / PARTS` of the move to the next point).
+pub(crate) const PARTS: u8 = 8;
 /// Most collision markers kept per kind.
 pub(crate) const MOST_MARKERS: usize = 300;
 
-/// The column width for a setup: [`TARGET_CELL`], finer for a small cutter (a tenth of its diameter, at least 0.1 mm),
-/// and coarser as far as [`MOST_COLUMNS`] needs for a big stock. `size` is the stock's width and depth.
+/// The finest column width (mm).
+const FINEST_CELL: f64 = 0.05;
+/// The stock's longest side over this many columns is the width the simulation aims at (50 mm: 0.1 mm).
+const COLUMNS_ACROSS: f64 = 500.0;
+/// Columns up to which a sloped surface (one quad per column) still fits the mesh budget [`MOST_QUADS`] with room for the walls.
+const SLOPED_COLUMNS: f64 = 200_000.0;
+
+/// The column width for a setup: a share of the stock's longest side (`size` is its width and depth, 1/500, between
+/// [`FINEST_CELL`] and [`TARGET_CELL`]), at most a tenth of the smallest cutter's diameter (never below [`FINEST_CELL`]), not so
+/// fine that a sloped surface would overrun [`MOST_QUADS`] (but never coarser than [`TARGET_CELL`] for that), and coarser as
+/// far as [`MOST_COLUMNS`] needs for a big stock.
 pub(crate) fn cell_for(smallest_diameter: f64, size: [f64; 2]) -> f64 {
-    let fine =
-        if smallest_diameter.is_finite() && smallest_diameter > 0.0 { (smallest_diameter / 10.0).clamp(0.1, TARGET_CELL) } else { TARGET_CELL };
-    let coarsest = (size[0].max(0.0) * size[1].max(0.0) / MOST_COLUMNS as f64).sqrt();
-    fine.max(coarsest)
+    let (w, d) = (size[0].max(0.0), size[1].max(0.0));
+    let mut want = (w.max(d) / COLUMNS_ACROSS).clamp(FINEST_CELL, TARGET_CELL);
+    if smallest_diameter.is_finite() && smallest_diameter > 0.0 {
+        want = want.min((smallest_diameter / 10.0).max(FINEST_CELL));
+    }
+    let for_quads = (w * d / SLOPED_COLUMNS).sqrt().min(TARGET_CELL);
+    let coarsest = (w * d / MOST_COLUMNS as f64).sqrt();
+    want.max(for_quads).max(coarsest)
 }
 
 /// A setup's axes: the zero and the three axes in model coordinates.
@@ -190,19 +206,29 @@ pub(crate) struct Quad {
 /// and the shading smooths over them (a slope of about 63 degrees and flatter).
 const WALL_CELLS: f64 = 2.0;
 
-/// The smoothed normal of the material's top at a grid corner, by central differences of the four columns around it
-/// (`top(ix, iy)` is the top of column `ix, iy`). `None` where a column is missing or the tops jump by more than `jump`: there
-/// the edge is real and stays hard.
+/// The tops of the four columns around grid corner `(cx, cy)` (`top(ix, iy)` is the top of column `ix, iy`; order: x-1 y-1, x y-1,
+/// x-1 y, x y). `None` where a column is missing or the tops jump by more than `jump`: there the edge is real and stays hard.
+fn corner_tops(top: &dyn Fn(isize, isize) -> Option<f64>, cx: isize, cy: isize, jump: f64) -> Option<[f64; 4]> {
+    let t = [top(cx - 1, cy - 1)?, top(cx, cy - 1)?, top(cx - 1, cy)?, top(cx, cy)?];
+    let (lo, hi) = t.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
+    (hi - lo <= jump).then_some(t)
+}
+
+/// The smoothed normal of the material's top at a grid corner, by central differences of the four columns around it.
+/// `None` where the edge is real ([`corner_tops`]).
 fn corner_normal(top: &dyn Fn(isize, isize) -> Option<f64>, cx: isize, cy: isize, cell: f64, jump: f64) -> Option<[f32; 3]> {
-    let (a, b, c, d) = (top(cx - 1, cy - 1)?, top(cx, cy - 1)?, top(cx - 1, cy)?, top(cx, cy)?);
-    let (lo, hi) = (a.min(b).min(c).min(d), a.max(b).max(c).max(d));
-    if hi - lo > jump {
-        return None;
-    }
+    let [a, b, c, d] = corner_tops(top, cx, cy, jump)?;
     let gx = ((b + d) - (a + c)) / (2.0 * cell);
     let gy = ((c + d) - (a + b)) / (2.0 * cell);
     let len = (gx * gx + gy * gy + 1.0).sqrt();
     Some([(-gx / len) as f32, (-gy / len) as f32, (1.0 / len) as f32])
+}
+
+/// The height the smooth top of the material has at a grid corner: the mean of the four columns around it (a bilinear
+/// surface through the column tops instead of their steps). `None` where the edge is real ([`corner_tops`]).
+fn corner_height(top: &dyn Fn(isize, isize) -> Option<f64>, cx: isize, cy: isize, jump: f64) -> Option<f64> {
+    let t = corner_tops(top, cx, cy, jump)?;
+    Some(t.iter().sum::<f64>() / 4.0)
 }
 
 const UP: [f32; 3] = [0.0, 0.0, 1.0];
@@ -295,6 +321,8 @@ fn smooth_wall(
 pub(crate) struct MaterialMesh {
     /// The position of the program the material is that of.
     pub at: usize,
+    /// How much of the move after that position is cut too, in [`PARTS`]ths.
+    pub part: u8,
     pub quads: Vec<Quad>,
     /// The mesh stopped at [`MOST_QUADS`].
     pub truncated: bool,
@@ -452,9 +480,9 @@ impl Machine {
 
     /// One step of work: the material at `want` when someone asks, else the next part of the run through the program
     /// that finds the collisions and the totals. `None` when there is nothing left to do.
-    pub(crate) fn work(&mut self, want: Option<usize>) -> Option<Reply> {
-        if let Some(at) = want {
-            return Some(Reply::Mesh(self.show(at)));
+    pub(crate) fn work(&mut self, want: Option<(usize, u8)>) -> Option<Reply> {
+        if let Some((at, part)) = want {
+            return Some(Reply::Mesh(self.show_part(at, part)));
         }
         if self.done() {
             return None;
@@ -485,10 +513,42 @@ impl Machine {
 
     /// The material at position `to`.
     pub(crate) fn show(&mut self, to: usize) -> MaterialMesh {
+        self.show_part(to, 0)
+    }
+
+    /// The material at position `to` with `part` [`PARTS`]ths of the move to the next point cut as well (the cutter between two
+    /// points). The grid itself stays at `to`: the partial cut is made on a copy, and only for a feed move within an operation.
+    pub(crate) fn show_part(&mut self, to: usize, part: u8) -> MaterialMesh {
         let to = to.min(self.plan.total());
         self.restore(to);
         self.run(to);
-        self.mesh()
+        let part = part.min(PARTS - 1);
+        match self.partial(to, part) {
+            Some(grid) => self.mesh_of(&grid, part),
+            None => self.mesh_of(&self.grid, part),
+        }
+    }
+
+    /// A copy of the grid with `part` [`PARTS`]ths of the move into the point at `to` cut on top of it.
+    fn partial(&self, to: usize, part: u8) -> Option<Dexels> {
+        if part == 0 || self.at != to {
+            return None;
+        }
+        let (k, n) = self.plan.locate(to)?;
+        let op = self.plan.ops.get(k)?;
+        if n == 0 || !self.usable.get(k).copied().unwrap_or(false) {
+            return None;
+        }
+        let (a, b) = (op.points.get(n - 1)?, op.points.get(n)?);
+        if b[3] <= 0.0 {
+            return None;
+        }
+        let f = f64::from(part) / f64::from(PARTS);
+        let mid = Vec3::new(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f);
+        let mut grid = self.grid.clone();
+        let moves = vec![Move::Rapid { to: Vec3::new(a[0], a[1], a[2]) }, Move::Feed { to: mid, feed: b[3] }];
+        grid.apply_path_axis(&Toolpath { moves }, &op.tool, op.axis);
+        Some(grid)
     }
 
     /// Cuts on from where the grid is to position `to`, in chunks that end at checkpoints, at operations' ends and at
@@ -573,11 +633,11 @@ impl Machine {
     }
 
     /// The surface of the material now, in model coordinates, its tops coloured against the part.
-    fn mesh(&self) -> MaterialMesh {
-        let surface = self.grid.surface_mesh_clipped(MOST_QUADS);
+    fn mesh_of(&self, grid: &Dexels, part: u8) -> MaterialMesh {
+        let surface = grid.surface_mesh_clipped(MOST_QUADS);
         let frame = self.plan.frame;
         let (min, max) = self.plan.stock;
-        let cell = self.grid.cell();
+        let cell = grid.cell();
         let diagonal = (0..3).map(|i| (max[i] - min[i]) * (max[i] - min[i])).sum::<f64>().sqrt();
         // The surface is lifted a hair off the part, so that where they meet they do not fight for the pixels.
         let hair = (diagonal * 3e-4).max(0.01);
@@ -593,9 +653,10 @@ impl Machine {
             if ix < 0 || iy < 0 {
                 return None;
             }
-            self.grid.top_at(min[0] + (ix as f64 + 0.5) * cell, min[1] + (iy as f64 + 0.5) * cell)
+            grid.top_at(min[0] + (ix as f64 + 0.5) * cell, min[1] + (iy as f64 + 0.5) * cell)
         };
         let normal = |ix: isize, iy: isize| corner_normal(&top, ix, iy, cell, jump);
+        let height = |ix: isize, iy: isize| corner_height(&top, ix, iy, jump);
         for (corners, normals) in surface.positions.as_chunks::<4>().0.iter().zip(surface.normals.as_chunks::<4>().0.iter()) {
             let n = normals[0];
             let work: [[f64; 3]; 4] = std::array::from_fn(|i| corners[i].map(f64::from));
@@ -619,7 +680,12 @@ impl Machine {
                         return;
                     }
                     for (a, b, ns) in top_strip(ix, end, row, &normal, split) {
-                        place([[xa(a), y0, z], [xa(b), y0, z], [xa(b), y1, z], [xa(a), y1, z]], n, ns.unwrap_or([n; 4]), class, quads);
+                        // A sloped column is a face through the smooth heights at its corners (the top of its own column at a hard
+                        // corner), so the grid's staircase is not seen; a flat run stays at its height.
+                        let on_top = ns.is_some() && top(a as isize, row as isize).is_some_and(|t| (t - z).abs() < 2e-3);
+                        let at = |cx: usize, cy: usize| if on_top { height(cx as isize, cy as isize).unwrap_or(z) } else { z };
+                        let q = [[xa(a), y0, at(a, row)], [xa(b), y0, at(b, row)], [xa(b), y1, at(b, row + 1)], [xa(a), y1, at(a, row + 1)]];
+                        place(q, n, ns.unwrap_or([n; 4]), class, quads);
                     }
                 };
                 match &self.heights {
@@ -629,7 +695,7 @@ impl Machine {
                         // material left above it (a side cut of a tilted operation) is not a surface the part's heights speak of.
                         let class_of = |ix: usize| {
                             let centre = (min[0] + (ix as f64 + 0.5) * cell, min[1] + (row as f64 + 0.5) * cell);
-                            if self.grid.top_at(centre.0, centre.1).is_some_and(|top| (top - z).abs() < 2e-3) {
+                            if grid.top_at(centre.0, centre.1).is_some_and(|top| (top - z).abs() < 2e-3) {
                                 heights.classify(ix, row, z, tol)
                             } else {
                                 (Class::Stock, z)
@@ -656,10 +722,14 @@ impl Machine {
                 let zhi = work.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
                 let beside = |s: f64| {
                     let side = (cx + s * f64::from(n[0]) * cell * 0.5, cy + s * f64::from(n[1]) * cell * 0.5);
-                    self.grid.top_at(side.0, side.1).is_some_and(|t| (t - zhi).abs() < 2e-3)
+                    grid.top_at(side.0, side.1).is_some_and(|t| (t - zhi).abs() < 2e-3)
                 };
                 if split && (beside(1.0) || beside(-1.0)) {
                     for (q, ns) in smooth_wall(work, n, [min[0], min[1]], cell, jump, &normal, split) {
+                        // A riser whose corners are all smooth is not drawn: the tops on both sides meet at the smooth heights.
+                        if ns != [n; 4] {
+                            continue;
+                        }
                         place(q, n, ns, Class::Stock, &mut quads);
                     }
                 } else {
@@ -669,7 +739,7 @@ impl Machine {
                 place(work, n, [n; 4], Class::Stock, &mut quads);
             }
         }
-        MaterialMesh { at: self.at, quads, truncated: surface.truncated }
+        MaterialMesh { at: self.at, part, quads, truncated: surface.truncated }
     }
 }
 
@@ -679,7 +749,7 @@ enum Link {
     Waiting(Arc<Plan>),
     #[cfg(not(target_arch = "wasm32"))]
     Thread {
-        ask: std::sync::mpsc::Sender<usize>,
+        ask: std::sync::mpsc::Sender<(usize, u8)>,
         answers: std::sync::mpsc::Receiver<Reply>,
     },
     #[cfg(target_arch = "wasm32")]
@@ -713,7 +783,7 @@ pub(crate) struct Material {
     pub show: bool,
     /// Its tops are coloured against the part.
     pub compare: bool,
-    wanted: Option<usize>,
+    wanted: Option<(usize, u8)>,
     in_flight: bool,
     /// Of a [`Link::Fixed`] material: which picture is shown.
     shown: Option<usize>,
@@ -805,9 +875,32 @@ impl Material {
         (op, count, self.frontier.saturating_sub(first).min(end - first.min(end)), end - first.min(end))
     }
 
+    /// The position at simulated time `time` and how far the cutter is on its way to the next point, in [`PARTS`]ths.
+    pub(crate) fn position_part(&self, time: f64) -> (usize, u8) {
+        let mut part = 0;
+        for at in &self.times {
+            let n = at.partition_point(|t| *t <= time);
+            if n >= 1 && n < at.len() {
+                let span = at[n] - at[n - 1];
+                if span > 1e-9 {
+                    let f = ((time - at[n - 1]) / span).clamp(0.0, 1.0);
+                    part = ((f * f64::from(PARTS)) as u8).min(PARTS - 1);
+                }
+                break;
+            }
+        }
+        (self.position(time), part)
+    }
+
     /// Asks for the material at `position`; the newest ask wins.
+    #[cfg(test)]
     pub(crate) fn want(&mut self, position: usize) {
-        self.wanted = Some(position.min(self.total));
+        self.want_part(position, 0);
+    }
+
+    /// Asks for the material at `position` with `part` [`PARTS`]ths of the next move cut too.
+    pub(crate) fn want_part(&mut self, position: usize, part: u8) {
+        self.wanted = Some((position.min(self.total), part.min(PARTS - 1)));
     }
 
     fn take(&mut self, reply: Reply) {
@@ -834,7 +927,7 @@ impl Material {
     pub(crate) fn poll(&mut self, ctx: &egui::Context) {
         if let Link::Fixed(meshes) = &self.link {
             if let Some(w) = self.wanted.take() {
-                let done = self.prefix.iter().skip(1).filter(|p| **p <= w).count() + usize::from(w >= self.total && !self.prefix.is_empty());
+                let done = self.prefix.iter().skip(1).filter(|p| **p <= w.0).count() + usize::from(w.0 >= self.total && !self.prefix.is_empty());
                 let k = done.min(meshes.len().saturating_sub(1));
                 if self.shown != Some(k) {
                     self.mesh = meshes.get(k).cloned();
@@ -848,7 +941,7 @@ impl Material {
             let plan = plan.clone();
             self.link = start(plan, ctx);
         }
-        let ask = self.wanted.filter(|w| !self.in_flight && self.mesh.as_ref().is_none_or(|m| m.at != *w));
+        let ask = self.wanted.filter(|w| !self.in_flight && self.mesh.as_ref().is_none_or(|m| (m.at, m.part) != *w));
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut replies = Vec::new();
@@ -898,7 +991,7 @@ impl Material {
     /// Whether the worker still has something to do, so the window must go on asking.
     pub(crate) fn busy(&self) -> bool {
         !matches!(self.link, Link::Stopped)
-            && (!self.done || self.in_flight || self.wanted.is_some_and(|w| self.mesh.as_ref().is_none_or(|m| m.at != w)))
+            && (!self.done || self.in_flight || self.wanted.is_some_and(|w| self.mesh.as_ref().is_none_or(|m| (m.at, m.part) != w)))
     }
 }
 
@@ -906,7 +999,7 @@ impl Material {
 #[cfg(not(target_arch = "wasm32"))]
 fn start(plan: Arc<Plan>, ctx: &egui::Context) -> Link {
     use std::sync::mpsc::{TryRecvError, channel};
-    let (ask, requests) = channel::<usize>();
+    let (ask, requests) = channel::<(usize, u8)>();
     let (reply, answers) = channel::<Reply>();
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new().name("material-sim".into()).spawn(move || {
@@ -918,7 +1011,7 @@ fn start(plan: Arc<Plan>, ctx: &egui::Context) -> Link {
                 return;
             }
         };
-        let mut want: Option<usize> = None;
+        let mut want: Option<(usize, u8)> = None;
         loop {
             loop {
                 match requests.try_recv() {
@@ -993,21 +1086,35 @@ mod tests {
         assert_eq!(m.frontier_place(), (0, 1, 4, 4));
     }
 
-    /// The cell: 0.25 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so
-    /// that the grid keeps to the column limit: 1000 × 1000 mm at 1 000 000 columns is 1 mm.
+    /// The cell: the stock's longest side over 500 (0.05 to 0.25 mm), at most a tenth of the smallest cutter (not below 0.05 mm),
+    /// not finer than a sloped surface's quads allow, coarser for a big stock so that the grid keeps to the column limit.
     #[test]
     fn manufacture_material_cell_follows_cutter_and_stock() {
-        assert_eq!(cell_for(10.0, [100.0, 100.0]), 0.25);
-        // A 200 x 200 mm stock needs at least sqrt(40 000 / 1 000 000) = 0.2 mm to stay within the columns: that wins over the 0.1 mm of a 1 mm cutter.
-        assert!((cell_for(1.0, [200.0, 200.0]) - 0.2).abs() < 1e-12);
-        // A 50 x 50 mm stock needs only 0.05 mm, so the cutter's tenth (at least 0.1) decides.
-        assert_eq!(cell_for(1.0, [50.0, 50.0]), 0.1);
-        assert_eq!(cell_for(0.2, [50.0, 50.0]), 0.1);
-        assert!((cell_for(10.0, [1000.0, 1000.0]) - (1_000_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
-        assert_eq!(cell_for(f64::NAN, [10.0, 10.0]), TARGET_CELL);
-        // And the grid really keeps to it.
-        let cell = cell_for(10.0, [1000.0, 1000.0]);
-        assert!(((1000.0 / cell).ceil() as usize).pow(2) <= MOST_COLUMNS + 2 * (1000.0 / cell) as usize + 1);
+        // Test.sc: 50 x 25 stock, cutter 10 mm: 50 / 500 = 0.1 mm, 125 000 columns (under the 200 000 a sloped surface may have).
+        let cell = cell_for(10.0, [50.0, 25.0]);
+        assert!((cell - 0.1).abs() < 1e-12, "{cell}");
+        assert!(((50.0 / cell).ceil() * (25.0 / cell).ceil()) <= SLOPED_COLUMNS);
+        // A small stock gets the finest cell, 0.05 mm, where the cutter allows it: 20 / 500 = 0.04 is clamped.
+        assert_eq!(cell_for(10.0, [20.0, 20.0]), 0.05);
+        // The cutter's tenth caps the cell (a 1 mm cutter: 0.1), but never below 0.05 (a 0.2 mm cutter).
+        assert_eq!(cell_for(1.0, [100.0, 40.0]), 0.2f64.min(0.1).max((100.0f64 * 40.0 / SLOPED_COLUMNS).sqrt()));
+        assert_eq!(cell_for(0.2, [50.0, 50.0]), 0.05f64.max((2500.0f64 / SLOPED_COLUMNS).sqrt()));
+        // No cutter known: the stock alone decides.
+        assert_eq!(cell_for(f64::NAN, [100.0, 100.0]), (10_000.0f64 / SLOPED_COLUMNS).sqrt().max(0.2));
+        // A 100 x 100 stock: 0.2 by its side, 0.2236 by the quads of a slope (10 000 / 0.2236^2 = 200 000).
+        assert!((cell_for(10.0, [100.0, 100.0]) - (10_000.0f64 / SLOPED_COLUMNS).sqrt()).abs() < 1e-12);
+        // A 150 x 150 stock stays at the 0.25 mm target (no coarser than before), 200 x 200 too.
+        assert_eq!(cell_for(10.0, [150.0, 150.0]), TARGET_CELL);
+        assert_eq!(cell_for(10.0, [200.0, 200.0]), TARGET_CELL);
+        // A 1000 x 1000 stock: the column limit decides, 1 mm, and the grid really keeps to it.
+        let big = cell_for(10.0, [1000.0, 1000.0]);
+        assert!((big - (1_000_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
+        assert!(((1000.0 / big).ceil() as usize).pow(2) <= MOST_COLUMNS + 2 * (1000.0 / big) as usize + 1);
+        // No stock size is ever finer than the finest cell or has more columns than the limit allows.
+        for side in [5.0, 30.0, 80.0, 300.0, 3000.0] {
+            let c = cell_for(0.5, [side, side]);
+            assert!(c >= FINEST_CELL && ((side / c).ceil() as usize).pow(2) <= MOST_COLUMNS + 2 * (side / c) as usize + 1, "{side}: {c}");
+        }
     }
 
     /// A slot of width 6 from x = 4 to 16 (centre line y = 10), 4 deep in a block 10 high: the cutter's flat end sweeps the
@@ -1129,7 +1236,7 @@ mod tests {
         assert!(totals.removed_volume > 380.0 && totals.rapid_lines == 0 && totals.shank_lines == 0 && !totals.approximate);
         // A request for the material is served before the rest of the run.
         let mut n = Machine::new(plan(slot_points(4.0), 0.2, Vec::new())).expect("machine");
-        assert!(matches!(n.work(Some(2)), Some(Reply::Mesh(mesh)) if mesh.at == 2));
+        assert!(matches!(n.work(Some((2, 0))), Some(Reply::Mesh(mesh)) if mesh.at == 2));
         assert!(!n.done());
     }
 
@@ -1299,5 +1406,83 @@ mod tests {
         let mesh = m.show(total);
         assert!(!mesh.quads.is_empty());
         assert!(mesh.quads.iter().all(|q| q.ns == [q.n; 4]), "{:?}", mesh.quads.iter().find(|q| q.ns != [q.n; 4]));
+    }
+
+    /// The smooth height at a corner is the mean of the four columns around it: on the ramp z = 0.5 x that is the ramp's own height at
+    /// the corner; flat stays flat; a wall (over the limit) or a missing column gives none.
+    #[test]
+    fn manufacture_material_corner_height_is_the_mean_of_four_columns() {
+        let cell = 0.5;
+        let jump = WALL_CELLS * cell;
+        let ramp = |ix: isize, _: isize| Some(0.5 * (ix as f64 + 0.5) * cell);
+        let got = corner_height(&ramp, 4, 4, jump).expect("smooth");
+        assert!((got - 0.5 * 4.0 * cell).abs() < 1e-12, "{got}");
+        assert_eq!(corner_height(&|_: isize, _: isize| Some(3.0), 4, 4, jump), Some(3.0));
+        assert_eq!(corner_height(&|ix: isize, _: isize| Some(if ix < 4 { 0.0 } else { 5.0 }), 4, 4, jump), None);
+        assert_eq!(corner_height(&|ix: isize, _: isize| (ix >= 0).then_some(1.0), 0, 3, jump), None);
+    }
+
+    /// A groove of a ball cutter: its sloped faces meet at the same height at every shared corner (no staircase), they are not flat,
+    /// and no riser of the grid's staircase is left between them (a side face keeps only its own normal).
+    #[test]
+    fn manufacture_material_sloped_tops_are_continuous_and_risers_gone() {
+        let mut p = (*plan(slot_points(4.0), 0.25, Vec::new())).clone();
+        p.ops[0].tool = Tool::new(1, ToolKind::BallEndmill, 6.0, 20.0);
+        let mut m = Machine::new(Arc::new(p)).expect("machine");
+        let total = m.plan.total();
+        let mesh = m.show(total);
+        let mut corners: std::collections::BTreeMap<(i64, i64), f32> = std::collections::BTreeMap::new();
+        let (mut lowest, mut highest) = (f32::INFINITY, f32::NEG_INFINITY);
+        for q in &mesh.quads {
+            if q.n[2].abs() <= 0.5 {
+                assert_eq!(q.ns, [q.n; 4], "a riser must be hard");
+            } else if q.n[2] > 0.5 && q.ns != [q.n; 4] {
+                for c in q.p {
+                    let key = ((f64::from(c[0]) * 1000.0).round() as i64, (f64::from(c[1]) * 1000.0).round() as i64);
+                    // Where the tops jump by more than the limit (0.5 mm here) the corner is a real wall's and the columns keep their own.
+                    let at = *corners.entry(key).or_insert(c[2]);
+                    assert!((at - c[2]).abs() < 1e-4 || (at - c[2]).abs() > 0.4, "corner {key:?}: {at} vs {}", c[2]);
+                    lowest = lowest.min(c[2]);
+                    highest = highest.max(c[2]);
+                }
+            }
+        }
+        assert!(!corners.is_empty(), "the groove has sloped tops");
+        assert!(highest - lowest > 0.5, "the sloped tops are not one height: {lowest}..{highest}");
+    }
+
+    /// Between two points the material is cut a part of the way: its volume lies between that at the two points, the move's share
+    /// is the share of the way, the grid itself stays at the point, and only a feed move within an operation has parts.
+    #[test]
+    fn manufacture_material_part_of_a_move_is_cut_on_a_copy() {
+        let mut m = Machine::new(plan(slot_points(4.0), 0.5, Vec::new())).expect("machine");
+        m.run(2);
+        let (v2, mid) = (m.grid.volume(), m.partial(2, 4).expect("a feed move").volume());
+        assert_eq!(m.grid.volume(), v2, "the grid stays at the point");
+        m.run(3);
+        let v3 = m.grid.volume();
+        // Points 2 -> 3 run x = 4 .. 16 at the same depth: halfway (x = 10) is half of the cut length, 24 mm³ per mm.
+        assert!(v3 < mid && mid < v2, "{v3} < {mid} < {v2}");
+        assert!(((v2 - mid) - 0.5 * (v2 - v3)).abs() < 0.03 * (v2 - v3), "{} of {}", v2 - mid, v2 - v3);
+        // No part at a rapid (point 3 is one), at an operation's start or with part 0.
+        assert!(m.partial(3, 4).is_none() && m.partial(0, 4).is_none() && m.partial(2, 0).is_none());
+        // The mesh carries the part it was asked for and differs from the one at the point; part 0 is the point's own.
+        let whole = m.show(2);
+        let halfway = m.show_part(2, 4);
+        assert_eq!((halfway.at, halfway.part), (2, 4));
+        assert_ne!(halfway.quads, whole.quads);
+        assert_eq!(m.show_part(2, 0).quads, whole.quads);
+        assert_eq!(m.show(3).quads, m.show_part(3, 4).quads, "a rapid has no parts");
+    }
+
+    /// The part of a move follows the time between the two points; at a point it is 0.
+    #[test]
+    fn manufacture_material_position_part_follows_the_time_between_points() {
+        let m = Material::new(plan(slot_points(4.0), 0.5, Vec::new()).as_ref().clone(), vec![vec![0.0, 1.0, 2.0, 3.0]], false);
+        assert_eq!(m.position_part(1.5), (2, 4));
+        assert_eq!(m.position_part(2.0), (3, 0));
+        assert_eq!(m.position_part(1.99), (2, 7));
+        assert_eq!(m.position_part(0.0), (1, 0));
+        assert_eq!(m.position_part(9.0), (4, 0));
     }
 }

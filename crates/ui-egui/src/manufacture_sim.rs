@@ -19,7 +19,7 @@ const RAPID: f64 = 5000.0;
 /// The newest moves, drawn bright; older ones stay as a faint trace.
 const TRAIL: usize = 250;
 /// Most cells across the ground the cutter has swept.
-const MOST_CELLS: f64 = 360.0;
+const MOST_CELLS: f64 = 512.0;
 
 /// Most point markers drawn in one frame; above it only every n-th is drawn and the bar says so.
 const MOST_MARKS: usize = 20_000;
@@ -263,7 +263,7 @@ impl Ground {
         if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
             return None;
         }
-        let cell = (w.max(h) / MOST_CELLS).max(radius / 12.0).max(0.05);
+        let cell = (w.max(h) / MOST_CELLS).max(radius / 20.0).max(0.05);
         let (nx, ny) = ((w / cell).ceil() as usize + 1, (h / cell).ceil() as usize + 1);
         if nx.saturating_mul(ny) > 1_000_000 {
             return None;
@@ -1014,8 +1014,8 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
         sim.update_ground();
         let time = sim.time;
         if let Some(m) = &mut sim.material {
-            let position = m.position(time);
-            m.want(position);
+            let (position, part) = m.position_part(time);
+            m.want_part(position, part);
             m.poll(ctx);
             if m.busy() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1226,8 +1226,8 @@ mod tests {
         assert_eq!(m.total, points);
         assert_eq!(m.position(0.0), 1);
         assert_eq!(m.position(sim.total + 1.0), points);
-        // A 10 mm cutter on a 50 x 40 stock: the cell is the 0.25 mm target.
-        assert!((m.cell - mat::TARGET_CELL).abs() < 1e-12);
+        // A 10 mm cutter on a 50 x 40 stock: the longest side over 500 columns, 0.1 mm (200 000 columns).
+        assert!((m.cell - 0.1).abs() < 1e-12, "{}", m.cell);
         assert!(!m.incomplete);
     }
 
