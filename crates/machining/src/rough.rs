@@ -1537,6 +1537,8 @@ mod tests {
         // Follow the path through the stock: where no material stands under a feed move at depth, it is idle.
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
         let (mut run, mut longest, mut rapids, mut at_longest) = (0.0_f64, 0.0_f64, 0, Vec3::new(0.0, 0.0, 0.0));
+        // Idle feed along a wall (a part stands within 0.2 mm beyond the cutter) is a light clean-up pass, counted apart.
+        let mut along_walls = 0.0_f64;
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
@@ -1544,8 +1546,13 @@ mod tests {
                 if level {
                     let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
                     let steps = if matches!(m, Move::Feed { .. }) { (a.dist(b) / 0.5).ceil().max(1.0) as usize } else { 1 };
-                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= to.z + 0.01);
-                    run = if idle { run + a.dist(b) } else { 0.0 };
+                    let at = |k: usize| a.lerp(b, k as f64 / steps as f64);
+                    let idle = (1..=steps).all(|k| walk.highest(at(k), 4.98) <= to.z + 0.01);
+                    let wall = (1..=steps).any(|k| walk.highest(at(k), 5.2) > to.z + 0.01);
+                    if idle && wall {
+                        along_walls += a.dist(b);
+                    }
+                    run = if idle && !wall { run + a.dist(b) } else { 0.0 };
                     if run > longest {
                         (longest, at_longest) = (run, to);
                     }
@@ -1560,6 +1567,10 @@ mod tests {
         println!("longest idle feed {longest:.1} mm (ends at {at_longest:?}), {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
+        // The loops around an island come once or twice at the wall (a light pass takes what the steps left), not
+        // thirty times: the two islands' loops at the cutter's distance are 2 * (30 + 40) * 2 = 280 mm long, three passes each.
+        println!("{along_walls:.0} mm of idle feed along the walls");
+        assert!(along_walls <= 3.0 * 280.0, "{along_walls:.0} mm of idle feed along the walls");
         assert!(rapids > 0);
     }
 
