@@ -1684,7 +1684,7 @@ mod tests {
         );
         assert!(
             idle <= 0.10 * feed,
-            "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing sideways, {down:.0} mm straight down in the air, {hops} hops, {lifts} lifts"
+            "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing sideways, {down:.0} mm straight down in the air, {hops} hops, {lifts} lifts; sideways idle: {at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm"
         );
     }
 
