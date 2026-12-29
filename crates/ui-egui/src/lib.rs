@@ -237,6 +237,7 @@ mod manufacture_holders;
 mod manufacture_posts;
 mod manufacture_progress;
 mod manufacture_sim;
+mod manufacture_stale;
 mod manufacture_turn;
 mod manufacture_turn_view;
 mod material_card_review;

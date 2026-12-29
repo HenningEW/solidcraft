@@ -3024,6 +3024,10 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some((min, max)) = stock_local(&setup, &frame) {
             reply["stock"] = json!({"min": min, "max": max});
         }
+    } else {
+        // Kept with the design, which saves them as a cache (`toolpath_cache`): a script or the CLI that plans
+        // and saves gives a file that opens without planning, as the window does.
+        s.store_toolpaths(&setup_name, &reply);
     }
     Ok(reply)
 }

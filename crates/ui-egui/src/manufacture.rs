@@ -78,6 +78,11 @@ pub struct State {
     pub(crate) sim: Option<crate::manufacture_sim::Sim>,
     /// The simulation's toolpaths being planned off the window thread, while they are.
     pub(crate) sim_job: Option<crate::manufacture_sim::Job>,
+    /// The operations whose saved toolpaths no longer stand (a file opened with paths planned on
+    /// another model): not planned again until the person asks ([`crate::manufacture_stale`]).
+    pub(crate) stale: Vec<solidcraft_engine::toolpath_cache::StaleToolpath>,
+    /// The notice of `stale` is shown (until it is put off).
+    pub(crate) stale_notice: bool,
     /// The turned part's half section, stock and holder in the view, for a lathe setup.
     pub(crate) turn_view: Option<crate::manufacture_turn_view::TurnView>,
 }
@@ -168,7 +173,11 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
                 app.manufacture.planning_errors.clear();
                 for (setup, reply) in replies {
                     match reply {
-                        Ok(reply) => app.manufacture.shown.extend(shown_ops(&setup, &reply)),
+                        Ok(reply) => {
+                            // Kept with the design: a save writes them, an open shows them as they are.
+                            app.session.store_toolpaths(&setup, &reply);
+                            app.manufacture.shown.extend(shown_ops(&setup, &reply));
+                        }
                         Err(error) => app.manufacture.shown.push(ShownOp { setup, name: String::new(), error: Some(error), ..ShownOp::default() }),
                     }
                 }
@@ -189,7 +198,19 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
     app.manufacture.shown_revision = Some(revision);
     app.manufacture.shown.clear();
     app.manufacture.planning_errors.clear();
-    let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
+    // A setup whose saved paths all stand is shown as it is; one opened with paths that no longer
+    // stand waits for the person (`manufacture_stale`); the others are planned.
+    let mut setups: Vec<String> = Vec::new();
+    for setup in app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect::<Vec<_>>() {
+        if let Some(reply) = app.session.cached_toolpaths(&setup) {
+            app.manufacture.shown.extend(shown_ops(&setup, &reply));
+        } else if !app.session.toolpaths_held(&setup) {
+            setups.push(setup);
+        }
+    }
+    let stale = app.session.stale_toolpaths();
+    app.manufacture.stale_notice |= !stale.is_empty() && app.manufacture.stale.is_empty();
+    app.manufacture.stale = stale;
     #[cfg(not(target_arch = "wasm32"))]
     if app.apply_off_thread.is_some() && !setups.is_empty() {
         let commands: Vec<(String, Value)> = setups.iter().map(|setup| ("machining.toolpaths".to_owned(), json!({"setup": setup}))).collect();
@@ -370,6 +391,7 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_holders::show(app, ui.ctx());
     crate::manufacture_sim::bar(app, ui.ctx());
     crate::manufacture_progress::show(app, ui.ctx());
+    crate::manufacture_stale::show(app, ui.ctx());
 }
 
 /// What the view knows of the operation `name` of `setup`: its toolpath, or why there is none.

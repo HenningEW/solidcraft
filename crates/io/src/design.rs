@@ -14,6 +14,7 @@ mod native_cache;
 mod provenance;
 mod text;
 mod thumbnail;
+mod toolpath_cache;
 pub use drawing::{FileKind, file_kind, read_drawing, read_drawing_file, write_drawing_container};
 pub use import_cache::ImportCache;
 pub use native_cache::{
@@ -25,6 +26,7 @@ pub use provenance::{
 };
 pub use text::{design_text, large_file_text};
 pub use thumbnail::{THUMBNAIL_SIZE, read_design_thumbnail, read_design_thumbnail_file};
+pub use toolpath_cache::{ToolpathEntry, read_design_toolpaths, read_design_toolpaths_file, with_toolpath_cache};
 
 use serde_json::{Map, Value, json};
 use solidcraft_doc::{Document, FeatureKind, MeshData};
@@ -691,6 +693,7 @@ fn write_container(
     if let Some(png) = thumbnail {
         thumbnail::write(&mut writer, png, &metadata)?;
     }
+    toolpath_cache::write_pending(&mut writer, budget)?;
     let bytes = writer.finish()?;
     Ok(bytes)
 }
@@ -6829,6 +6832,53 @@ mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    fn toolpath_entry(op: &str, shift: f64) -> ToolpathEntry {
+        ToolpathEntry {
+            setup: "Top".into(),
+            op: op.into(),
+            model: 0x1234_5678_9abc_def0,
+            inputs: 7,
+            build: "test".into(),
+            shown: json!({
+                "name": op, "tool": 1, "cut_length": 12.5 + shift, "warnings": ["w"], "rough": null,
+                "rapid": [[[0.0, 0.0, 5.0 + shift], [1.0, 2.0, 5.0]]],
+                "feed": [[[1.0, 2.0, -1.0], [3.5, 2.25, -1.0], [3.5, 9.0, -1.0 - shift]], [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]],
+                "plunge": [],
+                "holes": [[10.0, 20.0, 0.0], [30.0, 20.0, 0.0]],
+            }),
+        }
+    }
+
+    #[test]
+    fn toolpath_cache_round_trips_exactly_and_damage_is_a_miss() {
+        let doc = document();
+        let entries = vec![toolpath_entry("Contour", 0.0), toolpath_entry("Pocket", 1.0)];
+        let bytes = with_toolpath_cache(entries.clone(), || write_design_container(&doc)).unwrap();
+        let entries_in = parts(&bytes);
+        assert!(entries_in.contains_key("cache/toolpaths.json") && entries_in.contains_key("cache/toolpaths.bin"));
+        assert_eq!(read_design_toolpaths(&bytes), entries, "the same numbers and texts come back");
+        // The design is the same with or without them, and what is not asked for is not written.
+        assert_eq!(crate::read_design(&bytes).unwrap().to_json(), doc.to_json());
+        let plain = write_design_container(&doc).unwrap();
+        assert!(!parts(&plain).contains_key("cache/toolpaths.bin"));
+        assert!(read_design_toolpaths(&plain).is_empty());
+        // A damaged payload, a newer format and a manifest that is no JSON are read as none, and the design opens.
+        let mut damaged = entries_in.clone();
+        damaged.get_mut("cache/toolpaths.bin").unwrap()[3] ^= 1;
+        let damaged = package(&damaged);
+        assert!(read_design_toolpaths(&damaged).is_empty());
+        assert!(crate::read_design(&damaged).is_ok());
+        let mut newer = entries_in.clone();
+        let mut manifest: Value = serde_json::from_slice(&newer["cache/toolpaths.json"]).unwrap();
+        manifest["format"] = json!("solidcraft-toolpath-cache/99");
+        newer.insert("cache/toolpaths.json".into(), serde_json::to_vec(&manifest).unwrap());
+        assert!(read_design_toolpaths(&package(&newer)).is_empty());
+        let mut broken = entries_in;
+        broken.insert("cache/toolpaths.json".into(), b"{not json".to_vec());
+        assert!(read_design_toolpaths(&package(&broken)).is_empty());
+        assert!(read_design_toolpaths(b"not a container").is_empty());
     }
 
     #[test]

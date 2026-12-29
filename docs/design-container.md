@@ -389,6 +389,23 @@ using format/application constants rather than source-tree hashing build scripts
 retain JSON Save As/MCP/script compatibility and the documented legacy shims, and
 run standalone wasm validation on each published code revision.
 
+## Toolpath cache
+
+A save (with `cache`, the default) of a design with machining setups may add `cache/toolpaths.json`
+and `cache/toolpaths.bin`: what the Manufacture view shows of each planned operation (its rapid, feed
+and plunge polylines and hole openings as little-endian f64 triples in the payload, the rest as
+text in the manifest). The manifest records `solidcraft-toolpath-cache/1`, the SHA-256 of the
+payload and, for each operation, three fingerprints: the model (every feature's fingerprint, the
+parameters and the unit), the operation (its setup, its tool and the operations before it) and the
+build. Like the model cache it is derived data and is no part of `document.json`: a reader that does
+not know it, or finds it damaged, too large or of another format, reads the design without it and
+plans the paths when asked.
+
+Opening shows an operation's saved path as it is when all three fingerprints stand. A setup with a
+path that does not stand is not planned on its own: the Manufacture workspace names the operations
+(and marks them "outdated" in the Browser) and plans them when the person asks, or when the design
+is edited, as it always did.
+
 ## Portable thumbnail
 
 A save (with `cache`, the default) may add `cache/thumbnail.png` and its small

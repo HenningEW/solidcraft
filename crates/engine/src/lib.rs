@@ -77,6 +77,7 @@ pub mod status_items;
 pub mod step_delta;
 pub mod thumbnail;
 pub mod timing;
+pub mod toolpath_cache;
 pub mod title_block_text;
 #[cfg(feature = "usage-stats")]
 pub mod usage;
@@ -1848,6 +1849,9 @@ pub struct Session {
     pub uid: u64,
     /// The file as it was opened or last saved, for detecting another writer's changes.
     pub disk: Option<solidcraft_io::design_lock::FileStamp>,
+    /// The toolpaths the Manufacture view planned, and the ones a file was opened with
+    /// ([`toolpath_cache`]). Saved with the design as a cache.
+    pub toolpaths: toolpath_cache::ToolpathStore,
     /// Opened read-only (`doc.open {read_only}`, the "open elsewhere" notice): saving to its own
     /// file is refused; Save As to another file is how its changes are kept.
     pub read_only: bool,
@@ -3160,6 +3164,7 @@ impl Session {
             issued_ids,
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             disk: None,
+            toolpaths: Default::default(),
             read_only: false,
             provenance_chain: None,
             provenance: None,
@@ -7367,6 +7372,7 @@ impl Session {
             issued_ids: self.issued_ids,
             uid: self.uid,
             disk: self.disk,
+            toolpaths: self.toolpaths.clone(),
             read_only: self.read_only,
             provenance_chain: self.provenance_chain.clone(),
             provenance: self.provenance.clone(),
@@ -7663,6 +7669,7 @@ impl Session {
             issued_ids: self.issued_ids,
             uid: self.uid,
             disk: None,
+            toolpaths: Default::default(),
             read_only: self.read_only,
             provenance_chain: None,
             provenance: None,
