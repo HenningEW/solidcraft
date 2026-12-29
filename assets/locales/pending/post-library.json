@@ -44,5 +44,55 @@
     "manufacture.posts.saved": "Postprozessor gespeichert",
     "manufacture.posts.source": "Skript",
     "manufacture.posts.source_help": "Das Skript wird bei jeder Nutzung neu gelesen. Ein Skript, das kein gültiger Postprozessor ist, wird nicht gespeichert."
+  },
+  "ar": {
+    "manufacture.posts.editor_command": "المحرر الخارجي (الأمر)",
+    "manufacture.posts.editor_command_help": "فارغ: البرنامج الافتراضي للنظام. يُضاف ملف البوست كآخر وسيط.",
+    "manufacture.posts.external": "فتح في محرر خارجي",
+    "manufacture.posts.external_failed": "تعذّر تشغيل المحرر:",
+    "manufacture.posts.external_invalid": "الملف المعدَّل ليس بوست صالحاً:",
+    "manufacture.posts.external_opened": "فُتح في المحرر الخارجي. تُقرأ التغييرات عند عودتك إلى SolidCraft.",
+    "manufacture.posts.reload": "إعادة التحميل",
+    "manufacture.posts.reloaded": "أُعيدت قراءة البوست من الملف"
+  },
+  "he": {
+    "manufacture.posts.editor_command": "עורך חיצוני (פקודה)",
+    "manufacture.posts.editor_command_help": "ריק: תוכנית ברירת המחדל של המערכת. קובץ הפוסט נוסף כארגומנט האחרון.",
+    "manufacture.posts.external": "פתיחה בעורך חיצוני",
+    "manufacture.posts.external_failed": "לא ניתן היה להפעיל את העורך:",
+    "manufacture.posts.external_invalid": "הקובץ ששונה אינו פוסט תקין:",
+    "manufacture.posts.external_opened": "נפתח בעורך החיצוני. שינויים נקראים כשחוזרים ל-SolidCraft.",
+    "manufacture.posts.reload": "טעינה מחדש",
+    "manufacture.posts.reloaded": "הפוסט נקרא שוב מהקובץ"
+  },
+  "ja": {
+    "manufacture.posts.editor_command": "外部エディタ (コマンド)",
+    "manufacture.posts.editor_command_help": "空欄: システムの既定のプログラム。ポストファイルは最後の引数として追加されます。",
+    "manufacture.posts.external": "外部エディタで開く",
+    "manufacture.posts.external_failed": "エディタを起動できませんでした:",
+    "manufacture.posts.external_invalid": "変更されたファイルは有効なポストではありません:",
+    "manufacture.posts.external_opened": "外部エディタで開きました。SolidCraft に戻ると変更が読み込まれます。",
+    "manufacture.posts.reload": "再読み込み",
+    "manufacture.posts.reloaded": "ポストをファイルから読み直しました"
+  },
+  "vi": {
+    "manufacture.posts.editor_command": "Trình soạn thảo ngoài (lệnh)",
+    "manufacture.posts.editor_command_help": "Để trống: chương trình mặc định của hệ thống. Tệp post được thêm làm đối số cuối cùng.",
+    "manufacture.posts.external": "Mở bằng trình soạn thảo ngoài",
+    "manufacture.posts.external_failed": "Không thể khởi động trình soạn thảo:",
+    "manufacture.posts.external_invalid": "Tệp đã thay đổi không phải là post hợp lệ:",
+    "manufacture.posts.external_opened": "Đã mở trong trình soạn thảo ngoài. Thay đổi sẽ được đọc khi bạn quay lại SolidCraft.",
+    "manufacture.posts.reload": "Tải lại",
+    "manufacture.posts.reloaded": "Đã đọc lại post từ tệp"
+  },
+  "zh": {
+    "manufacture.posts.editor_command": "外部编辑器（命令）",
+    "manufacture.posts.editor_command_help": "留空：使用系统默认程序。后处理器文件会作为最后一个参数添加。",
+    "manufacture.posts.external": "在外部编辑器中打开",
+    "manufacture.posts.external_failed": "无法启动编辑器：",
+    "manufacture.posts.external_invalid": "已更改的文件不是有效的后处理器：",
+    "manufacture.posts.external_opened": "已在外部编辑器中打开。返回 SolidCraft 时会读取更改。",
+    "manufacture.posts.reload": "重新加载",
+    "manufacture.posts.reloaded": "已从文件重新读取后处理器"
   }
 }
