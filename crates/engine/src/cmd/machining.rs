@@ -4205,6 +4205,18 @@ mod tests {
             let code = posted["code"].as_str().unwrap();
             assert!(code.contains(&format!("G42 {wanted}")), "{properties}: {code}");
         }
+        // The lead arcs (right after G42, right before G40) carry `;WAB`; the contour's own arcs do not.
+        let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d"}));
+        let lines: Vec<&str> = posted["code"].as_str().unwrap().lines().collect();
+        let marked: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].ends_with(";WAB")).collect();
+        assert_eq!(marked.len(), 4, "two pins, a lead-in and a lead-out each: {lines:?}");
+        for i in marked {
+            let after_on = (1..=2).any(|k| i >= k && lines[i - k].starts_with("G42"));
+            let before_off = lines.get(i + 1).is_some_and(|l| *l == "G40");
+            assert!(lines[i].contains('I') && (after_on || before_off), "line {i} `{}`: {lines:?}", lines[i]);
+        }
+        let arcs = lines.iter().filter(|l| l.contains('I') && l.contains('J')).count();
+        assert!(arcs > 8, "the contour's arcs are written and unmarked: {arcs}");
     }
 
     /// The Sinumerik post declares the setup's stock to the control's simulation (`WORKPIECE`), and the read-back passes over the line.
