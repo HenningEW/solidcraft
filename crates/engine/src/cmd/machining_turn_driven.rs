@@ -239,7 +239,7 @@ pub(super) fn build(s: &Session, setup: &CamSetup, op: &CamOperation) -> std::re
                     shape,
                     pocket: g.pocket,
                     side: match g.side {
-                        CamSide::Outside => Side::Outside,
+                        CamSide::Outside | CamSide::Auto => Side::Outside,
                         CamSide::Inside => Side::Inside,
                         CamSide::On => Side::On,
                     },

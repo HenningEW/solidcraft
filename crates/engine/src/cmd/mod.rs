@@ -360,6 +360,7 @@ mod library_copy;
 mod limit_warnings;
 mod machinability;
 mod machining;
+mod machining_contour_side;
 mod machining_files;
 mod machining_heights;
 mod machining_holes;

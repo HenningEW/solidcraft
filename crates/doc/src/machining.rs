@@ -898,6 +898,9 @@ pub enum CamSide {
     Outside,
     Inside,
     On,
+    /// The tool stands on the side without part material (found from the body; for picked edges).
+    /// On outlines of faces or a sketch it acts as `Outside`.
+    Auto,
 }
 
 /// Contour settings held as expressions so the file format is not the cam crate's param struct.

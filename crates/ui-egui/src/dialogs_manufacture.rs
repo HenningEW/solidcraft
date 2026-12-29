@@ -897,7 +897,7 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         }
         CamOperation::Contour { params, .. } => {
             c.side = match params.side {
-                CamSide::Outside => 0,
+                CamSide::Outside | CamSide::Auto => 0,
                 CamSide::Inside => 1,
                 CamSide::On => 2,
             };
