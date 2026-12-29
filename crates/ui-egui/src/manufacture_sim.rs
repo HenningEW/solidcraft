@@ -822,7 +822,11 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     let material = material_texts(app);
     let screen = ctx.content_rect();
     let anchor = egui::pos2(screen.center().x, screen.bottom() - 14.0);
+    // A fixed width: the wrapped rows below would otherwise take their width from last frame's card, which they change
+    // themselves (clock, percent and counts change every frame), and the whole card would flicker at the window's edge.
+    let width = (screen.width() - 48.0).clamp(320.0, 1100.0);
     ui_kit::Container::navigation_card(ctx, egui::Id::unique("manufacture_sim_bar"), anchor, Align2::CENTER_BOTTOM, |ui| {
+        ui.set_width(width);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let Some(sim) = &mut app.manufacture.sim else { return };
@@ -1078,7 +1082,7 @@ mod tests {
         assert_eq!(m.total, points);
         assert_eq!(m.position(0.0), 1);
         assert_eq!(m.position(sim.total + 1.0), points);
-        // A 10 mm cutter on a 50 x 40 stock: the cell is the 0.4 mm target.
+        // A 10 mm cutter on a 50 x 40 stock: the cell is the 0.25 mm target.
         assert!((m.cell - mat::TARGET_CELL).abs() < 1e-12);
         assert!(!m.incomplete);
     }

@@ -17,9 +17,9 @@ use cad_values::Vec3;
 use solidcraft_machining::{Dexels, Move, Tool, ToolShape, Toolpath};
 
 /// The column width the simulation aims at (mm).
-pub(crate) const TARGET_CELL: f64 = 0.4;
-/// Most columns of the grid: about 25 MB for the grid and as much for each checkpoint.
-pub(crate) const MOST_COLUMNS: usize = 360_000;
+pub(crate) const TARGET_CELL: f64 = 0.25;
+/// Most columns of the grid: about 70 MB for the grid and as much for each checkpoint (the checkpoint count follows from [`CHECKPOINT_BYTES`]).
+pub(crate) const MOST_COLUMNS: usize = 1_000_000;
 /// What a column of the grid costs (bytes), as the memory for the checkpoints is planned.
 const COLUMN_BYTES: usize = 64;
 /// The memory the checkpoints may take together (bytes).
@@ -31,7 +31,7 @@ const CHUNK: usize = 400;
 /// Points the first run through the whole program does in one step of work.
 const SLICE: usize = 2_000;
 /// Most quads of the material mesh (the grid's surface is clipped there).
-pub(crate) const MOST_QUADS: usize = 100_000;
+pub(crate) const MOST_QUADS: usize = 250_000;
 /// Most collision markers kept per kind.
 pub(crate) const MOST_MARKERS: usize = 300;
 
@@ -831,14 +831,14 @@ mod tests {
         })
     }
 
-    /// The cell: 0.4 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so
-    /// that the grid keeps to the column limit: 1000 × 1000 mm at 360 000 columns is 1.667 mm.
+    /// The cell: 0.25 mm for an ordinary cutter, a tenth of a small one's diameter (not below 0.1), coarser for a big stock so
+    /// that the grid keeps to the column limit: 1000 × 1000 mm at 1 000 000 columns is 1 mm.
     #[test]
     fn manufacture_material_cell_follows_cutter_and_stock() {
-        assert_eq!(cell_for(10.0, [100.0, 100.0]), 0.4);
-        // A 100 x 100 mm stock needs at least sqrt(10 000 / 360 000) = 0.1667 mm to stay within the columns: that wins over a fine cell.
-        assert!((cell_for(1.0, [100.0, 100.0]) - (10_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
-        // A 50 x 50 mm stock needs only 0.0833 mm, so the cutter's tenth (at least 0.1) decides.
+        assert_eq!(cell_for(10.0, [100.0, 100.0]), 0.25);
+        // A 200 x 200 mm stock needs at least sqrt(40 000 / 1 000 000) = 0.2 mm to stay within the columns: that wins over the 0.1 mm of a 1 mm cutter.
+        assert!((cell_for(1.0, [200.0, 200.0]) - 0.2).abs() < 1e-12);
+        // A 50 x 50 mm stock needs only 0.05 mm, so the cutter's tenth (at least 0.1) decides.
         assert_eq!(cell_for(1.0, [50.0, 50.0]), 0.1);
         assert_eq!(cell_for(0.2, [50.0, 50.0]), 0.1);
         assert!((cell_for(10.0, [1000.0, 1000.0]) - (1_000_000.0f64 / MOST_COLUMNS as f64).sqrt()).abs() < 1e-12);
