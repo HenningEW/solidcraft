@@ -199,7 +199,7 @@ fn show_result(app: &mut SolveApp, ctx: &egui::Context) {
             (head, r.error.clone(), warnings, rate)
         })
         .collect();
-    let (closed, _) = crate::ui_kit::Window::new(egui::Id::new("sc_manufacture_result"), "settings", title)
+    let (closed, _) = crate::ui_kit::Window::new(egui::Id::new("sc_manufacture_result"), "settings", &title)
         .fields()
         .actions("", tr!(app, "manufacture.library.close"), None)
         .show(ctx, true, |ui| {
