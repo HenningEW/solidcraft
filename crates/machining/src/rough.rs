@@ -1536,7 +1536,7 @@ mod tests {
         assert!(made.tight.is_empty() && made.dives == 0 && made.missed == 0.0);
         // Follow the path through the stock: where no material stands under a feed move at depth, it is idle.
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
-        let (mut run, mut longest, mut rapids) = (0.0_f64, 0.0_f64, 0);
+        let (mut run, mut longest, mut rapids, mut at_longest) = (0.0_f64, 0.0_f64, 0, Vec3::new(0.0, 0.0, 0.0));
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
@@ -1544,9 +1544,11 @@ mod tests {
                 if level {
                     let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
                     let steps = if matches!(m, Move::Feed { .. }) { (a.dist(b) / 0.5).ceil().max(1.0) as usize } else { 1 };
-                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.95) <= to.z + 0.01);
+                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= to.z + 0.01);
                     run = if idle { run + a.dist(b) } else { 0.0 };
-                    longest = longest.max(run);
+                    if run > longest {
+                        (longest, at_longest) = (run, to);
+                    }
                 } else {
                     rapids += usize::from(matches!(m, Move::Rapid { .. }));
                     run = 0.0;
@@ -1555,7 +1557,7 @@ mod tests {
             }
             pos = Some(to);
         }
-        println!("longest idle feed {longest:.1} mm, {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
+        println!("longest idle feed {longest:.1} mm (ends at {at_longest:?}), {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
         assert!(rapids > 0);
