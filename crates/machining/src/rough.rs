@@ -62,6 +62,8 @@ pub struct Roughed {
     pub dives: usize,
     /// Area (mm², all levels together) where material still stands although the cutter would fit there.
     pub missed: f64,
+    /// Rapids straight down (x, y, z) that the path run through the material found clear: nothing stood under the cutter.
+    pub cleared: Vec<(f64, f64, f64)>,
 }
 
 /// Clears `levels` (top first) in the material of `field` and takes the result away from it. `outline` is
@@ -162,7 +164,7 @@ pub fn rough(
     }
     if !out.path.moves.is_empty() {
         // Links over clear ground go as a level rapid a millimetre above the depth (proved clear when they are written).
-        crate::check::verify_linked(&out.path, &heights, true)?;
+        crate::check::verify_proven(&out.path, &heights, true, &out.cleared)?;
     }
     Ok(out)
 }
@@ -277,7 +279,7 @@ fn overlap((a, la): (&Shape, &[Vec<Vec2>]), (b, lb): (&Shape, &[Vec<Vec2>]), nea
 }
 
 /// Runs the path through the material and counts the straight ways down into it above `slowest` and the rapids.
-fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64) -> Result<usize> {
+fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64, cleared: &mut Vec<(f64, f64, f64)>) -> Result<usize> {
     let mut found = 0;
     let mut begin = 0;
     let mut pos: Option<Vec3> = None;
@@ -294,7 +296,11 @@ fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64) -> Resul
             // Up to date only as far as the last way down: what was cut since comes first.
             field.run(&Toolpath { moves: path.moves[begin..i].to_vec() }, tool)?;
             begin = i - 1;
-            found += usize::from(field.highest(Vec2::new(to.x, to.y), 0.95 * tool.radius()) > to.z + 0.01);
+            let stands = field.highest(Vec2::new(to.x, to.y), 0.95 * tool.radius()) > to.z + 0.01;
+            found += usize::from(stands);
+            if !stands && matches!(m, Move::Rapid { .. }) {
+                cleared.push((to.x, to.y, to.z));
+            }
         }
         pos = Some(to);
     }
@@ -307,7 +313,9 @@ fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut F
         out.skipped += 1;
         return Ok(());
     };
-    out.dives += dives(&path, field, tool, slowest)?;
+    let mut cleared = std::mem::take(&mut out.cleared);
+    out.dives += dives(&path, field, tool, slowest, &mut cleared)?;
+    out.cleared = cleared;
     // Between two pieces up to the retract height only, not to the clearance plane.
     let mut moves = path.moves;
     if let Some(at) = out.path.moves.iter().rev().find_map(Move::target) {
@@ -874,7 +882,9 @@ fn trim(
         {
             let (a, b) = (Vec2::new(a.x, a.y), Vec2::new(b.x, b.y));
             let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 2000.0) as usize;
-            if (0..=steps).all(|k| !left.touches(a.lerp(b, k as f64 / steps as f64), r)) {
+            // Under the grain of a cut (the engagement below `RUN`, a film of a few hundredths of a millimetre) is not material.
+            let film = r * RUN.det_cos();
+            if (0..=steps).all(|k| !left.touches(a.lerp(b, k as f64 / steps as f64), film)) {
                 keep[i] = false;
                 continue;
             }
@@ -950,12 +960,12 @@ fn trim(
                     Some(_) => {}
                 }
                 out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
-                // Down in the air: the safety check allows no rapid below the retract height, so the way down is a feed:
-                // the link feed where nothing stands under the cutter, else the cutting feed as before.
+                // Down in the air: at rapid to a millimetre above the depth where nothing stands under the cutter and the
+                // cutter may be there at all (the run through the material proves it, see `dives`); else at the cutting feed.
                 if start.z + 1.0 < h.retract {
                     let down = Vec3::new(start.x, start.y, start.z + 1.0);
-                    let feed = if seen.touches(to, 0.98 * r) { cut.feeds.cut } else { link };
-                    out.push(Move::Feed { to: down, feed });
+                    let clear = !seen.touches(to, 0.98 * r) && free(to);
+                    out.push(if clear { Move::Rapid { to: down } } else { Move::Feed { to: down, feed: cut.feeds.cut } });
                 }
                 if start.z < h.retract {
                     out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
@@ -1646,7 +1656,7 @@ mod tests {
         let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
         let (mut feed, mut idle, mut down, mut hops, mut lifts) = (0.0_f64, 0.0_f64, 0.0_f64, 0, 0);
-        let (mut at_walls, mut short) = (0.0_f64, 0.0_f64);
+        let (mut at_walls, mut short, mut longest_down) = (0.0_f64, 0.0_f64, 0.0_f64);
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
@@ -1669,6 +1679,7 @@ mod tests {
                         }
                     } else if none {
                         down += len;
+                        longest_down = longest_down.max(len);
                     }
                 } else if matches!(m, Move::Rapid { .. }) {
                     hops += usize::from((to.z - heights.bottom).abs() < 1.5 && (from.z - to.z).abs() < 1e-9);
@@ -1682,14 +1693,17 @@ mod tests {
             "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing sideways ({:.1} %), {down:.0} mm straight down in the air, {hops} hops, {lifts} lifts",
             100.0 * idle / feed.max(1.0)
         );
-        // Measured: 2375 mm of feed, 324 mm (13.6 %) of it with no material within 4.98 mm, all of that along walls: the light
-        // clean-up passes along the parts take the film (under 0.02 mm) the steps left, in 209 mm of short pieces and 115 mm of
-        // longer ones. Away from the walls nothing is fed over cleared ground (target: at most 2 % for the ends of pieces).
-        assert!(idle - at_walls <= 0.02 * feed, "{feed:.0} mm of feed, {:.0} mm of it over cleared ground away from walls", idle - at_walls);
-        assert!(
-            idle <= 0.20 * feed,
-            "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {hops} hops, {lifts} lifts"
+        // Target (Test.sc geometry, document values): at most 5 % of the feed cuts nothing, at most 1 % of it away from walls
+        // (air), and no feed straight down in the air longer than the last millimetre at the plunge feed. Measured before the
+        // rapid way down and the film rule: 2375 mm of feed, 324 mm (13.6 %) cutting nothing, all along walls, 135 mm straight
+        // down in the air, 33 lifts.
+        let msg = format!(
+            "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {down:.0} mm down in the air (longest {longest_down:.1}), {hops} hops, {lifts} lifts"
         );
+        println!("Test.sc: {msg}");
+        assert!(idle - at_walls <= 0.01 * feed, "away from walls: {msg}");
+        assert!(idle <= 0.05 * feed, "{msg}");
+        assert!(longest_down <= 1.0 + 1e-6, "{msg}");
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.

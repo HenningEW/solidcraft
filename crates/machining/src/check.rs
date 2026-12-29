@@ -33,6 +33,13 @@ pub fn verify(path: &Toolpath, h: &Heights) -> Result<()> {
 /// (a link lifted a little above the cut) is allowed too. The link pass only writes one where it
 /// proved the move clear of the part and of uncut material.
 pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
+    verify_proven(path, h, lifted, &[])
+}
+
+/// [`verify_linked`] where the planner has proved some ways down clear: each `(x, y, z)` says that at that place nothing
+/// stands under the cutter above `z` at the time the way down is made (the planner runs the path through the material and
+/// found it clear). A rapid straight down there to `z` or above is allowed; anywhere else the rule stays as it was.
+pub fn verify_proven(path: &Toolpath, h: &Heights, lifted: bool, proven: &[(f64, f64, f64)]) -> Result<()> {
     if path.moves.len() > MAX_MOVES {
         return Err(CamError::TooLarge(format!("the toolpath has more than {MAX_MOVES} moves")));
     }
@@ -63,7 +70,10 @@ pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
                         return fail(i, "a rapid moves sideways below the retract height");
                     }
                     cut_here = None;
-                } else if to.z < h.retract - TOL && !cut_here.is_some_and(|z| to.z > z + 1e-9) {
+                } else if to.z < h.retract - TOL
+                    && !cut_here.is_some_and(|z| to.z > z + 1e-9)
+                    && !proven.iter().any(|p| (p.0 - to.x).abs() < 1e-9 && (p.1 - to.y).abs() < 1e-9 && to.z >= p.2 - 1e-9)
+                {
                     return fail(i, "a rapid goes down into material that has not been cut");
                 }
             }
@@ -110,4 +120,41 @@ pub fn verify_linked(path: &Toolpath, h: &Heights, lifted: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heights() -> Heights {
+        Heights { clearance: 26.0, retract: 18.0, top: 16.0, bottom: 0.0 }
+    }
+
+    fn down(to_z: f64) -> Toolpath {
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        Toolpath {
+            moves: vec![
+                Move::Rapid { to: v(5.0, 5.0, 26.0) },
+                Move::Rapid { to: v(5.0, 5.0, 18.0) },
+                Move::Rapid { to: v(5.0, 5.0, to_z) },
+                Move::Feed { to: v(5.0, 5.0, 3.0), feed: 100.0 },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_rapid_down_into_unproved_ground_is_refused() {
+        assert!(verify_linked(&down(6.0), &heights(), true).is_err());
+        // A proof for another place or a lower height does not help.
+        assert!(verify_proven(&down(6.0), &heights(), true, &[(9.0, 5.0, 6.0)]).is_err());
+        assert!(verify_proven(&down(6.0), &heights(), true, &[(5.0, 5.0, 7.0)]).is_err());
+    }
+
+    #[test]
+    fn a_rapid_down_where_the_planner_proved_the_ground_clear_is_allowed() {
+        assert!(verify_proven(&down(6.0), &heights(), true, &[(5.0, 5.0, 6.0)]).is_ok());
+        assert!(verify_proven(&down(8.0), &heights(), true, &[(5.0, 5.0, 6.0)]).is_ok());
+        // Not below the bottom height, proved or not.
+        assert!(verify_proven(&down(-1.0), &heights(), true, &[(5.0, 5.0, -1.0)]).is_err());
+    }
 }
