@@ -800,8 +800,17 @@ fn trim(
     if !cuts.contains(&true) {
         return None;
     }
+    // What a way at depth costs against a lift (minutes): up at rapid, down at the link feed, and the last millimetre at the plunge feed.
+    let rise = h.retract - z;
+    let lift = rise / rapid + (rise - 1.0).max(0.0) / link + rise.min(1.0) / cut.feeds.plunge;
+    // From `stay` 0 (never) over 0.5 (equal time) to 1 (always, whatever the length): how much longer a way at depth may take.
+    let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
+    // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
+    let reach = (4.0 * r).max(near);
+    let stays = |d: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= reach && d / link <= (lift + d / rapid) * weight)));
     let mut keep = cuts.clone();
-    // A very short way between two cuts stays as the path has it. Every other one is made when the path is written:
+    let mut held = vec![false; n];
+    // A short way between two cuts (see `stays`) stays as the path has it. Every other one is made when the path is written:
     // straight at depth if the ground there is clear, else over the retract height.
     let mut last: Option<usize> = None;
     for i in 0..n {
@@ -811,11 +820,15 @@ fn trim(
         if let Some(l) = last
             && i > l + 1
             && (l + 1..i).all(level)
-            && (lengths[l + 1..i].iter().sum::<f64>() <= near
-                // A stretch that still takes some material (below the grain of a cut) is cut as the path has it.
-                || (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r)
         {
-            keep[l + 1..i].fill(true);
+            if stays(lengths[l + 1..i].iter().sum::<f64>()) {
+                keep[l + 1..i].fill(true);
+                held[l + 1..i].fill(true);
+            } else if (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r {
+                // A stretch that still takes some material (below the grain of a cut) is cut as the path has it, unless
+                // the cutter finds nothing there once it is its turn (a second pass along a wall).
+                keep[l + 1..i].fill(true);
+            }
         }
         last = Some(i);
     }
@@ -877,14 +890,6 @@ fn trim(
             clear_along(&mut left, start, &path.moves[k], z, r);
         }
     }
-    // What a way at depth costs against a lift (minutes): up at rapid, down at the link feed, and the last millimetre at the plunge feed.
-    let rise = h.retract - z;
-    let lift = rise / rapid + (rise - 1.0).max(0.0) / link + rise.min(1.0) / cut.feeds.plunge;
-    // From `stay` 0 (never) over 0.5 (equal time) to 1 (always, whatever the length): how much longer a way at depth may take.
-    let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
-    // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
-    let reach = (4.0 * r).max(near);
-    let stays = |d: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= reach && d / link <= (lift + d / rapid) * weight)));
     // A straight way at depth: inside the area the cutter may go in, and with no material left under it.
     let straight = |seen: &Stock, a: Vec2, b: Vec2| {
         let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 4000.0) as usize;
