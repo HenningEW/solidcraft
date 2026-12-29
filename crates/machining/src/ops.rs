@@ -357,6 +357,7 @@ fn clear_prepared(
             &Clamp::Region { shape, keep_out: r },
             &mut moves,
             &mut pos,
+            stock.is_none(),
         )?;
     }
     // Links may go anywhere in the regions the tool works in.

@@ -125,6 +125,7 @@ pub(crate) fn clearing_level(
     direction: CutDirection,
     cut: &crate::params::Cut,
     z: f64,
+    retry: bool,
 ) -> Result<(Ops, bool)> {
     let mirror_all = |polygon: &[raygeo::geo::types::Point]| -> Vec<raygeo::geo::types::Point> {
         // Mirrored in Y; the vertices reversed so the winding stays the one the engine was given.
@@ -133,7 +134,8 @@ pub(crate) fn clearing_level(
     let mirrored_boundary = mirror_all(boundary);
     let mirrored_islands: Vec<Vec<raygeo::geo::types::Point>> = islands.iter().map(|i| mirror_all(i)).collect();
     let mut first: Option<CamError> = None;
-    for (factor, mirrored) in CLEARING_TRIES {
+    // Only a pocket without stock outside is planned again: outside roughing has its own retries (margins, rings).
+    for (factor, mirrored) in CLEARING_TRIES.into_iter().take(if retry { CLEARING_TRIES.len() } else { 1 }) {
         let (b, i, d) = if mirrored {
             let flipped = match direction {
                 CutDirection::Ccw => CutDirection::Cw,
@@ -382,6 +384,7 @@ pub(crate) fn clearing_region(
     clamp: &Clamp,
     moves: &mut Vec<Move>,
     pos: &mut Option<Vec3>,
+    retry: bool,
 ) -> Result<()> {
     let direction = direction(Side::Inside, climb);
     let (boundary, islands, size) = clearing_input(region, tolerance);
@@ -389,7 +392,7 @@ pub(crate) fn clearing_region(
         return invalid("the tool does not fit the pocket");
     }
     for z in cut.levels()? {
-        let (ops, mirrored) = clearing_level(&boundary, &islands, size, tool, stepover, ramp_angle, finishing, direction, cut, z)?;
+        let (ops, mirrored) = clearing_level(&boundary, &islands, size, tool, stepover, ramp_angle, finishing, direction, cut, z, retry)?;
         translate::append(&ops, cut, moves, pos, clamp, mirrored)?;
         check_limit(moves)?;
     }
