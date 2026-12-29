@@ -67,7 +67,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.op.contour", "2D Contour", contour_cmd).icon("cut").params(
         "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); sketch?: id or name, with profiles?: as solid.extrude; faces?: [{body, name, at?}]; \
          or outer: [[x,y],…] (or regions: [{outer, holes?}]); holes?: [[[x,y],…]]; \
-         side?: outside|inside|on (default outside); climb?: bool (default true); stock_to_leave? (sideways); \
+         side?: auto|outside|inside|on (default outside; for picked `edges` default auto: the side without part material; outside/inside are relative to the geometry, not the pick order; on: `path_side` says); the reply's `side_detected` tells the side found; climb?: bool (default true); stock_to_leave? (sideways); \
          stock_to_leave_axial? (on the floor, default 0); tolerance?; ramp_angle?: deg (default 0); \
          lead_in?: none|linear|arc (default none), lead_in_size? (arc radius or line length, default 3 mm), lead_in_extension? (straight run square to \
          the contour ahead of an arc), lead_out? / lead_out_size? / lead_out_extension? (default: as the lead-in), overlap? (past the start of a closed \
@@ -776,6 +776,10 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             let mut params = default_contour_params();
             if let Some(side) = str_(p, "side") {
                 params.side = parse_side(cmd, side)?;
+            } else if matches!(geometry, CamGeometry::Edges { .. }) {
+                // Picked edges: the side without part material, found from the body. A `path_side` given on its own
+                // keeps its old meaning (`on`: the tool's side is the one `path_side` says).
+                params.side = if p.get("path_side").is_some() { CamSide::On } else { CamSide::Auto };
             }
             if let Some(c) = bool_(p, "climb") {
                 params.climb = c;
@@ -865,7 +869,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
             }
             if let Some(side) = str_(p, "side") {
                 params.side = match parse_side(cmd, side)? {
-                    CamSide::On => return Err(bad(cmd, "`side` must be outside or inside")),
+                    CamSide::On | CamSide::Auto => return Err(bad(cmd, "`side` must be outside or inside")),
                     other => other,
                 };
             }
@@ -968,6 +972,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     }
     let built = build_path(s, &setup, &op, &done).map_err(|e| bad(cmd, e))?;
     warnings.extend(built.warnings);
+    let side_detected = contour_side_info(s, &setup, &op);
     let doc = s.doc_mut();
     let setup = doc.machining.setup_mut(&setup_name).ok_or_else(|| bad(cmd, format!("no setup `{setup_name}` (machining.setup first)")))?;
     if let Some(slot) = setup.operations.iter_mut().find(|o| o.name() == name) {
@@ -979,6 +984,9 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
         setup.operations.push(op);
     }
     let mut reply = json!({"setup": setup_name, "operation": name, "warnings": warnings});
+    if let (Some(out), Some(info)) = (reply.as_object_mut(), side_detected) {
+        out.insert("side_detected".into(), info);
+    }
     if let (Some(out), Some(Value::Object(more))) = (reply.as_object_mut(), built.rough) {
         out.extend(more);
     }
@@ -1214,7 +1222,8 @@ fn parse_side(cmd: &str, side: &str) -> Result<CamSide> {
         "outside" => Ok(CamSide::Outside),
         "inside" => Ok(CamSide::Inside),
         "on" => Ok(CamSide::On),
-        other => Err(bad(cmd, format!("`side` must be outside, inside or on (not `{other}`)"))),
+        "auto" => Ok(CamSide::Auto),
+        other => Err(bad(cmd, format!("`side` must be auto, outside, inside or on (not `{other}`)"))),
     }
 }
 
@@ -1990,7 +1999,7 @@ fn engine_cut(s: &Session, setup: &CamSetup, geometry: &CamGeometry, cut: &CamCu
 fn engine_contour(s: &Session, p: &CamContourParams) -> std::result::Result<ContourParams, String> {
     Ok(ContourParams {
         side: match p.side {
-            CamSide::Outside => Side::Outside,
+            CamSide::Outside | CamSide::Auto => Side::Outside,
             CamSide::Inside => Side::Inside,
             CamSide::On => Side::On,
         },
@@ -2374,7 +2383,11 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
         limit_path(s, setup, op, &mut built)?;
         return Ok(built);
     }
-    let (path, cycles, mut warnings) = plan_path(s, setup, op)?;
+    let swapped = tool_compensated(op);
+    let (path, cycles, mut warnings) = plan_path(s, setup, swapped.as_ref().unwrap_or(op))?;
+    if swapped.is_some() {
+        warnings.push("a limit works on the tool centre: the path is compensated in SolidCraft (not G41/G42) so the limit can cut it off".into());
+    }
     let mut built = Built { path, cycles, ..Built::default() };
     limit_path(s, setup, op, &mut built)?;
     built.path = chip_feed(s, setup, op, std::mem::take(&mut built.path), &mut warnings);
@@ -2396,9 +2409,6 @@ fn limit_path(s: &Session, setup: &CamSetup, op: &CamOperation, built: &mut Buil
     }
     if holes {
         return Ok(());
-    }
-    if matches!(op, CamOperation::Contour { params, .. } if params.compensation == CamCompensation::Control) {
-        return Err("a limit cannot be used with compensation in the control (the path is the part contour, not the tool centre): use compensation in SolidCraft".into());
     }
     let limit = engine_limit(s, setup, limit)?;
     let cut = engine_cut(s, setup, op.mill_geometry(), op.mill_cut())?;
@@ -2581,6 +2591,47 @@ fn slot_warning(s: &Session, setup: &CamSetup, op: &CamOperation, path: &solidcr
 }
 
 /// The toolpath of every operation but roughing.
+/// The picked edges of a contour as chains with the tool's side worked out (see `machining_contour_side`).
+fn sorted_chains(
+    s: &Session,
+    setup: &CamSetup,
+    edges: &[CamEdgeRef],
+    params: &CamContourParams,
+    cut: &Cut,
+) -> std::result::Result<super::machining_contour_side::Sided, String> {
+    let chains = resolve_chains(s, setup, edges)?;
+    super::machining_contour_side::sort_chains(
+        s,
+        setup,
+        edges,
+        &chains,
+        params.side,
+        params.path_side,
+        params.climb,
+        (cut.heights.bottom, cut.heights.top),
+    )
+}
+
+/// `side_detected` of a contour on picked edges: where the tool stands and what kind of contour it is.
+fn contour_side_info(s: &Session, setup: &CamSetup, op: &CamOperation) -> Option<Value> {
+    let (CamOperation::Contour { params, .. }, CamGeometry::Edges { edges }) = (op, op.mill_geometry()) else { return None };
+    let cut = engine_cut(s, setup, op.mill_geometry(), op.mill_cut()).ok()?;
+    sorted_chains(s, setup, edges, params, &cut).ok().map(|sided| sided.info)
+}
+
+/// A contour the control compensates, with a limit: the limit works on the tool centre, so SolidCraft compensates.
+fn tool_compensated(op: &CamOperation) -> Option<CamOperation> {
+    let CamOperation::Contour { params, .. } = op else { return None };
+    if params.compensation != CamCompensation::Control || op.mill_cut().limit.is_none() || matches!(op.mill_geometry(), CamGeometry::Holes { .. }) {
+        return None;
+    }
+    let mut copy = op.clone();
+    if let CamOperation::Contour { params, .. } = &mut copy {
+        params.compensation = CamCompensation::Tool;
+    }
+    Some(copy)
+}
+
 fn plan_path(
     s: &Session,
     setup: &CamSetup,
@@ -2631,9 +2682,13 @@ fn plan_path(
         _ => {}
     }
     if let (CamOperation::Contour { params, .. }, CamGeometry::Edges { edges }) = (op, op.mill_geometry()) {
-        let chains = resolve_chains(s, setup, edges)?;
-        let params = engine_contour(s, params)?;
-        let Planned { path, warnings } = contour_chains(&chains, tool, &params, &cut).map_err(|e| e.to_string())?;
+        let sided = sorted_chains(s, setup, edges, params, &cut)?;
+        let mut engine = engine_contour(s, params)?;
+        if let Some(side) = sided.path_side {
+            engine.options.path_side = side;
+        }
+        let Planned { path, mut warnings } = contour_chains(&sided.chains, tool, &engine, &cut).map_err(|e| e.to_string())?;
+        warnings.extend(sided.warnings);
         return Ok((path, Vec::new(), warnings));
     }
     let mut regions = resolve_geometry(s, setup, op.mill_geometry())?;
@@ -4011,6 +4066,102 @@ mod tests {
             assert!(run(&mut s, "machining.post", json!({"setup": "Top"}))["readback"]["within"].as_bool().unwrap());
         }
         assert_ne!(sides[0], sides[1]);
+    }
+
+    /// A plate 40 x 30 x 5 with two pins of 10 mm diameter (centres (10, 15) and (30, 15), up to Z 15), a 10 mm cutter.
+    fn plate_with_pins(s: &mut Session) {
+        run(s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 5, "body_name": "Plate"}));
+        for x in [10, 30] {
+            run(
+                s,
+                "solid.cylinder",
+                json!({"diameter": 10, "height": 10, "base": [x, 15, 5], "axis": "Z", "operation": "join", "targets": ["Plate"]}),
+            );
+        }
+        run(
+            s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 10, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 5}),
+        );
+        run(s, "machining.setup", json!({"name": "Top"}));
+    }
+
+    fn feed_points(s: &mut Session) -> Vec<(f64, f64)> {
+        let shown = run(s, "machining.toolpaths", json!({"setup": "Top"}));
+        let feed = shown["operations"][0]["feed"].as_array().unwrap();
+        assert!(!feed.is_empty(), "{shown}");
+        feed.iter().flat_map(|r| r.as_array().unwrap()).map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect()
+    }
+
+    #[test]
+    fn a_contour_round_pins_runs_outside_whatever_order_the_edges_are_picked_in() {
+        let mut s = Session::default();
+        plate_with_pins(&mut s);
+        let (a, b) = (json!([15, 15, 5]), json!([35, 15, 5]));
+        let first = [("auto", None), ("outside", None), ("auto", Some("control")), ("outside", Some("control"))];
+        for (side, compensation) in first {
+            for edges in [json!([a, b]), json!([b, a])] {
+                let mut params = json!({"setup": "Top", "name": "Pins", "tool": 1, "body": "Plate", "edges": edges, "side": side,
+                    "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5, "lead_in": "arc", "lead_in_size": 4});
+                if let Some(c) = compensation {
+                    params["compensation"] = json!(c);
+                }
+                let made = run(&mut s, "machining.op.contour", params);
+                assert_eq!(made["side_detected"]["kind"], json!("outside_contour"), "{made}");
+                let points = feed_points(&mut s);
+                for (x, y) in &points {
+                    let d = (x - 10.0).det_hypot(y - 15.0).min((x - 30.0).det_hypot(y - 15.0));
+                    // Compensated by the control the path is the pin's contour (5 mm from its centre); else the tool centre (10 mm).
+                    let least = if compensation.is_some() { 5.0 } else { 10.0 };
+                    assert!(d >= least - 1e-3, "{side} {compensation:?}: ({x}, {y}) is {d} from a pin's centre");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_contour_round_a_bore_runs_inside_it() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 5, "body_name": "Plate"}));
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"diameter": 10, "height": 5, "base": [20, 15, 0], "axis": "Z", "operation": "cut", "targets": ["Plate"]}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 4, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 5}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        for name in ["Bore", "Bore again"] {
+            let made = run(
+                &mut s,
+                "machining.op.contour",
+                json!({"setup": "Top", "name": name, "tool": 1, "body": "Plate", "edges": [[25, 15, 5]], "clearance": 15, "retract": 8, "top": 5, "bottom": 0, "stepdown": 5}),
+            );
+            assert_eq!(made["side_detected"]["kind"], json!("inside_contour"), "{made}");
+            for (x, y) in feed_points(&mut s) {
+                let d = (x - 20.0).det_hypot(y - 15.0);
+                assert!(d <= 3.0 + 1e-3, "({x}, {y}) is {d} from the bore's centre: the tool left the bore");
+            }
+        }
+    }
+
+    #[test]
+    fn a_limit_works_with_compensation_in_the_control() {
+        let mut s = Session::default();
+        plate_with_pins(&mut s);
+        let made = run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Pins", "tool": 1, "body": "Plate", "edges": [[15, 15, 5], [35, 15, 5]], "side": "outside", "compensation": "control",
+                   "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5,
+                   "limit": {"regions": [{"outer": [[-20, -20], [20, -20], [20, 50], [-20, 50]]}], "tool": "center"}}),
+        );
+        assert!(made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("compensated in SolidCraft")), "{made}");
+        let points = feed_points(&mut s);
+        assert!(points.iter().all(|(x, _)| *x <= 20.0 + 1e-3), "{points:?}");
     }
 
     #[test]
