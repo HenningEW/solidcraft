@@ -807,7 +807,10 @@ fn trim(
     let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
     // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
     let reach = (4.0 * r).max(near);
-    let stays = |d: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= reach && d / link <= (lift + d / rapid) * weight)));
+    let stays_within = |d: f64, most: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= most && d / link <= (lift + d / rapid) * weight)));
+    let stays = |d: f64| stays_within(d, reach);
+    // The path's own way round (a loop) may be twice as long as a straight one before it is left out for a lift.
+    let holds = |d: f64| stays_within(d, 2.0 * reach);
     let mut keep = cuts.clone();
     let mut held = vec![false; n];
     // A short way between two cuts (see `stays`) stays as the path has it. Every other one is made when the path is written:
@@ -821,7 +824,7 @@ fn trim(
             && i > l + 1
             && (l + 1..i).all(level)
         {
-            if stays(lengths[l + 1..i].iter().sum::<f64>()) {
+            if holds(lengths[l + 1..i].iter().sum::<f64>()) {
                 keep[l + 1..i].fill(true);
                 held[l + 1..i].fill(true);
             } else if (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r {
