@@ -924,6 +924,15 @@ fn trim(
             (k == 0 || k == steps || free(q)) && (ends || !seen.touches(q, 0.98 * r))
         })
     };
+    // A way across at rapid: no exemption at the ends (the cutter leaves the place it cut and goes to where it will), every
+    // sample of the way (every tenth of a radius) has the whole cutter plus a margin free of material and of the part.
+    let clear_way = |seen: &Stock, a: Vec2, b: Vec2| {
+        let steps = (a.dist(b) / (0.1 * r)).ceil().clamp(1.0, 8000.0) as usize;
+        (0..=steps).all(|k| {
+            let q = a.lerp(b, k as f64 / steps as f64);
+            free(q) && (k == 0 || !seen.touches(q, if k == steps { 0.995 * r } else { r + 0.1 }))
+        })
+    };
     let mut seen = stock.clone();
     let mut out: Vec<Move> = Vec::new();
     let mut at: Option<Vec3> = None;
@@ -951,11 +960,7 @@ fn trim(
                 && start.z + 1.0 < h.retract
                 && at.is_some_and(|p| {
                     let from = Vec2::new(p.x, p.y);
-                    (p.z - z).abs() < 1e-6
-                        && (start.z - z).abs() < 1e-6
-                        && from.dist(to) > near
-                        && !seen.touches(to, 0.995 * r)
-                        && straight(&seen, from, to)
+                    (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && from.dist(to) > near && clear_way(&seen, from, to)
                 });
             if chord {
                 out.push(Move::Feed { to: start, feed: link });
@@ -1624,6 +1629,15 @@ mod tests {
                 } else {
                     rapids += usize::from(matches!(m, Move::Rapid { .. }));
                     run = 0.0;
+                }
+                if matches!(m, Move::Rapid { .. }) {
+                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.05 mm).
+                    let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
+                    for k in 0..=steps {
+                        let t = k as f64 / steps as f64;
+                        let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
+                        assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                    }
                 }
                 walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
             }
