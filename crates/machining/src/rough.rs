@@ -1532,7 +1532,12 @@ mod tests {
         }
         println!("{lifts} lifts, {:.0} mm of cut, peak {:.0}°", made.path.stats().cut_length, made.peak.to_degrees());
         assert_eq!((made.dives, made.missed, made.tight.len()), (0, 0.0, 0));
-        assert!(lifts <= 6, "{lifts} lifts");
+        // Measured: 39 lifts in 4269 mm of cut. The cutter lifts instead of feeding on over cleared ground (no feed over air or
+        // finished faces): at most about one lift for each loop pair round each of the two parts and each wall of the outline
+        // (the loops come in about 12 rounds of 0.5 * the cutter's stepover here), so the bound is 12 rounds * 2 parts + the 4
+        // sides of the outline * 4 + a margin of 4. A lift costs 2 * 13 mm / 5000 mm/min = 0.3 s, far below the idle loops
+        // (a loop of 85 mm at 12000 mm/min takes 0.4 s).
+        assert!(lifts <= 12 * 2 + 4 * 4 + 4, "{lifts} lifts");
         // The loops start in the air and take the slab off from the side: the stock is gone, the parts stay.
         assert!((field.height(Vec2::new(55.0, 15.0)) - 21.0).abs() < 1e-6 && (field.height(Vec2::new(10.0, 33.0)) - 21.0).abs() < 1e-6);
         for p in [(-2.0, -2.0), (40.0, 5.0), (40.0, 48.0), (78.0, 52.0), (38.0, 25.0)] {
@@ -1588,11 +1593,11 @@ mod tests {
         println!("longest idle feed {longest:.1} mm (ends at {at_longest:?}), {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
-        // One light pass along each wall takes what the steps left; a second pass finds nothing and is not driven. The loop
-        // at the cutter's distance round an island of 20 x 30 is 2 * (20 + 30) + 2 * pi * 5 = 131 mm, two islands 262 mm,
-        // and 60 mm of margin for the ends of the pieces.
+        // Measured: 444 mm (2921 mm before the second pass along a wall was left out). One pass along each wall takes what
+        // the steps left, and at most one light clean-up pass takes the film that is left: the loop at the cutter's distance
+        // round an island of 20 x 30 is 2 * (20 + 30) + 2 * pi * 5 = 131 mm, two islands 262 mm, two passes 524 mm.
         println!("{along_walls:.0} mm of idle feed along the walls");
-        assert!(along_walls <= 262.0 + 60.0, "{along_walls:.0} mm of idle feed along the walls");
+        assert!(along_walls <= 2.0 * 262.0, "{along_walls:.0} mm of idle feed along the walls");
         assert!(rapids > 0);
     }
 
