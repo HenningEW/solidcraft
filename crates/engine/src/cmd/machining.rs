@@ -4113,7 +4113,8 @@ mod tests {
         for (side, compensation) in first {
             for edges in [json!([a, b]), json!([b, a])] {
                 let mut params = json!({"setup": "Top", "name": "Pins", "tool": 1, "body": "Plate", "edges": edges, "side": side,
-                    "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5, "lead_in": "arc", "lead_in_size": 4});
+                    // With the control compensating, the lead must be at least the tool radius (5 mm).
+                    "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5, "lead_in": "arc", "lead_in_size": 5.1});
                 if let Some(c) = compensation {
                     params["compensation"] = json!(c);
                 }
@@ -4167,7 +4168,7 @@ mod tests {
             &mut s,
             "machining.op.contour",
             json!({"setup": "Top", "name": "Pins", "tool": 1, "body": "Plate", "edges": [[15, 15, 5], [35, 15, 5]], "side": "outside", "compensation": "control",
-                   "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5,
+                   "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5, "lead_in": "arc", "lead_in_size": 5.1,
                    "limit": {"regions": [{"outer": [[-20, -20], [20, -20], [20, 50], [-20, 50]]}], "tool": "center"}}),
         );
         assert!(made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("compensated in SolidCraft")), "{made}");
