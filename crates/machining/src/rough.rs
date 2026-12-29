@@ -921,6 +921,13 @@ fn trim(
                 let from = Vec2::new(p.x, p.y);
                 (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && stays(from.dist(to)) && straight(&seen, from, to)
             });
+            #[cfg(test)]
+            if !chord && let Some(p) = at {
+                let d = Vec2::new(p.x, p.y).dist(to);
+                if std::env::var_os("CAM_LIFTS").is_some() || true {
+                    println!("  lift d={d:.1} stays={} straight={} dz={:.2}/{:.2}", stays(d), straight(&seen, Vec2::new(p.x, p.y), to), p.z, start.z);
+                }
+            }
             if chord {
                 out.push(Move::Feed { to: start, feed: link });
             } else {
