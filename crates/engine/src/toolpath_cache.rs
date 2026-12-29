@@ -178,7 +178,7 @@ impl Session {
             }
             operations.push(self.toolpaths.find(setup, &op)?.shown.clone());
         }
-        Some(json!({ "operations": operations }))
+        Some(json!({ "setup": setup, "operations": operations }))
     }
 
     /// Takes the toolpaths a design file held ([`solidcraft_io::read_design_toolpaths_file`]). A
