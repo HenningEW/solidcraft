@@ -16,5 +16,50 @@
     "manufacture.progress.cancelled": "Berechnung abgebrochen",
     "manufacture.progress.failed_title": "Operation konnte nicht berechnet werden",
     "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "ar": {
+    "manufacture.progress.title": "جارٍ الحساب",
+    "manufacture.progress.operation": "{name} (العملية {n} من {total})",
+    "manufacture.progress.stage": "الخطوة {step} من {steps} · {seconds} ث",
+    "manufacture.progress.working": "جارٍ الحساب … {seconds} ث",
+    "manufacture.progress.cancelled": "أُلغي الحساب",
+    "manufacture.progress.failed_title": "تعذّر حساب العملية",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "he": {
+    "manufacture.progress.title": "מחשב",
+    "manufacture.progress.operation": "{name} (פעולה {n} מתוך {total})",
+    "manufacture.progress.stage": "שלב {step} מתוך {steps} · {seconds} שנ׳",
+    "manufacture.progress.working": "מחשב … {seconds} שנ׳",
+    "manufacture.progress.cancelled": "החישוב בוטל",
+    "manufacture.progress.failed_title": "לא ניתן היה לחשב את הפעולה",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "ja": {
+    "manufacture.progress.title": "計算中",
+    "manufacture.progress.operation": "{name} (工程 {n} / {total})",
+    "manufacture.progress.stage": "ステップ {step} / {steps} · {seconds} 秒",
+    "manufacture.progress.working": "計算中 … {seconds} 秒",
+    "manufacture.progress.cancelled": "計算を中止しました",
+    "manufacture.progress.failed_title": "工程を計算できませんでした",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "vi": {
+    "manufacture.progress.title": "Đang tính",
+    "manufacture.progress.operation": "{name} (thao tác {n}/{total})",
+    "manufacture.progress.stage": "Bước {step}/{steps} · {seconds} giây",
+    "manufacture.progress.working": "Đang tính … {seconds} giây",
+    "manufacture.progress.cancelled": "Đã hủy tính toán",
+    "manufacture.progress.failed_title": "Không thể tính thao tác",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "zh": {
+    "manufacture.progress.title": "正在计算",
+    "manufacture.progress.operation": "{name}（第 {n} 个，共 {total} 个工序）",
+    "manufacture.progress.stage": "第 {step} 步，共 {steps} 步 · {seconds} 秒",
+    "manufacture.progress.working": "正在计算 … {seconds} 秒",
+    "manufacture.progress.cancelled": "计算已取消",
+    "manufacture.progress.failed_title": "无法计算该工序",
+    "manufacture.progress.failed_row": "{name}: {why}"
   }
 }
