@@ -372,6 +372,7 @@ pub(crate) fn note_once(notes: &mut Vec<String>, text: &str) {
 /// Every depth level of one clearing region (pocket roughing when
 /// `finishing`, adaptive clearing when not), the translator clamping every
 /// move into the exact tool-center region `clamp` was built for.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clearing_region(
     region: &Region2,
     tool: &Tool,
