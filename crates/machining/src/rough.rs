@@ -383,20 +383,12 @@ fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64) -> Resul
     Ok(found)
 }
 
-fn add(
-    out: &mut Roughed,
-    planned: Option<(Toolpath, LoadReport)>,
-    field: &mut Field,
-    tool: &Tool,
-    heights: &Heights,
-    slowest: f64,
-    floor: f64,
-) -> Result<()> {
+fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut Field, tool: &Tool, heights: &Heights, slowest: f64) -> Result<()> {
     let Some((path, report)) = planned else {
         out.skipped += 1;
         return Ok(());
     };
-    out.dives += dives(&mut path, field, tool, slowest)?;
+    out.dives += dives(&path, field, tool, slowest)?;
     // Between two pieces up to the retract height only, not to the clearance plane.
     let mut moves = path.moves;
     if let Some(at) = out.path.moves.iter().rev().find_map(Move::target) {
