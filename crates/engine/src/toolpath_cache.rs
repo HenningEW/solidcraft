@@ -301,7 +301,28 @@ mod tests {
         assert_eq!(solidcraft_io::read_design_toolpaths(&bytes).len(), 2);
         let again = opened(&bytes);
         assert!(again.stale_toolpaths().is_empty() && !again.toolpaths_held("Top"));
-        assert_eq!(again.cached_toolpaths("Top"), Some(reply), "the same paths, as saved");
+        let got = again.cached_toolpaths("Top").expect("cached");
+        fn diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
+            match (a, b) {
+                (Value::Object(x), Value::Object(y)) => {
+                    for k in x.keys().chain(y.keys()) {
+                        diff(&format!("{path}.{k}"), x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), out);
+                    }
+                }
+                (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+                    for (i, (p, q)) in x.iter().zip(y).enumerate() {
+                        diff(&format!("{path}[{i}]"), p, q, out);
+                    }
+                }
+                _ if a != b => out.push(format!("{path}: {a} vs {b}")),
+                _ => {}
+            }
+        }
+        let mut differences = Vec::new();
+        diff("", &reply, &got, &mut differences);
+        differences.truncate(10);
+        assert!(differences.is_empty(), "{differences:#?}");
+        assert_eq!(got, reply, "the same paths, as saved");
         assert_eq!(again.toolpaths_planned(), 0, "nothing was planned");
     }
 
