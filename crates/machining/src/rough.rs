@@ -974,7 +974,7 @@ fn trim(
                 // run through the material proves the way clear it becomes a rapid (see `dives`).
                 if start.z + 1.0 < h.retract {
                     let down = Vec3::new(start.x, start.y, start.z + 1.0);
-                    let feed = if seen.touches(to, 0.98 * r) { cut.feeds.cut } else { link };
+                    let feed = if seen.touches(to, 0.995 * r) { cut.feeds.cut } else { link };
                     out.push(Move::Feed { to: down, feed });
                 }
                 if start.z < h.retract {
