@@ -3969,6 +3969,43 @@ mod tests {
     }
 
     #[test]
+    fn picked_rounded_edges_with_a_tool_larger_than_the_corner_radius_still_cut_inside_with_a_warning() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));
+        run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 5], [40, 0, 5], [40, 30, 5], [0, 30, 5]], "radius": 2, "body": "Block"}));
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        // Corner arcs of radius 2 at (1.41, 1.41) etc.: the lines' midpoints and the arcs' midpoints on the top.
+        let k = 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+        let edges =
+            json!([[20, 0, 10], [40, 15, 10], [20, 30, 10], [0, 15, 10], [k, k, 10], [40.0 - k, k, 10], [40.0 - k, 30.0 - k, 10], [k, 30.0 - k, 10]]);
+        let mut inside_seen = false;
+        for side in ["left", "right"] {
+            let made = run(
+                &mut s,
+                "machining.op.contour",
+                json!({"setup": "Top", "name": "Edges", "tool": 1, "body": "Block", "edges": edges, "path_side": side, "clearance": 20, "retract": 12, "top": 10, "bottom": 8, "stepdown": 2}),
+            );
+            let tight = made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("tighter than the tool"));
+            let shown = run(&mut s, "machining.toolpaths", json!({"setup": "Top"}));
+            let feed = shown["operations"][0]["feed"].as_array().unwrap();
+            assert!(!feed.is_empty(), "{shown}");
+            let inside = feed.iter().flat_map(|r| r.as_array().unwrap()).any(|p| {
+                let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                (0.0..=40.0).contains(&x) && (0.0..=30.0).contains(&y)
+            });
+            // Inside, the tool's centre goes to (3, 3), 3 from both walls; outside nothing is tight.
+            assert_eq!(tight, inside, "{side}: {made}");
+            inside_seen |= inside;
+        }
+        assert!(inside_seen);
+    }
+
+    #[test]
     fn picked_body_edges_that_close_are_the_area_a_pocket_clears() {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 10, "body_name": "Block"}));

@@ -15,6 +15,8 @@ use crate::planner::{SKIPPED_PASS, note_once};
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
 
+/// A picked arc is tighter than the tool on the tool's side.
+const TIGHT_ARC: &str = "an arc on the tool's side is tighter than the tool: the path does not follow it and the tool leaves material in that corner (a smaller tool clears it)";
 /// Most pieces of one chain.
 const MAX_PIECES: usize = 20_000;
 /// How far apart the ends of joined edges may be (mm).
@@ -130,9 +132,36 @@ pub(crate) fn pieces_of(chain: &Chain, tol: f64) -> Result<Vec<Piece>> {
 /// corners are rolled round with an arc, concave ones trimmed where the offsets cross. An error
 /// when the result would cut into the chain (the tool does not fit).
 pub(crate) fn offset_chain(pieces: &[Piece], d: f64, closed: bool) -> Result<Vec<Piece>> {
+    offset_chain_counted(pieces, d, closed).map(|(path, _)| path)
+}
+
+/// [`offset_chain`], and how many arcs were too tight for the tool on that side. Such an arc (radius
+/// at most the tool's) cannot be followed: the tool reaches no deeper into that corner than the
+/// two walls beside the arc let it, so the arc is left out and its neighbours meet where their
+/// offsets cross, as a CAM system leaves the rest in a corner the cutter is too large for. An arc
+/// whose radius equals the tool's is not counted: the path is the same, nothing is left.
+pub(crate) fn offset_chain_counted(all: &[Piece], d: f64, closed: bool) -> Result<(Vec<Piece>, usize)> {
     if d.abs() < 1e-9 {
-        return Ok(pieces.to_vec());
+        return Ok((all.to_vec(), 0));
     }
+    let mut skipped = 0usize;
+    let mut kept: Vec<Piece> = Vec::with_capacity(all.len());
+    for p in all {
+        if let Piece::Arc { r, sweep, .. } = *p {
+            let r2 = r - d * sweep.signum();
+            if !(r2 > 1e-9) {
+                if r2 < -1e-6 {
+                    skipped += 1;
+                }
+                continue;
+            }
+        }
+        kept.push(*p);
+    }
+    if kept.is_empty() {
+        return invalid("the tool is larger than the radius of every picked arc on that side: nothing is left to follow");
+    }
+    let pieces: &[Piece] = &kept;
     let n = pieces.len();
     let mut raw = Vec::with_capacity(n);
     for p in pieces {
@@ -141,13 +170,7 @@ pub(crate) fn offset_chain(pieces: &[Piece], d: f64, closed: bool) -> Result<Vec
                 let shift = p.tangent_at(0.0).perp() * d;
                 Piece::Line { a: a + shift, b: b + shift }
             }
-            Piece::Arc { c, r, a0, sweep } => {
-                let r2 = r - d * sweep.signum();
-                if !(r2 > 1e-9) {
-                    return invalid("the tool is larger than the radius of a picked arc on that side");
-                }
-                Piece::Arc { c, r: r2, a0, sweep }
-            }
+            Piece::Arc { c, r, a0, sweep } => Piece::Arc { c, r: r - d * sweep.signum(), a0, sweep },
         });
     }
     let mut lo = vec![0.0_f64; n];
@@ -207,13 +230,13 @@ pub(crate) fn offset_chain(pieces: &[Piece], d: f64, closed: bool) -> Result<Vec
     for piece in &out {
         for k in 0..=6 {
             let p = piece.point_at(f64::from(k) / 6.0);
-            let nearest = pieces.iter().map(|q| q.dist(p)).fold(f64::INFINITY, f64::min);
+            let nearest = all.iter().map(|q| q.dist(p)).fold(f64::INFINITY, f64::min);
             if nearest < need {
                 return invalid("the tool does not fit along the picked edges on that side: the path would cut into them");
             }
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 pub(crate) fn level_moves(pieces: &[Piece], z: f64, feed: f64) -> Vec<Move> {
@@ -274,7 +297,10 @@ pub fn contour_chains(chains: &[Chain], tool: &Tool, params: &ContourParams, cut
     }
     for chain in chains {
         let pieces = pieces_of(chain, params.tolerance)?;
-        let path = offset_chain(&pieces, signed, chain.closed)?;
+        let (path, tight) = offset_chain_counted(&pieces, signed, chain.closed)?;
+        if tight > 0 {
+            note_once(&mut warnings, TIGHT_ARC);
+        }
         let Some(first) = path.first() else { continue };
         let start_xy = first.start();
         let allowed = |q: Vec2| pieces.iter().map(|p| p.dist(q)).fold(f64::INFINITY, f64::min) >= d_off - eps;
@@ -368,5 +394,25 @@ mod tests {
         assert_eq!(right.len(), 3);
         assert!(matches!(right[1], Piece::Arc { r, .. } if (r - 2.0).abs() < 1e-9));
         assert!(right.windows(2).all(|w| w[0].end().dist(w[1].start()) < 1e-9));
+    }
+
+    #[test]
+    fn a_tool_larger_than_an_inside_arc_meets_the_walls_in_a_corner_instead_of_failing() {
+        // A 20 x 20 square, counter-clockwise, its corner at (20, 0) rounded with radius 2 (centre (18, 2)).
+        let arc = Piece::Arc { c: Vec2::new(18.0, 2.0), r: 2.0, a0: -std::f64::consts::FRAC_PI_2, sweep: std::f64::consts::FRAC_PI_2 };
+        let pieces =
+            [line((0.0, 0.0), (18.0, 0.0)), arc, line((20.0, 2.0), (20.0, 20.0)), line((20.0, 20.0), (0.0, 20.0)), line((0.0, 20.0), (0.0, 0.0))];
+        // Tool radius 3 on the left (inside): the path meets at (17, 3), 3 from both walls.
+        let (path, tight) = offset_chain_counted(&pieces, 3.0, true).unwrap();
+        assert_eq!(tight, 1);
+        assert!(path.iter().any(|p| p.start().dist(Vec2::new(17.0, 3.0)) < 1e-9));
+        // The same tool outside rolls round the arc at radius 5; a tool of exactly the arc's radius
+        // inside follows it at radius 0 without counting it as tight.
+        assert_eq!(offset_chain_counted(&pieces, -3.0, true).unwrap().1, 0);
+        let (flush, tight) = offset_chain_counted(&pieces, 2.0, true).unwrap();
+        assert_eq!(tight, 0);
+        assert!(flush.iter().any(|p| p.start().dist(Vec2::new(18.0, 2.0)) < 1e-9));
+        // Nothing but a too-tight arc: nothing to follow.
+        assert!(offset_chain_counted(&[arc], 3.0, false).is_err());
     }
 }
