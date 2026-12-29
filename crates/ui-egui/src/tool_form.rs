@@ -114,6 +114,10 @@ fn render_fields<'a>(ui: &mut egui::Ui, fields: impl IntoIterator<Item = Field<'
             });
         }
         first = false;
+        let default_probe = crate::manufacture_defaults::probe(id, &element);
+        if let Some(probe) = &default_probe {
+            crate::manufacture_defaults::before_row(ui.ctx(), probe);
+        }
         // The kit already publishes each editor. Only look up its subrectangle when a
         // caller requests an additional target, after the editor has actually been drawn.
         let scoped = match parent {
@@ -164,6 +168,9 @@ fn render_fields<'a>(ui: &mut egui::Ui, fields: impl IntoIterator<Item = Field<'
             if belongs_to_field {
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("tool_focused_expression"), (egui::Id::unique(id), editor)));
             }
+        }
+        if let Some(probe) = default_probe {
+            crate::manufacture_defaults::after_row(ui, &row.response, host_id, probe);
         }
         enter |= row.inner;
         if target.is_some() || scoped.is_some() {

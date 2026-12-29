@@ -1,0 +1,20 @@
+{
+  "en": {
+    "manufacture.default_off": "off",
+    "manufacture.default_on": "on",
+    "manufacture.default_reset": "Reset default",
+    "manufacture.default_reset_all": "Reset all defaults of this operation",
+    "manufacture.default_save": "Save as default",
+    "manufacture.default_save_all": "Save all parameters as default",
+    "manufacture.default_value": "Own default: {value}"
+  },
+  "de": {
+    "manufacture.default_off": "aus",
+    "manufacture.default_on": "an",
+    "manufacture.default_reset": "Standard zurücksetzen",
+    "manufacture.default_reset_all": "Alle Standards dieser Operation zurücksetzen",
+    "manufacture.default_save": "Als Standard speichern",
+    "manufacture.default_save_all": "Alle Parameter als Standard speichern",
+    "manufacture.default_value": "Eigener Standard: {value}"
+  }
+}

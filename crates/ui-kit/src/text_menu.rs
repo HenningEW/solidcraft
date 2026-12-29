@@ -229,6 +229,40 @@ fn keep_selection(ui: &Ui, response: &Response, len: usize) -> Option<CCursorRan
     range
 }
 
+/// One more entry under the standard ones, offered by the code that draws the field (an operation
+/// window's "save as default"). An id of `-` is a separator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extra {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub tip: Option<String>,
+}
+
+const EXTRA: &str = "text_menu_extra_entries";
+const EXTRA_PICKED: &str = "text_menu_extra_picked";
+
+/// The entries every text field drawn from now on adds under Cut, Copy, Paste and Select All, until
+/// [`clear_extra`]. Pass what the one field being drawn needs, and clear it after.
+pub fn set_extra(ctx: &egui::Context, entries: Vec<Extra>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(EXTRA), entries));
+}
+
+/// Stop adding the entries [`set_extra`] gave.
+pub fn clear_extra(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Vec<Extra>>(egui::Id::unique(EXTRA)));
+}
+
+/// The id of the extra entry chosen since the last call, if one was.
+pub fn take_extra_picked(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| {
+        let key = egui::Id::unique(EXTRA_PICKED);
+        let picked = d.get_temp::<String>(key);
+        d.remove::<String>(key);
+        picked
+    })
+}
+
 /// The right-click menu of the text field `response` draws, editing `text`: call it right after
 /// adding the field's `TextEdit`. A change made from the menu marks `response` changed.
 pub fn menu(ui: &Ui, response: &mut Response, text: &mut dyn TextBuffer, field: Field) {
@@ -261,12 +295,31 @@ pub fn menu(ui: &Ui, response: &mut Response, text: &mut dyn TextBuffer, field: 
             super::Item::action(row, solidcraft_ui_text::tr_by_id(message), icon).key(&super::chord_label(key)).on_if(enabled(edit, state))
         })
         .collect::<Vec<_>>();
+    let extras = ui.ctx().data(|d| d.get_temp::<Vec<Extra>>(egui::Id::unique(EXTRA))).unwrap_or_default();
+    let mut entries = entries;
+    if !extras.is_empty() {
+        entries.push(super::Item::sep());
+        entries.extend(extras.iter().map(|extra| {
+            if extra.id == "-" {
+                return super::Item::sep();
+            }
+            let mut item = super::Item::action(&extra.id, &extra.label, "").on_if(extra.enabled);
+            item.tip = extra.tip.clone();
+            item
+        }));
+    }
     let escape = super::Menu::response_is_open(response) && ui.ctx().input(|input| input.key_pressed(egui::Key::Escape));
     let output = super::Menu::context_items_output(response, &entries);
     if escape {
         ui.ctx().memory_mut(|memory| memory.request_focus(id));
     }
     let open = output.open;
+    if let Some(item) = &output.picked
+        && extras.iter().any(|extra| extra.id == item.id)
+    {
+        let id = item.id.clone();
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(EXTRA_PICKED), id));
+    }
     let picked = output.picked.and_then(|item| Edit::ALL.into_iter().find(|edit| edit.row().0 == item.id));
     if open {
         let pass = ui.ctx().cumulative_pass_nr();
