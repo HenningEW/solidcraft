@@ -1669,6 +1669,7 @@ mod tests {
             "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing ({:.1} %), {hops} hops, {lifts} lifts",
             100.0 * idle / feed.max(1.0)
         );
+        assert!(idle <= 0.10 * feed, "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing, {hops} hops, {lifts} lifts");
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
