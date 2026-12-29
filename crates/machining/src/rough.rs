@@ -904,7 +904,7 @@ fn trim(
             while first > 0
                 && level(first)
                 && !keep[first - 1]
-                && starts[first].is_some_and(|s| left.touches(Vec2::new(s.x, s.y), 0.98 * r))
+                && starts[first].is_some_and(|s| left.touches(Vec2::new(s.x, s.y), 0.995 * r))
                 && path.moves[first - 1].target().is_some_and(|t| (t.z - z).abs() < 1e-6)
                 && !matches!(path.moves[first - 1], Move::Rapid { .. })
             {
