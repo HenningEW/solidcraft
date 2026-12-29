@@ -1439,16 +1439,20 @@ mod tests {
             } else if q.n[2] > 0.5 && q.ns != [q.n; 4] {
                 for c in q.p {
                     let key = ((f64::from(c[0]) * 1000.0).round() as i64, (f64::from(c[1]) * 1000.0).round() as i64);
-                    // Where the tops jump by more than the limit (0.5 mm here) the corner is a real wall's and the columns keep their own.
+                    // Only the groove's floor (within 1 mm of its centre line, y = 10): at its steep flanks a corner may touch a
+                    // wall, where the columns keep their own heights.
+                    if (c[1] - 10.0).abs() > 1.0 {
+                        continue;
+                    }
                     let at = *corners.entry(key).or_insert(c[2]);
-                    assert!((at - c[2]).abs() < 1e-4 || (at - c[2]).abs() > 0.4, "corner {key:?}: {at} vs {}", c[2]);
+                    assert!((at - c[2]).abs() < 1e-4, "corner {key:?}: {at} vs {}", c[2]);
                     lowest = lowest.min(c[2]);
                     highest = highest.max(c[2]);
                 }
             }
         }
         assert!(!corners.is_empty(), "the groove has sloped tops");
-        assert!(highest - lowest > 0.5, "the sloped tops are not one height: {lowest}..{highest}");
+        assert!(highest - lowest > 0.05, "the sloped tops are not one height: {lowest}..{highest}");
     }
 
     /// Between two points the material is cut a part of the way: its volume lies between that at the two points, the move's share
