@@ -8,11 +8,12 @@
 //! The picks are those of the operation's own window, which this window opens on the operation: OK
 //! there is Apply here, so nothing is stored a second way.
 
+use serde_json::Value;
 use solidcraft_engine::Sel;
 
 use crate::SolveApp;
 use crate::dialogs::Kind;
-use crate::dialogs_manufacture::{OpKind, limit_at};
+use crate::dialogs_manufacture::{OpKind, SIDE_AUTO, limit_at};
 use crate::selection::SelInput;
 use crate::ui_kit;
 
@@ -26,6 +27,8 @@ pub(crate) struct Window {
     /// Apply was asked with this many elements: the operation's window has not answered yet.
     applying: Option<usize>,
     message: Option<(String, bool)>,
+    /// The side the engine found for the stored contour, for the design revision it was worked out for.
+    detected: Option<(String, Option<Value>)>,
 }
 
 /// One list of picks the window shows.
@@ -41,8 +44,11 @@ struct Section {
 /// What the operation's window holds, read for one frame.
 struct Snap {
     sections: Vec<Section>,
-    /// The side of the tool: its value, and whether it is the left or right of the path (else outside, inside, on).
-    side: Option<(usize, bool)>,
+    /// The side of the tool (outside, inside, on, and for picked edges auto) and, for edges with the tool on the
+    /// path, left, right or on.
+    side: Option<usize>,
+    edges: bool,
+    path: Option<usize>,
     tool: Option<usize>,
     /// The operation's window refused OK: its text.
     error: Option<String>,
@@ -60,6 +66,7 @@ struct Asked {
     clear: bool,
     reverse: bool,
     side: Option<usize>,
+    path: Option<usize>,
     tool: Option<usize>,
 }
 
@@ -98,7 +105,8 @@ pub(crate) fn open(app: &mut SolveApp, setup: &str, name: &str, limit: bool) {
         d.active = if faces_only { 0 } else { first };
         d.awaiting_pick = true;
     }
-    app.manufacture.contour_window = Some(Window { setup: setup.to_owned(), name: name.to_owned(), limit, applying: None, message: None });
+    app.manufacture.contour_window =
+        Some(Window { setup: setup.to_owned(), name: name.to_owned(), limit, applying: None, message: None, detected: None });
 }
 
 /// A picked element as the list shows it.
@@ -145,9 +153,48 @@ fn snapshot(app: &SolveApp, window: &Window) -> Option<Snap> {
         });
     }
     let edges_picked = !window.limit && !crate::selection::items(&d.inputs, 1).is_empty();
-    let side = (!window.limit && c.kind == OpKind::Contour).then(|| if edges_picked { (c.leads.path_side, true) } else { (c.side, false) });
+    let contour = !window.limit && c.kind == OpKind::Contour;
+    // Faces know no Auto: it stays chosen for edges and shows as outside here.
+    let side = contour.then(|| if !edges_picked && c.side == SIDE_AUTO { 0 } else { c.side });
+    let path = (contour && edges_picked && c.side == 2).then_some(c.leads.path_side);
     let tool = (window.limit && count > 0).then_some(c.limit_tool);
-    Some(Snap { sections, side, tool, error: d.error.clone(), waiting: d.confirm, count })
+    Some(Snap { sections, side, edges: edges_picked, path, tool, error: d.error.clone(), waiting: d.confirm, count })
+}
+
+/// Work out the side the engine finds for the stored contour once per design revision.
+fn refresh_detected(app: &SolveApp, window: &mut Window, edges: bool) {
+    if window.limit || !edges {
+        window.detected = None;
+        return;
+    }
+    let revision = format!("{}", app.session.revision);
+    if window.detected.as_ref().is_some_and(|(have, _)| *have == revision) {
+        return;
+    }
+    let info = solidcraft_engine::cmd::contour_side_of(&app.session, &window.setup, &window.name);
+    window.detected = Some((revision, info));
+}
+
+/// What the engine found as `side_detected`, in a line: the kind of contour and where the tool stands.
+fn detected_text(app: &SolveApp, info: &Value) -> Option<String> {
+    let kind = match info["kind"].as_str()? {
+        "outside_contour" => app.tr_by_id("manufacture.contour_window.kind_outside"),
+        "inside_contour" => app.tr_by_id("manufacture.contour_window.kind_inside"),
+        _ => app.tr_by_id("manufacture.contour_window.kind_open"),
+    };
+    let tool = match (info["kind"].as_str()?, info["tool_side"].as_str()?) {
+        ("outside_contour", _) => app.tr_by_id("manufacture.contour_window.tool_outside"),
+        ("inside_contour", _) => app.tr_by_id("manufacture.contour_window.tool_inside"),
+        (_, "left") => app.tr_by_id("manufacture.contour_window.tool_left"),
+        (_, "right") => app.tr_by_id("manufacture.contour_window.tool_right"),
+        _ => app.tr_by_id("manufacture.contour_window.tool_on"),
+    };
+    let mut text = tr!(app, "manufacture.contour_window.detected", kind = kind, tool = tool).to_string();
+    if info["ambiguous"].as_bool() == Some(true) {
+        text.push(' ');
+        text.push_str(app.tr_by_id("manufacture.contour_window.ambiguous"));
+    }
+    Some(text)
 }
 
 /// Show the window, and carry out what it asked.
@@ -176,6 +223,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         window.message = Some((error.clone(), true));
         window.applying = None;
     }
+    refresh_detected(app, &mut window, snap.edges);
     let t = solidcraft_theme::Tokens::get();
     let mut asked = Asked::default();
     let title = if window.limit {
@@ -193,11 +241,15 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Some(section) => tr!(app, "manufacture.contour_window.picking", what = &section.head).to_string(),
         None => app.tr_by_id("manufacture.contour_window.not_picking").to_owned(),
     };
-    let side_labels: [&str; 3] = if snap.side.is_some_and(|(_, path)| path) {
-        [app.tr_by_id("manufacture.side_left"), app.tr_by_id("manufacture.side_right"), app.tr_by_id("manufacture.on")]
-    } else {
-        [app.tr_by_id("manufacture.outside"), app.tr_by_id("manufacture.inside"), app.tr_by_id("manufacture.on")]
-    };
+    let path_labels = [app.tr_by_id("manufacture.side_left"), app.tr_by_id("manufacture.side_right"), app.tr_by_id("manufacture.on")];
+    let side_labels = [
+        app.tr_by_id("manufacture.outside"),
+        app.tr_by_id("manufacture.inside"),
+        app.tr_by_id("manufacture.on"),
+        app.tr_by_id("manufacture.side_auto"),
+    ];
+    let side_labels = if snap.edges { &side_labels[..] } else { &side_labels[..3] };
+    let detected = window.detected.as_ref().and_then(|(_, info)| info.as_ref()).and_then(|info| detected_text(app, info));
     let tool_labels = [
         app.tr_by_id("manufacture.limit_tool_inside"),
         app.tr_by_id("manufacture.limit_tool_center"),
@@ -248,15 +300,23 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 asked.add = ui_kit::button(ui, add_label, ui_kit::Button::Normal).clicked();
                 asked.clear = ui_kit::button(ui, clear_label, ui_kit::Button::Enabled(snap.count > 0)).clicked();
             });
-            if let Some((value, path)) = snap.side {
+            if let Some(value) = snap.side {
                 let mut side = value;
-                ui_kit::choice_row(ui, app.tr_by_id("manufacture.side"), "manufacture_contour_window_side", &mut side, &side_labels);
+                ui_kit::choice_row(ui, app.tr_by_id("manufacture.side"), "manufacture_contour_window_side", &mut side, side_labels);
                 if side != value {
                     asked.side = Some(side);
                 }
-                if path {
-                    asked.reverse = ui_kit::button(ui, reverse_label, ui_kit::Button::Enabled(value < 2)).clicked();
+                if let Some(text) = &detected {
+                    ui.weak(text);
                 }
+            }
+            if let Some(value) = snap.path {
+                let mut path = value;
+                ui_kit::choice_row(ui, app.tr_by_id("manufacture.path_side"), "manufacture_contour_window_path", &mut path, &path_labels);
+                if path != value {
+                    asked.path = Some(path);
+                }
+                asked.reverse = ui_kit::button(ui, reverse_label, ui_kit::Button::Enabled(value < 2)).clicked();
             }
             if let Some(value) = snap.tool {
                 let mut tool = value;
@@ -357,11 +417,10 @@ fn carry_out(app: &mut SolveApp, window: &mut Window, asked: &Asked) {
                 };
             }
             if let Some(side) = asked.side {
-                if d.inputs.get(1).is_some_and(|i| !i.items.is_empty()) {
-                    c.leads.path_side = side;
-                } else {
-                    c.side = side;
-                }
+                c.side = side;
+            }
+            if let Some(path) = asked.path {
+                c.leads.path_side = path;
             }
             if let Some(tool) = asked.tool {
                 c.limit_tool = tool;
