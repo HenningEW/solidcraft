@@ -11,8 +11,8 @@
 use crate::ui_kit::tool_figure::ToolFigure;
 use egui::vec2;
 use serde_json::{Value, json};
-use solidcraft_machining::Cutting;
 use solidcraft_machining::silhouette::{Profile, Shape, outline};
+use solidcraft_machining::{Coolant, Cutting};
 
 use crate::SolveApp;
 use crate::cutting_fields::CuttingFields;
@@ -276,7 +276,7 @@ struct CutDraft {
     entry_angle: String,
     stepdown: String,
     stepover: String,
-    coolant: bool,
+    coolant: Coolant,
     /// The data these rows were filled from.
     stored: Value,
 }
@@ -301,7 +301,7 @@ impl CutDraft {
             entry_angle: exact(data, "entry_angle"),
             stepdown: exact(data, "stepdown"),
             stepover: exact(data, "stepover"),
-            coolant: data["coolant"].as_bool().unwrap_or(false),
+            coolant: crate::dialogs_manufacture::json_coolant(&data["coolant"]).unwrap_or_default(),
             stored: data.clone(),
         }
     }
@@ -333,7 +333,7 @@ impl CutDraft {
             }
         }
         // A tool that says nothing about coolant keeps saying nothing.
-        if self.coolant || self.stored["coolant"].is_boolean() {
+        if !self.coolant.is_off() || !self.stored["coolant"].is_null() {
             params["coolant"] = json!(self.coolant);
         }
         Ok(())
@@ -1472,7 +1472,7 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
         ui_kit::text_row(ui, &label("manufacture.cutting_speed", &d.cut.vc), &mut d.cut.vc.text, "m/min");
         ui_kit::text_row(ui, tr!(app, "manufacture.library.feed_per_rev"), &mut d.cut.fz.text, "mm");
         ui_kit::text_row(ui, tr!(app, "manufacture.library.depth_of_cut"), &mut d.stepdown, "mm");
-        ui_kit::checkbox(ui, tr!(app, "manufacture.coolant"), &mut d.coolant);
+        coolant_row(app, ui, &mut d.coolant);
         return;
     }
     ui_kit::caption(ui, "", tr!(app, "manufacture.library.cutting_hint"));
@@ -1494,7 +1494,38 @@ fn cutting_page(app: &SolveApp, ui: &mut egui::Ui, draft: &mut Draft) {
     ] {
         ui_kit::text_row(ui, app.tr_by_id(id), value, &format!("{auto} ({unit})"));
     }
-    ui_kit::checkbox(ui, tr!(app, "manufacture.coolant"), &mut d.coolant);
+    coolant_row(app, ui, &mut d.coolant);
+}
+
+/// The machine whose coolants the library marks as available: the first setup of the design that has one.
+fn library_machine(app: &SolveApp) -> Option<String> {
+    app.session.doc.machining.setups.iter().find_map(|s| s.machine.clone())
+}
+
+/// The coolant of a tool or preset: off or one kind. A kind the design's machine lacks stays in the
+/// list, marked, with a note: programs made with it use the next kind the machine has or none.
+fn coolant_row(app: &SolveApp, ui: &mut egui::Ui, coolant: &mut Coolant) {
+    let machine = library_machine(app);
+    let offered = crate::dialogs_manufacture::offered_coolants(app, machine.as_deref());
+    let labels: Vec<String> = Coolant::ALL
+        .iter()
+        .map(|k| {
+            let name = crate::dialogs_manufacture::coolant_name(app, *k);
+            if offered.contains(k) { name.to_owned() } else { tr!(app, "manufacture.library.coolant_not_on_machine", name = name).to_owned() }
+        })
+        .collect();
+    let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let mut at = Coolant::ALL.iter().position(|k| k == coolant).unwrap_or(0);
+    let before = at;
+    ui_kit::choice_row(ui, tr!(app, "manufacture.coolant"), "manufacture_tool_coolant", &mut at, &options);
+    if at != before
+        && let Some(kind) = Coolant::ALL.get(at)
+    {
+        *coolant = *kind;
+    }
+    if !offered.contains(coolant) {
+        ui_kit::caption(ui, "", tr!(app, "manufacture.library.coolant_fallback_help"));
+    }
 }
 
 #[cfg(test)]

@@ -104,7 +104,7 @@ pub struct CuttingPreset {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stepover: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub coolant: Option<bool>,
+    pub coolant: Option<crate::coolant::Coolant>,
     /// For going down into full material, where only the end cuts: cutting speed (m/min), feed per
     /// tooth (mm) and the steepest way down (degrees). Without them roughing works them out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,9 +180,9 @@ pub struct Tool {
     /// The thickest chip the edge may cut (mm), see [`CuttingPreset::hmax`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hmax: Option<f64>,
-    /// Whether operations start with coolant on.
+    /// The coolant operations start with: `true` (the plain water, or the first kind the machine has), a kind, or `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coolant: Option<bool>,
+    pub coolant: Option<crate::coolant::Coolant>,
     /// For going down into full material (see [`CuttingPreset::entry_speed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_speed: Option<f64>,

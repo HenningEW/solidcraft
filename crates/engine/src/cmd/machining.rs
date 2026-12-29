@@ -231,7 +231,7 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
     tool.entry_speed = num(p, "entry_speed");
     tool.entry_feed_per_tooth = num(p, "entry_feed_per_tooth");
     tool.entry_angle = num(p, "entry_angle");
-    tool.coolant = bool_(p, "coolant");
+    tool.coolant = tool_coolant(cmd, p)?;
     tool.overall_length = num(p, "overall_length");
     tool.shank_diameter = num(p, "shank_diameter");
     tool.corner_radius = num(p, "corner_radius");
@@ -634,17 +634,32 @@ enum OpKind {
     Thread,
 }
 
-/// The operation's coolant: `coolant` as `true` (water from outside), `false` or a key of
-/// [`Coolant`]; without it the tool's own on/off choice.
-pub(super) fn coolant_param(cmd: &str, p: &Value, tool: Option<bool>) -> Result<Coolant> {
-    match p.get("coolant") {
-        None | Some(Value::Null) => Ok(if tool.unwrap_or(false) { Coolant::Water } else { Coolant::Off }),
-        Some(Value::Bool(b)) => Ok(if *b { Coolant::Water } else { Coolant::Off }),
-        Some(Value::String(key)) => Coolant::from_key(key.trim()).ok_or_else(|| {
+/// A coolant value as `true` (water from outside), `false` or a key of [`Coolant`].
+fn coolant_value(cmd: &str, v: &Value) -> Result<Coolant> {
+    match v {
+        Value::Bool(b) => Ok(if *b { Coolant::Water } else { Coolant::Off }),
+        Value::String(key) => Coolant::from_key(key.trim()).ok_or_else(|| {
             let keys: Vec<&str> = Coolant::ALL.iter().map(|c| c.key()).collect();
             bad(cmd, format!("unknown coolant `{key}` (true, false or one of {})", keys.join(", ")))
         }),
-        Some(_) => Err(bad(cmd, "`coolant` must be true, false or the name of a coolant")),
+        _ => Err(bad(cmd, "`coolant` must be true, false or the name of a coolant")),
+    }
+}
+
+/// The coolant a tool or one of its presets brings along; none when it says nothing.
+pub(super) fn tool_coolant(cmd: &str, p: &Value) -> Result<Option<Coolant>> {
+    match p.get("coolant") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => coolant_value(cmd, v).map(Some),
+    }
+}
+
+/// The operation's coolant: `coolant` as `true` (water from outside), `false` or a key of
+/// [`Coolant`]; without it the tool's own choice.
+pub(super) fn coolant_param(cmd: &str, p: &Value, tool: Option<Coolant>) -> Result<Coolant> {
+    match p.get("coolant") {
+        None | Some(Value::Null) => Ok(tool.unwrap_or(Coolant::Off)),
+        Some(v) => coolant_value(cmd, v),
     }
 }
 
@@ -652,18 +667,25 @@ fn op_label(name: &str) -> String {
     format!("operation `{name}`")
 }
 
-/// A warning when the setup's machine is known and does not have `coolant`; nothing for a setup
-/// without a machine or one that is not in the list.
-pub(super) fn coolant_warning(setup: &CamSetup, what: &str, coolant: Coolant) -> Option<String> {
+/// The coolant a program uses for an operation that asks for `coolant`, and a warning when that is
+/// not what was asked: the setup's machine lacks it (see [`solidcraft_machining::Coolants::resolve`]).
+/// Never an error: the operation is milled with the next best kind or without. A setup without a
+/// machine, or one that is not in the list, gets what was asked.
+pub(super) fn resolve_coolant(setup: &CamSetup, what: &str, coolant: Coolant) -> (Coolant, Option<String>) {
     if coolant.is_off() {
-        return None;
+        return (coolant, None);
     }
-    let id = setup.machine.as_deref()?;
-    let machine = super::machining_machines::find(id)?;
-    if machine.coolants.has(coolant) {
-        return None;
+    let Some(machine) = setup.machine.as_deref().and_then(super::machining_machines::find) else { return (coolant, None) };
+    let used = machine.coolants.resolve(coolant);
+    if used == coolant {
+        return (coolant, None);
     }
-    Some(format!("{what}: the machine `{}` has no coolant `{}`; the program asks for it all the same", machine.name, coolant.key()))
+    let note = if used.is_off() {
+        format!("{what}: the machine `{}` has no coolant `{}`; milled without coolant", machine.name, coolant.key())
+    } else {
+        format!("{what}: the machine `{}` has no coolant `{}`; using `{}` instead", machine.name, coolant.key(), used.key())
+    };
+    (used, Some(note))
 }
 
 fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> {
@@ -744,7 +766,7 @@ fn op_cmd(s: &mut Session, p: &Value, cmd: &str, kind: OpKind) -> Result<Value> 
     let mut warnings: Vec<String> = tilt_notes;
     let spindle_rpm = num(p, "spindle_rpm").or(tool.spindle_rpm);
     let coolant = coolant_param(cmd, p, tool.coolant)?;
-    warnings.extend(coolant_warning(&setup, &op_label(&name), coolant));
+    warnings.extend(resolve_coolant(&setup, &op_label(&name), coolant).1);
     let op = match kind {
         OpKind::Rough => {
             let params = super::machining_rough::params(cmd, p, geometry == CamGeometry::Model)?;
@@ -1477,7 +1499,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(note) = thin_rough(s, &setup, op, &mut built) {
             notes.push(note);
         }
-        let coolant: Coolant = op.coolant();
+        let (coolant, coolant_note) = resolve_coolant(&setup, &op_label(op.name()), op.coolant());
         let spindle_rpm = built.rpm.unwrap_or_else(|| op_spindle(op, &tool));
         // Up to the next operation's clearance before the way to it (a turning path has no height above a work plane).
         if let (Some(last), Some(height), false) = (program.operations.last_mut(), built.path.start_height(), op.is_turning()) {
@@ -1486,7 +1508,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 last.path.rise_to(height);
             }
         }
-        notes_warnings.extend(coolant_warning(&setup, &op_label(op.name()), coolant));
+        notes_warnings.extend(coolant_note);
         program.operations.push(Operation {
             name: op.name().into(),
             tool,

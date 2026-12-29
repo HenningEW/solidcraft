@@ -368,8 +368,8 @@ impl Turn {
 
     /// A tool that states its coolant brings it along, as in the milling windows; one that does not leaves the choice as it is.
     fn take_tool_coolant(&mut self) {
-        if let Some(on) = self.tool().and_then(|t| t.tool["coolant"].as_bool()) {
-            self.coolant = if on { Coolant::Water } else { Coolant::Off };
+        if let Some(kind) = self.tool().and_then(|t| crate::dialogs_manufacture::json_coolant(&t.tool["coolant"])) {
+            self.coolant = kind;
         }
     }
 

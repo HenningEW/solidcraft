@@ -41,6 +41,11 @@ impl Coolant {
         }
     }
 
+    /// The order a coolant "on" without a kind (`true`, the plain water) is looked up in on a
+    /// machine that lacks the water itself: the first kind the machine has.
+    pub const STANDARD_ORDER: [Coolant; 6] =
+        [Coolant::Water, Coolant::Air, Coolant::HighPressure, Coolant::WaterThrough, Coolant::AirThrough, Coolant::HighPressureThrough];
+
     pub fn from_key(key: &str) -> Option<Coolant> {
         Coolant::ALL.into_iter().find(|c| c.key() == key)
     }
@@ -54,6 +59,7 @@ impl Serialize for Coolant {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Coolant::Water => s.serialize_bool(true),
+            Coolant::Off => s.serialize_bool(false),
             other => s.serialize_str(other.key()),
         }
     }
@@ -112,6 +118,20 @@ impl Coolants {
         Coolant::ALL.into_iter().filter(|c| self.has(*c)).collect()
     }
 
+    /// What a program for this machine uses when `wanted` is asked for. A kind the machine has stays.
+    /// `Water` is also what a plain "coolant on" means (`true`), so a machine without water gives
+    /// the first kind it has (see [`Coolant::STANDARD_ORDER`]); any other kind it lacks, and a
+    /// machine without any, give `Off`: the program is milled dry rather than refused.
+    pub fn resolve(&self, wanted: Coolant) -> Coolant {
+        if self.has(wanted) {
+            return wanted;
+        }
+        if wanted == Coolant::Water {
+            return Coolant::STANDARD_ORDER.into_iter().find(|c| self.has(*c)).unwrap_or(Coolant::Off);
+        }
+        Coolant::Off
+    }
+
     pub fn set(&mut self, coolant: Coolant, on: bool) {
         match coolant {
             Coolant::Off => {}
@@ -128,6 +148,26 @@ impl Coolants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_coolant_falls_back_to_the_next_kind_or_to_none() {
+        let air = Coolants { air: true, ..Coolants::default() };
+        assert_eq!(air.resolve(Coolant::Water), Coolant::Air, "plain on: the first kind the machine has");
+        assert_eq!(air.resolve(Coolant::Air), Coolant::Air);
+        assert_eq!(air.resolve(Coolant::WaterThrough), Coolant::Off, "a named kind is never swapped for another");
+        assert_eq!(Coolants::default().resolve(Coolant::Water), Coolant::Off);
+        assert_eq!(Coolants::default().resolve(Coolant::Off), Coolant::Off);
+        let wet = Coolants { water: true, air: true, ..Coolants::default() };
+        assert_eq!(wet.resolve(Coolant::Water), Coolant::Water);
+    }
+
+    #[test]
+    fn an_old_on_off_switch_reads_as_a_kind_and_off_is_written_as_false() {
+        assert_eq!(serde_json::to_string(&Coolant::Off).unwrap(), "false");
+        assert_eq!(serde_json::from_str::<Option<Coolant>>("true").unwrap(), Some(Coolant::Water));
+        assert_eq!(serde_json::from_str::<Option<Coolant>>("false").unwrap(), Some(Coolant::Off));
+        assert_eq!(serde_json::from_str::<Option<Coolant>>("null").unwrap(), None);
+    }
 
     #[test]
     fn a_coolant_reads_bools_and_keys_and_writes_water_as_true() {

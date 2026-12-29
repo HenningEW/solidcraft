@@ -1,0 +1,12 @@
+{
+  "en": {
+    "manufacture.coolant_unavailable": "The machine has no coolant \"{name}\": the program uses the next kind the machine has, or none.",
+    "manufacture.library.coolant_fallback_help": "The machine of this design lacks this coolant: a program uses the next kind it has (for \"Water\") or none, with a warning. Nothing is refused.",
+    "manufacture.library.coolant_not_on_machine": "{name} (not on this machine)"
+  },
+  "de": {
+    "manufacture.coolant_unavailable": "Die Maschine hat keine Kühlung „{name}“: das Programm nimmt die nächste Art, die die Maschine hat, oder keine.",
+    "manufacture.library.coolant_fallback_help": "Die Maschine dieses Dokuments hat dieses Kühlmittel nicht: ein Programm nimmt (bei „Wasser“) die nächste vorhandene Art oder keine, mit Warnung. Es wird nichts abgelehnt.",
+    "manufacture.library.coolant_not_on_machine": "{name} (nicht an dieser Maschine)"
+  }
+}

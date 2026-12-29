@@ -747,18 +747,62 @@ mod tests {
         let kinds: Vec<serde_json::Value> =
             s.doc.machining.setup("Top").unwrap().operations.iter().map(|o| serde_json::to_value(o).unwrap()["coolant"].clone()).collect();
         assert_eq!(kinds, [json!(true), json!("water_through"), json!(true), json!("air_through")]);
-        // The program is still written, with the machine's codes and a warning for the missing kind.
+        // The program is still written, with the machine's codes for the kinds it has; the missing
+        // kind is left out (milled without coolant) and warned about.
         let posted = run(&mut s, "machining.post", json!({"setup": "Top"}));
         let code = posted["code"].as_str().unwrap();
-        assert!(code.contains("\nM8\n") && code.contains("\nM88\n") && code.contains("\nM73\n"), "{code}");
+        assert!(code.contains("\nM8\n") && code.contains("\nM73\n") && !code.contains("M88"), "{code}");
         let notes = posted["warnings"].as_array().unwrap();
         assert!(
-            notes.len() == 1 && notes[0].as_str().unwrap().contains("Spindle") && notes[0].as_str().unwrap().contains("water_through"),
+            notes.len() == 1
+                && notes[0].as_str().unwrap().contains("Spindle")
+                && notes[0].as_str().unwrap().contains("water_through")
+                && notes[0].as_str().unwrap().contains("without coolant"),
             "{posted}"
         );
         // The design records the new kinds in a format change of its own.
         let cold = Session::new(solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap());
         assert!(cold.doc.format_pending.iter().any(|n| n == "machining-coolant"));
         assert_eq!(cold.doc.machining, s.doc.machining);
+    }
+    #[test]
+    fn a_tool_with_coolant_on_a_machine_without_is_milled_dry_with_a_warning_not_an_error() {
+        let mut s = block();
+        // An old library entry: `true`, no kind. Another with a named kind.
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200, "coolant": true}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 2, "kind": "drill", "diameter": 6, "flute_length": 30, "tip_angle": 118, "spindle_rpm": 2000, "feed": 200, "coolant": "air_through"}),
+        );
+        run(&mut s, "machining.machines.save", json!({"id": "dry-mill", "name": "Dry mill", "post": "haas"}));
+        run(&mut s, "machining.machines.save", json!({"id": "air-mill", "name": "Air mill", "post": "haas", "coolants": {"air": true}}));
+        let seeds = json!([{"body": "Block", "at": [13, 10, 5]}]);
+        for (setup, machine) in [("Dry", "dry-mill"), ("Air", "air-mill")] {
+            run(
+                &mut s,
+                "machining.setup",
+                json!({"name": setup, "machine": machine, "work_origin": [0, 0, 10], "stock": {"min": [0, 0, 0], "max": [60, 40, 10]}}),
+            );
+            for tool in [1, 2] {
+                // The operation takes the tool's coolant; no error, whatever the machine has.
+                run(&mut s, "machining.op.drill", json!({"setup": setup, "name": format!("Hole {tool}"), "tool": tool, "seeds": seeds}));
+            }
+        }
+        let dry = run(&mut s, "machining.post", json!({"setup": "Dry"}));
+        let code = dry["code"].as_str().unwrap();
+        assert!(!code.contains("\nM8\n") && !code.contains("M73"), "{code}");
+        let notes: Vec<&str> = dry["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(notes.len() == 2 && notes.iter().all(|n| n.contains("without coolant")), "{dry}");
+        // A plain "on" takes the kind the machine has; a named kind it lacks is dropped.
+        let air = run(&mut s, "machining.post", json!({"setup": "Air"}));
+        let notes: Vec<&str> = air["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(notes.iter().any(|n| n.contains("Hole 1") && n.contains("using `air` instead")), "{air}");
+        assert!(notes.iter().any(|n| n.contains("Hole 2") && n.contains("without coolant")), "{air}");
+        assert!(!air["code"].as_str().unwrap().contains("\nM8\n"), "{air}");
     }
 }

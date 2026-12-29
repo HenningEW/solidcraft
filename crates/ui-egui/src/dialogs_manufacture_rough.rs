@@ -126,8 +126,8 @@ pub(crate) fn fill(c: &mut Operation) {
         c.stepdown = mm(solidcraft_machining::rough_stepdown(&read, c.material.as_ref().map(|m| m.0.as_str())));
         c.rough.step_up = mm(read.diameter * 0.1);
     }
-    if let Some(coolant) = tool.tool["coolant"].as_bool() {
-        c.coolant = if coolant { solidcraft_machining::Coolant::Water } else { solidcraft_machining::Coolant::Off };
+    if let Some(coolant) = crate::dialogs_manufacture::json_coolant(&tool.tool["coolant"]) {
+        c.coolant = coolant;
     }
 }
 
