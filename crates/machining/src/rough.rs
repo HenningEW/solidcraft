@@ -1635,7 +1635,7 @@ mod tests {
                     let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
                     for k in 0..=steps {
                         let t = k as f64 / steps as f64;
-                        let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
+                        let (q, z) = (Vec2::new(from.x, from.y).lerp(Vec2::new(to.x, to.y), t), from.z + (to.z - from.z) * t);
                         assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
