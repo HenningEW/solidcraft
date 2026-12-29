@@ -1711,6 +1711,7 @@ mod tests {
             "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {down:.0} mm down in the air (longest {longest_down:.1}), {hops} hops, {lifts} lifts"
         );
         println!("Test.sc: {msg}");
+        assert!(feed < 0.0, "MESSUNG {msg}");
         assert!(idle - at_walls <= 0.01 * feed, "away from walls: {msg}");
         assert!(idle <= 0.05 * feed, "{msg}");
         assert!(longest_down <= 1.0 + 1e-6, "{msg}");
