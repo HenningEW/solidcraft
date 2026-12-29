@@ -659,6 +659,12 @@ impl Dexels {
         self.cols[iy * self.nx + ix].last().map(|&(_, b)| self.min[2] + f64::from(b))
     }
 
+    /// The highest material of every column, row by row (`size().0` per row): the height in grid coordinates, `None` for an empty
+    /// column. The same as [`Dexels::top_at`] at the column centres, in one pass.
+    pub fn column_tops(&self) -> Vec<Option<f64>> {
+        self.cols.iter().map(|c| c.last().map(|&(_, b)| self.min[2] + f64::from(b))).collect()
+    }
+
     /// The material's volume (mm³).
     pub fn volume(&self) -> f64 {
         let len: f64 = self.cols.iter().flatten().map(|&(a, b)| f64::from(b) - f64::from(a)).sum();

@@ -26,7 +26,7 @@ const COLUMN_BYTES: usize = 64;
 /// The memory the checkpoints may take together (bytes).
 const CHECKPOINT_BYTES: usize = 320 << 20;
 /// Most checkpoints (the untouched stock is the first).
-const MOST_CHECKPOINTS: usize = 16;
+const MOST_CHECKPOINTS: usize = 64;
 /// Most points one cut call handles; the report of a call lists only a few collisions.
 const CHUNK: usize = 400;
 /// Points the first run through the whole program does in one step of work.
@@ -649,11 +649,14 @@ impl Machine {
             at.map(|v| v as f32)
         };
         let jump = WALL_CELLS * cell;
+        // The tops of all columns once: the normals and heights at the corners ask for each column several times over.
+        let (nx, ny) = grid.size();
+        let tops = grid.column_tops();
         let top = |ix: isize, iy: isize| -> Option<f64> {
-            if ix < 0 || iy < 0 {
+            if ix < 0 || iy < 0 || ix as usize >= nx || iy as usize >= ny {
                 return None;
             }
-            grid.top_at(min[0] + (ix as f64 + 0.5) * cell, min[1] + (iy as f64 + 0.5) * cell)
+            tops.get(iy as usize * nx + ix as usize).copied().flatten()
         };
         let normal = |ix: isize, iy: isize| corner_normal(&top, ix, iy, cell, jump);
         let height = |ix: isize, iy: isize| corner_height(&top, ix, iy, jump);
@@ -1541,6 +1544,12 @@ mod tests {
             let _ = m.show(total / 2);
             let jump = t.elapsed();
             let t = Instant::now();
+            let mid_surface = m.grid.surface_mesh_clipped(MOST_QUADS).positions.len() / 4;
+            let mid_surface_time = t.elapsed();
+            let t = Instant::now();
+            let _ = m.show(total / 2);
+            let mid_mesh = t.elapsed();
+            let t = Instant::now();
             for k in 1..=10 {
                 let _ = m.show(total / 2 + k * 50);
             }
@@ -1553,7 +1562,7 @@ mod tests {
             let _ = m.show_part(total / 2, 4);
             let part_mesh = t.elapsed();
             println!(
-                "BENCH cell {cell}: {nx}x{ny} columns, {total} points | run {run:?} ({checkpoints} checkpoints) | surface {surface_time:?} ({} quads, truncated {}) | show-all {mesh_time:?} ({} quads) | jump back {jump:?} | scrub +50 points {scrub:?} | part cut {clone_cut:?} ({part}) | show_part {part_mesh:?}",
+                "BENCH cell {cell}: {nx}x{ny} columns, {total} points | run {run:?} ({checkpoints} checkpoints) | surface {surface_time:?} ({} quads, truncated {}) | show-all {mesh_time:?} ({} quads) | jump back {jump:?} | mid-run surface {mid_surface_time:?} ({mid_surface} quads), mesh {mid_mesh:?} | scrub +50 points {scrub:?} | part cut {clone_cut:?} ({part}) | show_part {part_mesh:?}",
                 surface.positions.len() / 4,
                 surface.truncated,
                 mesh.quads.len(),
