@@ -35,6 +35,41 @@ pub(crate) struct ShownOp {
     pub holes: Vec<[f64; 3]>,
 }
 
+/// One operation's line of the result window.
+#[derive(Clone, Debug)]
+pub(crate) struct ResultRow {
+    pub name: String,
+    pub error: Option<String>,
+    pub warnings: Vec<String>,
+    /// Straight moves of the path (rapids and feeds).
+    pub moves: usize,
+    pub length: f64,
+    pub minutes: Option<f64>,
+    pub rate: Option<(f64, f64)>,
+}
+
+impl ResultRow {
+    pub(crate) fn of(op: &ShownOp) -> Self {
+        let moves = op.rapid.iter().chain(&op.feed).map(|line| line.len().saturating_sub(1)).sum();
+        Self {
+            name: if op.name.is_empty() { op.setup.clone() } else { op.name.clone() },
+            error: op.error.clone(),
+            warnings: op.warnings.clone(),
+            moves,
+            length: op.cut_length,
+            minutes: op.total_minutes.or(op.minutes),
+            rate: op.removal_rate,
+        }
+    }
+}
+
+/// What a planning made, said in a window until it is closed.
+pub(crate) struct PlanResult {
+    /// When it ended (ms).
+    pub at: f64,
+    pub rows: Vec<ResultRow>,
+}
+
 /// Window-local state of the workspace; the setups themselves live in the design.
 #[derive(Default)]
 pub struct State {
@@ -69,9 +104,8 @@ pub struct State {
     pub(crate) holders_window: Option<crate::manufacture_holders::Window>,
     /// The toolpaths being planned off the window thread, while they are.
     pub(crate) planning: Option<Planning>,
-    /// What the last planning that ended could not make: (operation, why). The progress window
-    /// shows it until it is closed.
-    pub(crate) planning_errors: Vec<(String, String)>,
+    /// What the last planning that was shown made, for the result window.
+    pub(crate) result: Option<PlanResult>,
     /// The progress window was shown for the planning under way: its errors are said there too.
     pub(crate) progress_shown: bool,
     /// The simulation of a setup's toolpaths, while it is on.
@@ -165,17 +199,16 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
         match got {
             Ok(replies) => {
                 app.manufacture.planning = None;
-                app.manufacture.planning_errors.clear();
+                app.manufacture.result = None;
                 for (setup, reply) in replies {
                     match reply {
                         Ok(reply) => app.manufacture.shown.extend(shown_ops(&setup, &reply)),
                         Err(error) => app.manufacture.shown.push(ShownOp { setup, name: String::new(), error: Some(error), ..ShownOp::default() }),
                     }
                 }
-                // Said in the progress window as well, not only in the view.
-                let failed: Vec<(String, String)> =
-                    app.manufacture.shown.iter().filter_map(|op| op.error.as_ref().map(|e| (op.name.clone(), e.clone()))).collect();
-                app.manufacture.planning_errors = if std::mem::take(&mut app.manufacture.progress_shown) { failed } else { Vec::new() };
+                // Said to the user: in the result window when the card was shown, else in the status line.
+                let card = std::mem::take(&mut app.manufacture.progress_shown);
+                crate::manufacture_progress::finished(app, card);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             // The worker died without an answer: nothing more to wait for.
@@ -188,7 +221,7 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
     }
     app.manufacture.shown_revision = Some(revision);
     app.manufacture.shown.clear();
-    app.manufacture.planning_errors.clear();
+    app.manufacture.result = None;
     let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
     #[cfg(not(target_arch = "wasm32"))]
     if app.apply_off_thread.is_some() && !setups.is_empty() {
@@ -212,6 +245,7 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
         let Ok(reply) = app.run("machining.toolpaths", json!({"setup": setup})) else { continue };
         app.manufacture.shown.extend(shown_ops(&setup, &reply));
     }
+    crate::manufacture_progress::finished(app, false);
 }
 
 /// Seconds the toolpaths have been planned for, while they are (for the note in the view).

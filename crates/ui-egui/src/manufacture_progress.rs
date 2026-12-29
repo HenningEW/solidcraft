@@ -1,7 +1,8 @@
 //! The window that shows a manufacture computation running: after OK closes an operation's
 //! window the toolpaths are planned beside the window thread ([`crate::manufacture`]), and this
-//! card names the operation and how far it is. It closes itself when the planning ends; when an
-//! operation could not be planned it stays, saying why, until it is closed.
+//! card names the operation and how far it is. When the planning ends the card gives way to a result
+//! window (what each operation made: moves, path length, time, removal rate, warnings, errors); it stays
+//! until it is closed when something is wrong. A planning too quick for the card is said in the status line.
 
 use solidcraft_engine::doc::progress::Phase;
 
@@ -80,10 +81,13 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         crate::ui_kit::Window::new(egui::Id::new("sc_manufacture_progress"), "settings", tr!(app, "manufacture.progress.title")).show_passive_body(
             ctx,
             |ui| {
+                // A fixed least width: the lines change with every phase and would resize the card.
+                ui.set_min_width(340.0);
                 ui.label(head);
                 match fraction {
                     Some(f) => {
                         crate::ui_kit::progress(ui, "manufacture", f);
+                        ui.label(format!("{:.0} %", f * 100.0));
                     }
                     None => {
                         ui.spinner();
@@ -111,28 +115,111 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
-    if app.manufacture.planning_errors.is_empty() {
+    show_result(app, ctx);
+}
+
+/// How long a result without warnings or errors stays before it closes itself (seconds); at least this long, or until it is closed.
+const CLEAN_RESULT_SECONDS: f64 = 6.0;
+
+/// One operation's line in the result, and whether it has to stay until it is closed.
+fn result_row(app: &SolveApp, row: &crate::manufacture::ResultRow) -> String {
+    let time = row.minutes.map_or_else(|| "–".to_owned(), |m| format!("{m:.1}"));
+    tr!(app, "manufacture.result.row", name = &row.name, moves = &row.moves.to_string(), length = &format!("{:.1}", row.length), time = &time)
+        .to_string()
+}
+
+/// What the planning of the shown operations made: said in a window when the card was shown, else in the status line.
+/// Called when a planning is over; `card` says the progress card was on screen.
+pub(crate) fn finished(app: &mut SolveApp, card: bool) {
+    let rows: Vec<crate::manufacture::ResultRow> = app.manufacture.shown.iter().map(crate::manufacture::ResultRow::of).collect();
+    if rows.is_empty() {
         return;
     }
-    let rows: Vec<String> = app
-        .manufacture
-        .planning_errors
+    if card {
+        app.manufacture.result = Some(crate::manufacture::PlanResult { at: crate::now_ms(), rows });
+        return;
+    }
+    let problems = rows.iter().filter(|r| r.error.is_some() || !r.warnings.is_empty()).count();
+    let moves: usize = rows.iter().map(|r| r.moves).sum();
+    let minutes: f64 = rows.iter().filter_map(|r| r.minutes).sum();
+    let (text, error) = if problems > 0 {
+        let first = rows
+            .iter()
+            .find_map(|r| r.error.as_ref().map(|e| format!("{}: {e}", r.name)).or_else(|| r.warnings.first().map(|w| format!("{}: {w}", r.name))));
+        (
+            tr!(
+                app,
+                "manufacture.result.toast_problem",
+                n = &problems.to_string(),
+                total = &rows.len().to_string(),
+                first = &first.unwrap_or_default()
+            )
+            .to_string(),
+            rows.iter().any(|r| r.error.is_some()),
+        )
+    } else if let [one] = rows.as_slice() {
+        (tr!(app, "manufacture.result.toast_one", summary = &result_row(app, one)).to_string(), false)
+    } else {
+        (
+            tr!(app, "manufacture.result.toast_many", n = &rows.len().to_string(), moves = &moves.to_string(), time = &format!("{minutes:.1}"))
+                .to_string(),
+            false,
+        )
+    };
+    app.set_localized_status(text, error);
+}
+
+/// The result window: it stays when something is wrong, else for a few seconds, and it closes with its button.
+fn show_result(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(result) = app.manufacture.result.as_ref() else { return };
+    let problem = result.rows.iter().any(|r| r.error.is_some() || !r.warnings.is_empty());
+    let age = ((crate::now_ms() - result.at) / 1000.0).max(0.0);
+    if !problem && age >= CLEAN_RESULT_SECONDS {
+        app.manufacture.result = None;
+        return;
+    }
+    if !problem {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+    let title = if problem { tr!(app, "manufacture.result.title_problem") } else { tr!(app, "manufacture.result.title") }.to_string();
+    let t = solidcraft_theme::Tokens::get();
+    let blocks: Vec<(String, Option<String>, Vec<String>, Option<String>)> = result
+        .rows
         .iter()
-        .map(|(name, why)| tr!(app, "manufacture.progress.failed_row", name = name, why = why).to_string())
+        .map(|r| {
+            let head = if r.error.is_some() {
+                tr!(app, "manufacture.progress.failed_row", name = &r.name, why = r.error.as_deref().unwrap_or_default()).to_string()
+            } else {
+                result_row(app, r)
+            };
+            let rate = r
+                .rate
+                .map(|(mean, peak)| tr!(app, "manufacture.result.rate", mean = &format!("{mean:.1}"), peak = &format!("{peak:.1}")).to_string());
+            let warnings = r.warnings.iter().map(|w| tr!(app, "manufacture.result.warning", text = w).to_string()).collect();
+            (head, r.error.clone(), warnings, rate)
+        })
         .collect();
-    let mut close = false;
-    let (closed, _) =
-        crate::ui_kit::Window::new(egui::Id::new("sc_manufacture_progress_failed"), "settings", tr!(app, "manufacture.progress.failed_title"))
-            .fields()
-            .actions("", tr!(app, "manufacture.library.close"), None)
-            .show(ctx, true, |ui| {
-                for row in &rows {
-                    ui.colored_label(solidcraft_theme::Tokens::get().error, row);
+    let (closed, _) = crate::ui_kit::Window::new(egui::Id::new("sc_manufacture_result"), "settings", title)
+        .fields()
+        .actions("", tr!(app, "manufacture.library.close"), None)
+        .show(ctx, true, |ui| {
+            ui.set_min_width(360.0);
+            for (head, error, warnings, rate) in &blocks {
+                if error.is_some() {
+                    ui.colored_label(t.error, head);
+                } else {
+                    ui.label(head);
                 }
-            });
-    close |= closed;
-    if close {
-        app.manufacture.planning_errors.clear();
+                if let Some(rate) = rate {
+                    ui.label(rate);
+                }
+                for w in warnings {
+                    ui.colored_label(t.warning, w);
+                }
+            }
+        });
+    if closed {
+        app.manufacture.result = None;
     }
 }
 

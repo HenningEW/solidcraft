@@ -941,20 +941,47 @@ pub(crate) fn bar(app: &mut SolveApp, ctx: &egui::Context) {
     let anchor = egui::pos2(screen.center().x, screen.bottom() - 14.0);
     // A fixed width: the wrapped rows below would otherwise take their width from last frame's card, which they change
     // themselves (clock, percent and counts change every frame), and the whole card would flicker at the window's edge.
-    let width = (screen.width() - 48.0).clamp(320.0, 1100.0);
+    // Rounded, and taken from the window alone, so that it does not change from frame to frame.
+    let width = (screen.width() - 48.0).clamp(320.0, 1100.0).round();
     ui_kit::Container::navigation_card(ctx, egui::Id::unique("manufacture_sim_bar"), anchor, Align2::CENTER_BOTTOM, |ui| {
         ui.set_width(width);
         ui.vertical(|ui| {
+            // First row: play, the position slider and the clock. The slider is given exactly what is left, else it takes
+            // the whole row and the buttons after it get no room and show only "…".
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let measure = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.form_ink).size().x.ceil();
+            let pad = 2.0 * ui.spacing().button_padding.x + 4.0;
+            let play_width = measure(ui, &play_text).max(measure(ui, &pause_text)) + pad;
+            let clock_width = measure(ui, "000:00 / 000:00");
+            let gap = ui.spacing().item_spacing.x;
+            let slider_width = (width - play_width - clock_width - 2.0 * gap).max(60.0);
             ui.horizontal(|ui| {
                 let Some(sim) = &mut app.manufacture.sim else { return };
-                if ui_kit::button(ui, if sim.playing { &pause_text } else { &play_text }, ui_kit::Button::Normal).clicked() {
-                    if !sim.playing && sim.time >= sim.total {
-                        sim.time = 0.0;
+                ui.allocate_ui_with_layout(vec2(play_width, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    if ui_kit::button(ui, if sim.playing { &pause_text } else { &play_text }, ui_kit::Button::Normal).clicked() {
+                        if !sim.playing && sim.time >= sim.total {
+                            sim.time = 0.0;
+                        }
+                        sim.playing = !sim.playing;
                     }
-                    sim.playing = !sim.playing;
-                }
-                ui_kit::slider(ui, &mut sim.time, 0.0..=sim.total, ui_kit::Slider { show_value: false, ..Default::default() });
-                ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
+                });
+                ui.allocate_ui_with_layout(
+                    vec2(slider_width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui_kit::slider(ui, &mut sim.time, 0.0..=sim.total, ui_kit::Slider { show_value: false, ..Default::default() });
+                    },
+                );
+                ui.allocate_ui_with_layout(vec2(clock_width, ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.label(format!("{} / {}", clock_text(sim.time), clock_text(sim.total)));
+                });
+            });
+            // Second row, wrapped: with a narrow window the rest goes on a further line, and nothing is cut short.
+            ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                let Some(sim) = &mut app.manufacture.sim else { return };
                 ui.label(&speed_text);
                 ui_kit::number_field(ui, &mut sim.speed, 1.0..=2000.0, 1.0, "×");
                 ui_kit::checkbox(ui, &points_text, &mut sim.points).backing_on_hover_text(&points_tip);

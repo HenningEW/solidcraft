@@ -1,0 +1,22 @@
+{
+  "en": {
+    "manufacture.result.title": "Calculation finished",
+    "manufacture.result.title_problem": "Calculation finished with problems",
+    "manufacture.result.row": "{name}: {moves} moves · cut path {length} mm · {time} min",
+    "manufacture.result.rate": "Removal rate {mean} cm³/min, peak {peak} cm³/min",
+    "manufacture.result.warning": "Warning: {text}",
+    "manufacture.result.toast_one": "Operation calculated: {summary}",
+    "manufacture.result.toast_many": "Toolpaths calculated: {n} operations · {moves} moves · {time} min",
+    "manufacture.result.toast_problem": "Calculated, but {n} of {total} operations have problems. {first}"
+  },
+  "de": {
+    "manufacture.result.title": "Berechnung abgeschlossen",
+    "manufacture.result.title_problem": "Berechnung mit Problemen abgeschlossen",
+    "manufacture.result.row": "{name}: {moves} Bewegungen · Schnittweg {length} mm · {time} min",
+    "manufacture.result.rate": "Zeitspanvolumen {mean} cm³/min, Spitze {peak} cm³/min",
+    "manufacture.result.warning": "Warnung: {text}",
+    "manufacture.result.toast_one": "Operation berechnet: {summary}",
+    "manufacture.result.toast_many": "Werkzeugwege berechnet: {n} Operationen · {moves} Bewegungen · {time} min",
+    "manufacture.result.toast_problem": "Berechnet, aber {n} von {total} Operationen haben Probleme. {first}"
+  }
+}
