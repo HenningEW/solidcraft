@@ -8436,6 +8436,9 @@ pub(crate) fn sync_feature_edit(app: &mut SolveApp) {
 const CONFIGURATIONS_SIZE: crate::card_resize::CardSize =
     crate::card_resize::CardSize { width: "sc_configurations_width", height: "sc_configurations_height", handle: "config" };
 
+/// The same for every other tool card, one size shared by them.
+const TOOL_SIZE: crate::card_resize::CardSize = crate::card_resize::CardSize { width: "sc_tool_width", height: "sc_tool_height", handle: "tool" };
+
 /// The same for the window of a milling operation (the Manufacture workspace).
 const OPERATION_SIZE: crate::card_resize::CardSize =
     crate::card_resize::CardSize { width: "sc_operation_width", height: "sc_operation_height", handle: "operation" };
@@ -8833,10 +8836,13 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let panel = crate::ui_kit::Panel::new(&heading, window_id, anchor, card_room, side, frame);
     let max_width = (edge.x - drag_bounds.left()).max(crate::frame::DIALOG_MIN_W);
     // The configuration table's card is resized by its edges, like the Parameters card (T-693).
+    // Every other tool card can be resized the same way; Weld fills the tool height already.
     let sized = if operation {
         Some(OPERATION_SIZE)
+    } else if matches!(d.kind, Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. })) {
+        Some(CONFIGURATIONS_SIZE)
     } else {
-        matches!(d.kind, Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. })).then_some(CONFIGURATIONS_SIZE)
+        (!weld).then_some(TOOL_SIZE)
     };
     let body_height = if weld { Some(vp.height()) } else { sized.as_ref().and_then(|size| size.height(ctx)) };
     let panel = panel.body_height(body_height);
@@ -8849,7 +8855,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         let actions_width = ctx.data(|data| data.get_temp::<f32>(crate::ui_kit::Panel::actions_width_key(grow_key))).unwrap_or(0.0);
         let actions_width = actions_width.min((vp.width() - t.space_24).max(0.0));
         let base_width = card_width(&d);
-        panel.width((base_width + label_grow).max(actions_width).min(max_width)).grow_label(grow_key, base_width)
+        let automatic = (base_width + label_grow).max(actions_width).min(max_width);
+        let chosen = sized.as_ref().and_then(|size| size.width(ctx)).map_or(automatic, |w| w.min(max_width));
+        panel.width(chosen).grow_label(grow_key, base_width)
     };
     let x = panel.bounded_anchor(ctx).x;
     let width = panel.width.min(drag_bounds.width().max(0.0));
