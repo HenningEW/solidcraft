@@ -250,8 +250,6 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                 }
                 if stop > to.z + 1e-9 {
                     slow_down(&model, &mut out, Vec3::new(to.x, to.y, stop), to, feed, slowest, tool.radius());
-                } else {
-                    out.push(Move::Feed { to, feed });
                 }
                 true
             }
