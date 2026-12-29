@@ -305,7 +305,7 @@ fn dives(path: &mut Toolpath, field: &mut Field, tool: &Tool, slowest: f64, clea
             } else if !stands
                 && matches!(m, Move::Feed { .. })
                 && from.z - to.z > 1.0 + 1e-9
-                && field.highest(at, 0.98 * tool.radius()) <= to.z + 0.01
+                && field.highest(at, 0.99 * tool.radius()) <= to.z + 1e-3
             {
                 // A long way down through the air, the cutter wholly free of material (as the field stands now): a rapid.
                 path.moves[i] = Move::Rapid { to };
