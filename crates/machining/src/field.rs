@@ -16,6 +16,55 @@ const MAX_CELLS: f64 = 12.0e6;
 /// Most positions one path is followed at.
 const MAX_STEPS: f64 = 30.0e6;
 
+/// What a path takes out of a [`Field`], measured along the path.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Removal {
+    /// Volume taken (mm³).
+    pub volume: f64,
+    /// Time of the feed moves (minutes).
+    pub minutes: f64,
+    /// Highest removal rate (mm³/min) over a stretch of the path as long as the cutter is wide.
+    pub peak: f64,
+}
+
+/// The feed of a cutting move (mm/min).
+fn feed_of(m: &Move) -> f64 {
+    match *m {
+        Move::Feed { feed, .. } | Move::Arc { feed, .. } => feed,
+        _ => 0.0,
+    }
+}
+
+/// A stretch of one move whose removal rate is read when it is as long as the cutter is wide.
+#[derive(Default)]
+struct Chunk {
+    volume: f64,
+    minutes: f64,
+    length: f64,
+}
+
+impl Chunk {
+    fn add(&mut self, out: &mut Removal, taken: f64, length: f64, feed: f64, reach: f64) {
+        let minutes = if feed > 0.0 { length / feed } else { 0.0 };
+        out.volume += taken;
+        out.minutes += minutes;
+        self.volume += taken;
+        self.minutes += minutes;
+        self.length += length;
+        if self.length >= reach {
+            self.close(out, 0.0);
+        }
+    }
+
+    /// Reads the rate of what is gathered if it is at least `least` long, and starts again.
+    fn close(&mut self, out: &mut Removal, least: f64) {
+        if self.minutes > 0.0 && self.length >= 0.5 * least {
+            out.peak = out.peak.max(self.volume / self.minutes);
+        }
+        *self = Chunk::default();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     min: Vec2,
@@ -71,6 +120,25 @@ impl Field {
         } else {
             f64::NEG_INFINITY
         }
+    }
+
+    /// Takes away the material wherever `solid` says the stock is not (a round stock's corners, a tube's bore), judged at
+    /// each cell's centre: the cells are left like the ground outside the stock, below everything.
+    pub fn keep_where(&mut self, solid: impl Fn(Vec2) -> bool) {
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let centre = Vec2::new(self.min.x + (i as f64 + 0.5) * self.cell, self.min.y + (j as f64 + 0.5) * self.cell);
+                if !solid(centre) {
+                    self.top[j * self.nx + i] = f32::NEG_INFINITY;
+                }
+            }
+        }
+    }
+
+    /// The volume (mm³) of the material that stands above `z`.
+    pub fn volume_above(&self, z: f64) -> f64 {
+        let z = z as f32;
+        self.top.iter().filter(|v| v.is_finite()).map(|v| f64::from((*v - z).max(0.0))).sum::<f64>() * self.cell * self.cell
     }
 
     /// A number that differs when the material does: to know a plan made for it again.
@@ -129,28 +197,46 @@ impl Field {
         out
     }
 
-    /// Takes away what the cutter covers with its tip at `at`.
-    fn cut(&mut self, at: Vec3, tool: &Tool, flat: bool) {
+    /// Takes away what the cutter covers with its tip at `at`; the volume taken (mm³).
+    fn cut(&mut self, at: Vec3, tool: &Tool, flat: bool) -> f64 {
         let c = Vec2::new(at.x, at.y);
         let cx = (c.x - self.min.x) / self.cell - 0.5;
+        let mut taken = 0.0_f64;
+        let mut lower = |v: &mut f32, to: f32| {
+            let new = v.min(to);
+            if v.is_finite() {
+                taken += f64::from(*v - new);
+            }
+            *v = new;
+        };
         for (a, b, dy) in self.spans(c, tool.radius()) {
             if flat {
                 for v in &mut self.top[a..b] {
-                    *v = v.min(at.z as f32);
+                    lower(v, at.z as f32);
                 }
                 continue;
             }
             for (k, v) in self.top[a..b].iter_mut().enumerate() {
                 let dx = ((a + k) % self.nx) as f64 - cx;
                 if let Some(up) = lift(tool, dx.det_hypot(dy) * self.cell) {
-                    *v = v.min((at.z + up) as f32);
+                    lower(v, (at.z + up) as f32);
                 }
             }
         }
+        taken * self.cell * self.cell
     }
 
     /// Takes away what `tool` cuts along `path`.
     pub fn run(&mut self, path: &Toolpath, tool: &Tool) -> Result<()> {
+        self.measure(path, tool).map(|_| ())
+    }
+
+    /// Takes away what `tool` cuts along `path`, and measures it from the path itself: the volume taken, the time the
+    /// feed moves take, and the highest removal rate. The rate is the volume taken over a stretch of the path at least
+    /// as long as the cutter is wide (a single step of the raster is too coarse) divided by the time at the move's feed.
+    pub fn measure(&mut self, path: &Toolpath, tool: &Tool) -> Result<Removal> {
+        let mut out = Removal::default();
+        let reach = 2.0 * tool.radius();
         let step = (tool.radius() / 10.0).max(self.cell);
         let stats = path.stats();
         if !(stats.cut_length / step <= MAX_STEPS) {
@@ -166,23 +252,31 @@ impl Field {
                 Move::Arc { center, ccw, .. } => {
                     let start = Vec2::new(from.x, from.y) - center;
                     let sweep = arc_sweep(from, to, center, ccw);
-                    let n = ((start.len() * sweep.abs()).det_hypot(to.z - from.z) / step).ceil().max(1.0) as usize;
+                    let length = (start.len() * sweep.abs()).det_hypot(to.z - from.z);
+                    let n = (length / step).ceil().max(1.0) as usize;
+                    let mut chunk = Chunk::default();
                     for k in 1..=n {
                         let t = k as f64 / n as f64;
                         let p = center + Vec2::from_angle(start.angle() + sweep * t) * start.len();
-                        self.cut(p.extend(from.z + (to.z - from.z) * t), tool, flat);
+                        let taken = self.cut(p.extend(from.z + (to.z - from.z) * t), tool, flat);
+                        chunk.add(&mut out, taken, length / n as f64, feed_of(m), reach);
                     }
+                    chunk.close(&mut out, reach);
                 }
                 Move::Feed { .. } => {
-                    let n = (from.dist(to) / step).ceil().max(1.0) as usize;
+                    let length = from.dist(to);
+                    let n = (length / step).ceil().max(1.0) as usize;
+                    let mut chunk = Chunk::default();
                     for k in 1..=n {
-                        self.cut(from.lerp(to, k as f64 / n as f64), tool, flat);
+                        let taken = self.cut(from.lerp(to, k as f64 / n as f64), tool, flat);
+                        chunk.add(&mut out, taken, length / n as f64, feed_of(m), reach);
                     }
+                    chunk.close(&mut out, reach);
                 }
                 _ => {}
             }
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -205,6 +299,15 @@ mod tests {
         assert!((field.height(Vec2::new(20.0, 24.5)) + 5.0).abs() < 1e-6 && field.height(Vec2::new(20.0, 26.0)).abs() < 1e-6);
         assert!((field.height(Vec2::new(34.5, 20.0)) + 5.0).abs() < 1e-6 && field.height(Vec2::new(36.0, 20.0)).abs() < 1e-6);
         assert_eq!(field.height(Vec2::new(-1.0, 5.0)), f64::NEG_INFINITY);
+        // Round stock: only a disc of 20 mm radius about (30, 20) stays, and a bore of 5 mm radius in it.
+        let mut round = Field::new(Vec3::new(0.0, 0.0, -20.0), Vec3::new(60.0, 40.0, 0.0), 5.0).unwrap();
+        round.keep_where(|p| {
+            let d = p.dist(Vec2::new(30.0, 20.0));
+            d <= 20.0 && d >= 5.0
+        });
+        assert_eq!(round.height(Vec2::new(1.0, 1.0)), f64::NEG_INFINITY, "a corner is outside the disc");
+        assert_eq!(round.height(Vec2::new(30.0, 20.0)), f64::NEG_INFINITY, "the bore holds no material");
+        assert!(round.height(Vec2::new(45.0, 20.0)).abs() < 1e-6 && round.height(Vec2::new(30.0, 37.0)).abs() < 1e-6);
         // A ball leaves a round floor.
         let path = Toolpath { moves: vec![Move::Rapid { to: at(50.0, 10.0, 10.0) }, Move::Feed { to: at(50.0, 10.0, -5.0), feed: 1.0 }] };
         field.run(&path, &Tool::new(2, ToolKind::BallEndmill, 10.0, 20.0)).unwrap();

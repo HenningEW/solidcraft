@@ -19,6 +19,7 @@ use solidcraft_machining::{
 };
 
 use super::machining::{WorkFrame, eval_len, resolve_geometry, setup_material, stock_local, stock_outline, work_frame};
+use super::machining_stock::raw_material;
 use crate::params::{bad, bool_, expr, num, str_};
 use crate::{Result, Session};
 
@@ -41,11 +42,11 @@ pub(super) struct Done {
 }
 
 impl Done {
-    /// Takes away what the operations before have cut; only bores with `bores`.
-    fn cut(&self, field: &mut Field, bores: bool) -> Found<()> {
-        for (path, tool, drills) in &self.paths {
-            // The shape of a tap or a spot drill is no bore to go down in.
-            if (*drills || !bores) && !matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill) {
+    /// Takes away everything the operations before have cut: what stands is what is still to be removed.
+    fn cut(&self, field: &mut Field) -> Found<()> {
+        for (path, tool, _) in &self.paths {
+            // The shape of a tap or a thread mill is no cut to count.
+            if !matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill) {
                 field.run(path, tool).map_err(|e| e.to_string())?;
             }
         }
@@ -183,6 +184,11 @@ pub(super) struct Made {
     pub rpm: f64,
     pub peak: f64,
     pub minutes: f64,
+    /// What the path takes out of the material found (see `Done` and the raw material): volume (cm³), and the removal
+    /// rate over the time at feed, mean and highest (cm³/min).
+    pub removed: f64,
+    pub rate_mean: f64,
+    pub rate_peak: f64,
     pub warnings: Vec<String>,
 }
 
@@ -209,7 +215,10 @@ pub(super) fn build(
         return Err("the top is not above the bottom: there is nothing to clear".into());
     }
     let frame = work_frame(setup)?;
-    let stock = stock_local(setup, &frame);
+    // The raw material: the setup's stock in its true shape (round stock too), else the part's box with an allowance.
+    let allowance = eval_len(s, &p.stock_to_leave, "stock_to_leave")?.max(axial);
+    let raw = raw_material(s, setup, &frame, allowance);
+    let stock = raw.as_ref().map(|m| (m.lo, m.hi));
     // Above the stock's top there is only air: the depth passes start at the stock, not at a model height above it
     // (else the first passes cut nothing and the way down winds through the air from the pass above).
     let top = stock.map_or(heights.top, |(_, shi)| heights.top.min(shi[2]));
@@ -262,7 +271,14 @@ pub(super) fn build(
     };
 
     let model = *geometry == CamGeometry::Model;
-    let outline = if model || p.region == CamClearRegion::Outside { Some(stock_outline(setup)?) } else { None };
+    let outline = if model || p.region == CamClearRegion::Outside {
+        Some(match &raw {
+            Some(m) => m.outline(),
+            None => stock_outline(setup)?,
+        })
+    } else {
+        None
+    };
     let levels = if model {
         let step_up = p.step_up.as_ref().map(|e| eval_len(s, e, "step_up")).transpose()?.filter(|v| *v > 1e-6);
         part_levels(s, setup, &frame, top, &main, axial, step_up)?
@@ -299,13 +315,33 @@ pub(super) fn build(
         }
         Field::new(Vec3::new(lo.x, lo.y, floor - 1.0), Vec3::new(hi.x, hi.y, top), tool.radius()).map_err(text)?
     };
-    done.cut(&mut field, !(p.rest || model))?;
+    // What stands now is what must go: the stock's true shape, less what the operations before have cut.
+    if let Some(m) = &raw {
+        m.trim(&mut field);
+    }
+    done.cut(&mut field)?;
+    if !model && p.region == CamClearRegion::Pocket {
+        let tolerance = eval_len(s, &p.tolerance, "tolerance")?;
+        let mut left = 0.0;
+        for region in levels.first().map(|l| l.pockets.as_slice()).unwrap_or_default() {
+            left += field.left_in(region, floor, tolerance).map_err(text)?;
+        }
+        if left < 0.01 * tool.radius() * tool.radius() {
+            return Err(format!(
+                "there is no material to rough in the picked area above Z {floor:.2}: it lies outside the stock (or in a tube's bore), or the operations before have already cut it"
+            ));
+        }
+    }
 
+    // The same material the path is planned in, followed again along the finished path: volume and rates are the path's own.
+    let mut after = field.clone();
     let made = planned(&levels, outline.as_ref(), field, tool, &clear, &entry, &one)?;
+    let taken = after.measure(&made.path, tool).map_err(text)?;
     if made.path.moves.is_empty() {
         return Err("there is no material left that this tool reaches".into());
     }
     let mut warnings: Vec<String> = data.notes.iter().filter_map(|n| note(*n)).map(String::from).collect();
+    warnings.extend(raw.iter().flat_map(|m| m.notes.iter().cloned()));
     if let Some(first) = made.tight.first() {
         warnings.push(format!(
             "no room to wind down into the material in {} places, first near X{:.0} Y{:.0} Z{:.0}: they and what lies below them are left standing, rough them with a smaller tool",
@@ -325,7 +361,10 @@ pub(super) fn build(
     if made.missed > 0.0 {
         warnings.push(format!("material is left standing that this tool could reach ({:.0} mm² over all depths): check the path, or rough the rest with another operation", made.missed.max(1.0)));
     }
-    Ok(Made { path: made.path, rpm: data.rpm, peak: made.peak, minutes: made.minutes, warnings })
+    // mm³ and mm³/min to cm³ and cm³/min.
+    let (removed, rate_peak) = (taken.volume / 1000.0, taken.peak / 1000.0);
+    let rate_mean = if taken.minutes > 0.0 { removed / taken.minutes } else { 0.0 };
+    Ok(Made { path: made.path, rpm: data.rpm, peak: made.peak, minutes: made.minutes, removed, rate_mean, rate_peak, warnings })
 }
 
 /// [`rough`], with the last plans kept.
@@ -523,7 +562,11 @@ fn nested(shadow: &[Region2]) -> (Vec<Region2>, Vec<Region2>) {
 
 /// The part of a reply a roughing operation adds.
 pub(super) fn reply(made: &Made) -> Value {
-    json!({"minutes": made.minutes, "peak_angle": made.peak.to_degrees(), "spindle_rpm": made.rpm})
+    json!({
+        "minutes": made.minutes, "peak_angle": made.peak.to_degrees(), "spindle_rpm": made.rpm,
+        "removed_volume": made.removed,
+        "removal_rate": {"mean": made.rate_mean, "peak": made.rate_peak},
+    })
 }
 
 #[cfg(test)]
@@ -644,7 +687,7 @@ mod tests {
             let made = build(s, setup, geometry, params, cut, tool, &done).unwrap();
             done.paths.push((made.path, tool.clone(), false));
         }
-        done.cut(&mut field, false).unwrap();
+        done.cut(&mut field).unwrap();
         field
     }
 
@@ -847,6 +890,131 @@ mod tests {
         }
         assert!(!made.path.moves.is_empty());
         assert_eq!(in_air, 0, "sideways feed moves above the stock's top, in air");
+    }
+
+    /// The pocket's floor face (z 8, x 8..38, y 8..32 in the part) roughed in a setup whose stock is `spec` in the box
+    /// 20..44 x 8..32 (the 24 mm round about (32, 20), or the same box as a box): the feed moves' distances from the
+    /// axis (32, 20), smallest and largest.
+    fn axis_distances(spec: serde_json::Value) -> (f64, f64) {
+        let mut s = part();
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [20, 8, 0], "max": [44, 32, 21]}, "stock_spec": spec}),
+        );
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "stock_top", "retract_from": "stock_top",
+                   "clearance_from": "stock_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0}),
+        );
+        let setup = &s.doc.machining.setups[0];
+        let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
+        let tool = s.doc.machining.tool(*tool).unwrap();
+        let made = build(&s, setup, geometry, params, cut, tool, &Done::default()).unwrap();
+        let axis = Vec2::new(32.0, 20.0);
+        let mut near = f64::INFINITY;
+        let mut far = 0.0_f64;
+        for m in &made.path.moves {
+            if let (solidcraft_machining::Move::Feed { .. }, Some(to)) = (m, m.target()) {
+                let d = Vec2::new(to.x, to.y).dist(axis);
+                (near, far) = (near.min(d), far.max(d));
+            }
+        }
+        (near, far)
+    }
+
+    /// A 24 mm bar is cut only where it is: no feed move reaches farther from its axis than its 12 mm radius (the box
+    /// round it reaches the corner (20, 8) at 15.6 mm, and a box stock does go there).
+    #[test]
+    fn nothing_is_cut_beside_a_round_stock() {
+        let (_, bar) = axis_distances(json!({"kind": "cylinder", "diameter": 24, "height": 21}));
+        let (_, boxed) = axis_distances(json!({"kind": "box", "width": 24, "depth": 24, "height": 21}));
+        assert!(bar <= 12.0 + 0.2, "a feed move at {bar} mm from the axis of a bar of 12 mm radius");
+        assert!(boxed > 12.0 + 1.0, "the control (box stock) does not reach beyond the bar: {boxed}");
+    }
+
+    /// A tube has no material in its 10 mm bore: no feed move comes nearer to the axis than the bore's 5 mm radius,
+    /// while the same bar without a bore is cut across its axis.
+    #[test]
+    fn nothing_is_cut_in_the_bore_of_a_tube() {
+        let (near, _) = axis_distances(json!({"kind": "tube", "outer_diameter": 24, "inner_diameter": 10, "height": 21}));
+        let (bar_near, _) = axis_distances(json!({"kind": "cylinder", "diameter": 24, "height": 21}));
+        assert!(near >= 5.0 - 0.2, "a feed move at {near} mm from the axis, in a bore of 5 mm radius");
+        assert!(bar_near < 4.0, "the control (a bar) is cut near its axis: {bar_near}");
+    }
+
+    /// What an operation before has cut is not roughed again: the same pocket with the same tool twice (no allowance)
+    /// has nothing left the second time, and says so.
+    #[test]
+    fn what_an_earlier_operation_has_cut_is_not_roughed_again() {
+        let mut s = part();
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        let op = |name: &str| {
+            json!({"setup": "Oben", "name": name, "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "stock_top", "retract_from": "stock_top",
+            "clearance_from": "stock_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0, "stock_to_leave": "0 mm", "stock_to_leave_axial": "0 mm"})
+        };
+        run(&mut s, "machining.op.rough", op("Erste"));
+        let second = s.execute("machining.op.rough", &op("Zweite"));
+        let text = format!("{second:?}");
+        assert!(second.is_err() && text.contains("no material"), "{text}");
+    }
+
+    /// A picked area outside a small bar (in the part's far corner) has no material: said, not planned in the air.
+    #[test]
+    fn an_area_outside_the_round_stock_is_reported() {
+        let mut s = part();
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [54, 34, 0], "max": [60, 40, 21]}, "stock_spec": {"kind": "cylinder", "diameter": 6, "height": 21}}),
+        );
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        let reply = s.execute(
+            "machining.op.rough",
+            &json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "stock_top", "retract_from": "stock_top",
+                    "clearance_from": "stock_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0}),
+        );
+        assert!(reply.is_err(), "{reply:?}");
+    }
+
+    /// Without a stock the part's box is the raw material and the operation says so, instead of refusing.
+    #[test]
+    fn a_setup_without_stock_uses_the_part_box_and_says_so() {
+        let mut s = part();
+        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20]}));
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        let reply = run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "model_top",
+                   "clearance_from": "model_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0}),
+        );
+        assert!(reply["warnings"].to_string().contains("no stock"), "{reply}");
+    }
+
+    /// A rectangular pocket's volume: the 30 x 24 mm floor (z 8, x 8..38, y 8..32) roughed from the stock top (z 21) with
+    /// no allowance takes out at most 30 x 24 x 13 mm = 9.36 cm³ (the cutter's corners leave a little); the mean rate is
+    /// that volume over the time at feed, the peak is not below it.
+    #[test]
+    fn the_removal_rate_follows_the_volume_and_the_time_at_feed() {
+        let mut s = part();
+        let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+        let reply = run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "stock_top", "retract_from": "stock_top",
+                   "clearance_from": "stock_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0, "stock_to_leave": "0 mm", "stock_to_leave_axial": "0 mm"}),
+        );
+        // Stock top at model z 21, floor at z 8: 13 mm of the 30 x 24 floor; the pocket walls and the tool leave a little.
+        let full = 30.0 * 24.0 * 13.0 / 1000.0;
+        let removed = reply["rough"]["removed_volume"].as_f64().or(reply["removed_volume"].as_f64()).unwrap();
+        assert!(removed > 0.8 * full && removed <= full * 1.02, "{removed} cm3 of at most {full}: {reply}");
+        let rate = reply["rough"]["removal_rate"].clone();
+        let rate = if rate.is_null() { reply["removal_rate"].clone() } else { rate };
+        let (mean, peak) = (rate["mean"].as_f64().unwrap(), rate["peak"].as_f64().unwrap());
+        assert!(mean > 0.0 && peak >= mean, "{rate}");
     }
 
     /// Sideways feed moves of the first roughing operation of the setup that run higher than `limit` (work Z).

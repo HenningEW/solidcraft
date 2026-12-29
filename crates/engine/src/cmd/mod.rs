@@ -371,6 +371,7 @@ mod machining_mill_turn;
 mod machining_orient;
 mod machining_posts;
 mod machining_rough;
+mod machining_stock;
 mod machining_thread;
 mod machining_tilt;
 mod machining_turn;

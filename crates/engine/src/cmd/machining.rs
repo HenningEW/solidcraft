@@ -98,7 +98,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          taper?: deg (default 3: the helix widens towards the top); cutting_speed? (m/min), feed_per_tooth? (mm), entry_speed? (m/min), entry_feed_per_tooth? (mm): instead of the worked out ones; \
          link_feed? (mm/min: between two places of work; default three times the cutting feed); stay_down? 0 (lift for every way longer than link_distance) … 1 (stay down in cleared ground whatever the distance), default 0.3; link_distance? (ways up to this long stay down; default two tool radii); \
          stepdown? (default: the tool's trochoidal one, else two diameters, at most the flutes); clearance?; retract?; clearance_from?, retract_from?, top_from?, bottom_from? (as machining.op.pocket); top?; bottom; coolant? \
-         → loops with a constant mean chip and a bounded engagement; feeds and speeds are worked out from the tool's data, the setup's material, hardness and machine; also {minutes, peak_angle (deg), spindle_rpm}",
+         → loops with a constant mean chip and a bounded engagement; feeds and speeds are worked out from the tool's data, the setup's material, hardness and machine; also {minutes, peak_angle (deg), spindle_rpm, removed_volume (cm³ taken out of the material still standing: stock less part less earlier operations), removal_rate {mean, peak} (cm³/min: mean = volume over the time of the feed moves, peak = highest over a stretch of path as long as the cutter is wide, both from the finished path)}",
     ),
     CommandSpec::new("machining.op.face", "Face Milling", face_cmd).icon("cut").params(
         "orientation?: {angles?: {A: degrees, …} | face?: {body, at, name?} (the tool follows the face's outward normal), solution?: 0|1 (which of two axis solutions), output?: cartesian|polar (polar only on a machine that can: the end face of a lathe with driven tools is written as a radius and a C angle), approach?: axial|radial (a lathe with driven tools: the end face (default) or a side plane at the C angle given in `angles`), pivot?: [x, y, z] mm (the point the plane turns about, default the work zero), source?: untilted} or null (3+2: the operation works in a plane tilted by the machine's rotary axes; omitted: the setup's default_orientation; see machining.orientation.from_face); setup; name; tool (number); faces?: [{body, name | at}] (omitted: the outline of the setup's stock); \
@@ -1653,6 +1653,16 @@ fn stock_around_model(s: &Session, setup: &CamSetup, frame: &WorkFrame) -> Optio
             };
             Some(StockBox { min: [lo[0] - side, lo[1] - side, lo[2] - bottom], max: [hi[0] + side, hi[1] + side, hi[2] + top] })
         }
+        // A cylinder or tube stands on the middle of the part's box, its axis along work Z (as the setup window makes it).
+        CamStock::Cylinder { diameter: d, height } | CamStock::Tube { outer_diameter: d, height, .. } => {
+            let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+            Some(StockBox { min: [cx - d / 2.0, cy - d / 2.0, lo[2]], max: [cx + d / 2.0, cy + d / 2.0, lo[2] + height] })
+        }
+        CamStock::RelativeCylinder { radial_offset, front_offset, back_offset, .. } => {
+            let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+            let reach = (hi[0] - lo[0]).det_hypot(hi[1] - lo[1]) / 2.0 + radial_offset;
+            Some(StockBox { min: [cx - reach, cy - reach, lo[2] - back_offset], max: [cx + reach, cy + reach, hi[2] + front_offset] })
+        }
         _ => Some(StockBox { min: lo, max: hi }),
     }
 }
@@ -1796,8 +1806,9 @@ fn outline(geom: &[LinkGeom]) -> std::result::Result<Region2, String> {
 pub(super) fn stock_outline(setup: &CamSetup) -> std::result::Result<Region2, String> {
     let frame = work_frame(setup)?;
     let (low, high) = stock_local(setup, &frame).ok_or("the setup has no stock (machining.setup with a stock first)")?;
-    let (lo, hi) = (Vec2::new(low[0], low[1]), Vec2::new(high[0], high[1]));
-    Ok(Region2 { outer: Loop2::polygon(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]), holes: Vec::new() })
+    // A cylinder or tube is a circle seen from above (a cylinder made around the part needs the part: its box is used).
+    let (round, _) = super::machining_stock::round_shape(setup, &frame, low, high, None);
+    Ok(super::machining_stock::outline_of(low, high, round))
 }
 
 pub(super) fn resolve_geometry(s: &Session, setup: &CamSetup, source: &CamGeometry) -> std::result::Result<Vec<Region2>, String> {
