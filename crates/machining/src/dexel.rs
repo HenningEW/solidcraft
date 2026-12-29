@@ -33,6 +33,7 @@
 #[cfg(test)]
 use std::f64::consts::TAU;
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::ops::Range;
 
 use cad_geom::det;
 
@@ -659,6 +660,12 @@ impl Dexels {
         self.cols[iy * self.nx + ix].last().map(|&(_, b)| self.min[2] + f64::from(b))
     }
 
+    /// The highest material of every column, row by row (`size().0` per row): the height in grid coordinates, `None` for an empty
+    /// column. The same as [`Dexels::top_at`] at the column centres, in one pass.
+    pub fn column_tops(&self) -> Vec<Option<f64>> {
+        self.cols.iter().map(|c| c.last().map(|&(_, b)| self.min[2] + f64::from(b))).collect()
+    }
+
     /// The material's volume (mm³).
     pub fn volume(&self) -> f64 {
         let len: f64 = self.cols.iter().flatten().map(|&(a, b)| f64::from(b) - f64::from(a)).sum();
@@ -1193,63 +1200,96 @@ impl Dexels {
     /// Like [`Dexels::surface_mesh`] but stops after `max_quads` quads; the mesh then has
     /// `truncated` set (it is open, for display only).
     pub fn surface_mesh_clipped(&self, max_quads: usize) -> SurfaceMesh {
+        self.surface_mesh_region(0..self.nx, 0..self.ny, max_quads)
+    }
+
+    /// The part of the surface that belongs to the columns `xs` × `ys` (clamped to the grid): their tops and bottoms (runs along x
+    /// within the range) and the walls on the boundaries `xs.start..xs.end` and `ys.start..ys.end`, with the last boundary of the
+    /// grid belonging to the last columns. Regions that tile the grid give together the faces of the whole grid (runs end at a
+    /// region's edge), and `0..nx` × `0..ny` is [`Dexels::surface_mesh_clipped`]. Stops after `max_quads` quads (`truncated`).
+    pub fn surface_mesh_region(&self, xs: Range<usize>, ys: Range<usize>, max_quads: usize) -> SurfaceMesh {
         let mut mb = MeshBuilder { mesh: SurfaceMesh::default(), limit: max_quads };
         let (nx, ny, cell, min) = (self.nx, self.ny, self.cell, self.min);
-        let xs = |i: usize| min[0] + i as f64 * cell;
-        let ys = |i: usize| min[1] + i as f64 * cell;
+        let (xs, ys) = (xs.start.min(nx)..xs.end.min(nx), ys.start.min(ny)..ys.end.min(ny));
+        let (wx, wy) = (xs.len(), ys.len());
+        let xv = |i: usize| min[0] + i as f64 * cell;
+        let yv = |i: usize| min[1] + i as f64 * cell;
         let zv = |z: f32| min[2] + f64::from(z);
         let empty: &[Iv] = &[];
         let col = |ix: isize, iy: isize| -> &[Iv] {
             if ix < 0 || iy < 0 || ix as usize >= nx || iy as usize >= ny { empty } else { &self.cols[iy as usize * nx + ix as usize] }
         };
         // Top and bottom faces, runs along x.
-        for iy in 0..ny {
-            let (y0, y1) = (ys(iy), ys(iy + 1));
+        for iy in ys.clone() {
+            let (y0, y1) = (yv(iy), yv(iy + 1));
             merge_runs(
-                nx,
-                |ix, out| out.extend_from_slice(col(ix as isize, iy as isize)),
+                wx,
+                |i, out| out.extend_from_slice(col((xs.start + i) as isize, iy as isize)),
                 |lo, hi, s, e| {
-                    let (x0, x1) = (xs(s), xs(e));
+                    let (x0, x1) = (xv(xs.start + s), xv(xs.start + e));
                     mb.quad([[x0, y0, zv(hi)], [x1, y0, zv(hi)], [x1, y1, zv(hi)], [x0, y1, zv(hi)]], [0.0, 0.0, 1.0]);
                     mb.quad([[x0, y0, zv(lo)], [x1, y0, zv(lo)], [x1, y1, zv(lo)], [x0, y1, zv(lo)]], [0.0, 0.0, -1.0]);
                 },
             );
         }
         // Walls facing +x / -x at the boundary between column ix-1 and ix, runs along y.
-        for b in 0..=nx {
+        for b in xs.start..xs.end + usize::from(xs.end == nx && !xs.is_empty()) {
             for sign in [1.0_f32, -1.0] {
-                let x = xs(b);
+                let x = xv(b);
                 merge_runs(
-                    ny,
-                    |iy, out| {
-                        let (l, r) = (col(b as isize - 1, iy as isize), col(b as isize, iy as isize));
+                    wy,
+                    |i, out| {
+                        let iy = (ys.start + i) as isize;
+                        let (l, r) = (col(b as isize - 1, iy), col(b as isize, iy));
                         if sign > 0.0 { difference(l, r, out) } else { difference(r, l, out) }
                     },
                     |lo, hi, s, e| {
-                        let (y0, y1) = (ys(s), ys(e));
+                        let (y0, y1) = (yv(ys.start + s), yv(ys.start + e));
                         mb.quad([[x, y0, zv(lo)], [x, y1, zv(lo)], [x, y1, zv(hi)], [x, y0, zv(hi)]], [sign, 0.0, 0.0]);
                     },
                 );
             }
         }
         // Walls facing +y / -y, runs along x.
-        for b in 0..=ny {
+        for b in ys.start..ys.end + usize::from(ys.end == ny && !ys.is_empty()) {
             for sign in [1.0_f32, -1.0] {
-                let y = ys(b);
+                let y = yv(b);
                 merge_runs(
-                    nx,
-                    |ix, out| {
-                        let (l, r) = (col(ix as isize, b as isize - 1), col(ix as isize, b as isize));
+                    wx,
+                    |i, out| {
+                        let ix = (xs.start + i) as isize;
+                        let (l, r) = (col(ix, b as isize - 1), col(ix, b as isize));
                         if sign > 0.0 { difference(l, r, out) } else { difference(r, l, out) }
                     },
                     |lo, hi, s, e| {
-                        let (x0, x1) = (xs(s), xs(e));
+                        let (x0, x1) = (xv(xs.start + s), xv(xs.start + e));
                         mb.quad([[x0, y, zv(lo)], [x1, y, zv(lo)], [x1, y, zv(hi)], [x0, y, zv(hi)]], [0.0, sign, 0.0]);
                     },
                 );
             }
         }
         mb.mesh
+    }
+
+    /// A fingerprint of the columns `xs` × `ys` (clamped to the grid): equal columns give equal numbers, and a changed interval
+    /// changes it (with the overwhelming chance of a 64-bit hash). Lets a caller know whether a part of the grid is as it was.
+    pub fn region_signature(&self, xs: Range<usize>, ys: Range<usize>) -> u64 {
+        let (xs, ys) = (xs.start.min(self.nx)..xs.end.min(self.nx), ys.start.min(self.ny)..ys.end.min(self.ny));
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |v: u64| {
+            h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+            h ^= h >> 29;
+        };
+        for iy in ys {
+            for ix in xs.clone() {
+                let col = &self.cols[iy * self.nx + ix];
+                mix(col.len() as u64);
+                for &(a, b) in col {
+                    mix((u64::from(a.to_bits()) << 32) | u64::from(b.to_bits()));
+                }
+            }
+        }
+        h
     }
 }
 
@@ -1773,5 +1813,42 @@ mod tests {
         let start = std::time::Instant::now();
         let rep = d.apply_path(&Toolpath { moves }, &tool);
         println!("dexel benchmark: {:?}, removed {:.0} mm3", start.elapsed(), rep.removed_volume);
+    }
+
+    /// The surface of regions that tile the grid is the surface of the grid: the same area by direction (the faces are cut at the
+    /// regions' edges), and the fingerprint of a region changes when a column in it is cut and not otherwise.
+    #[test]
+    fn surface_regions_add_up_to_the_whole_surface() {
+        let mut d = Dexels::from_box([0.0, 0.0, 0.0], [20.0, 12.0, 10.0], 0.25).unwrap();
+        d.cut_segment(&flat(3.0), [4.0, 6.0, 6.0], [16.0, 6.0, 6.0]);
+        let area = |m: &SurfaceMesh| {
+            let mut by = [0.0f64; 6];
+            for (q, n) in m.positions.as_chunks::<4>().0.iter().zip(m.normals.as_chunks::<4>().0.iter()) {
+                let k = (0..3).find(|&i| n[0][i] != 0.0).unwrap_or(0) * 2 + usize::from(n[0][(0..3).find(|&i| n[0][i] != 0.0).unwrap_or(0)] < 0.0);
+                let (u, v) = ([q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], [q[3][0] - q[0][0], q[3][1] - q[0][1], q[3][2] - q[0][2]]);
+                let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                by[k] += f64::from(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+            }
+            by
+        };
+        let whole = area(&d.surface_mesh());
+        let (nx, ny) = d.size();
+        let mut sum = [0.0f64; 6];
+        for ys in [0..17, 17..ny] {
+            for xs in [0..13, 13..50, 50..nx] {
+                let part = area(&d.surface_mesh_region(xs, ys.clone(), usize::MAX));
+                for (s, p) in sum.iter_mut().zip(part) {
+                    *s += p;
+                }
+            }
+        }
+        for (w, s) in whole.iter().zip(sum) {
+            assert!((w - s).abs() < 1e-3 * w.max(1.0), "{w} vs {s}");
+        }
+        let before = d.region_signature(0..40, 0..ny);
+        let far = d.region_signature(60..nx, 0..ny);
+        d.cut_segment(&flat(1.0), [8.0, 6.0, 3.0], [9.0, 6.0, 3.0]);
+        assert_ne!(before, d.region_signature(0..40, 0..ny));
+        assert_eq!(far, d.region_signature(60..nx, 0..ny));
     }
 }
