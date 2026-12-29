@@ -877,7 +877,7 @@ pub(crate) fn draw_material(sc: &mut crate::gpu::GpuScene, app: &SolveApp) {
             }
         };
         for k in [0, 1, 2, 0, 2, 3] {
-            sc.tri(q.p[k], q.n, c);
+            sc.tri(q.p[k], q.ns[k], c);
         }
     }
 }

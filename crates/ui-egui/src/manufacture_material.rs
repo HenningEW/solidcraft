@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_machining::{Dexels, Move, Tool, ToolShape, Toolpath};
 
@@ -177,8 +178,116 @@ impl Class {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Quad {
     pub p: [[f32; 3]; 4],
+    /// The normal of the face (what the lift off the part and the flat shading go by).
     pub n: [f32; 3],
+    /// The normal the shading uses at each corner: the face's own where the edge is a real one, the surface's smoothed one
+    /// where the steps are only the grid's.
+    pub ns: [[f32; 3]; 4],
     pub class: Class,
+}
+
+/// A jump of the top between neighbouring columns above this many cells is a real wall; below it the steps are the grid's own
+/// and the shading smooths over them (a slope of about 63 degrees and flatter).
+const WALL_CELLS: f64 = 2.0;
+
+/// The smoothed normal of the material's top at a grid corner, by central differences of the four columns around it
+/// (`top(ix, iy)` is the top of column `ix, iy`). `None` where a column is missing or the tops jump by more than `jump`: there
+/// the edge is real and stays hard.
+fn corner_normal(top: &dyn Fn(isize, isize) -> Option<f64>, cx: isize, cy: isize, cell: f64, jump: f64) -> Option<[f32; 3]> {
+    let (a, b, c, d) = (top(cx - 1, cy - 1)?, top(cx, cy - 1)?, top(cx - 1, cy)?, top(cx, cy)?);
+    let (lo, hi) = (a.min(b).min(c).min(d), a.max(b).max(c).max(d));
+    if hi - lo > jump {
+        return None;
+    }
+    let gx = ((b + d) - (a + c)) / (2.0 * cell);
+    let gy = ((c + d) - (a + b)) / (2.0 * cell);
+    let len = (gx * gx + gy * gy + 1.0).det_sqrt();
+    Some([(-gx / len) as f32, (-gy / len) as f32, (1.0 / len) as f32])
+}
+
+const UP: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// The columns `first..last` of the row `row` as faces with the normals at their corners (corner order: x0y0, x1y0, x1y1,
+/// x0y1). Runs of columns whose four corners are all flat stay one face (`None`: the face's own normal); where the surface is
+/// sloped each column is a face of its own. Without `split` the run stays one face.
+fn top_strip(
+    first: usize,
+    last: usize,
+    row: usize,
+    normal: &dyn Fn(isize, isize) -> Option<[f32; 3]>,
+    split: bool,
+) -> Vec<(usize, usize, Option<[[f32; 3]; 4]>)> {
+    if !split || last <= first {
+        return vec![(first, last, None)];
+    }
+    let edge = |iy: usize| -> Vec<[f32; 3]> { (first..=last).map(|ix| normal(ix as isize, iy as isize).unwrap_or(UP)).collect() };
+    let (south, north) = (edge(row), edge(row + 1));
+    let mut out: Vec<(usize, usize, Option<[[f32; 3]; 4]>)> = Vec::new();
+    for k in 0..last - first {
+        let ns = [south[k], south[k + 1], north[k + 1], north[k]];
+        let ix = first + k;
+        if ns.iter().all(|n| *n == UP) {
+            match out.last_mut() {
+                Some(prev) if prev.2.is_none() && prev.1 == ix => prev.1 = ix + 1,
+                _ => out.push((ix, ix + 1, None)),
+            }
+        } else {
+            out.push((ix, ix + 1, Some(ns)));
+        }
+    }
+    out
+}
+
+/// A side face of a step no higher than `jump` (a riser of the grid's staircase on a slope) as faces of one column each, with the
+/// smoothed normal of the surface at their corners. `normal(ix, iy)` is the surface's normal at the grid corner, `n` the
+/// face's own. A face that is a real wall (higher than `jump`, or without a smooth surface at a corner) comes back whole and
+/// hard.
+fn smooth_wall(
+    work: [[f64; 3]; 4],
+    n: [f32; 3],
+    min: [f64; 2],
+    cell: f64,
+    jump: f64,
+    normal: &dyn Fn(isize, isize) -> Option<[f32; 3]>,
+    split: bool,
+) -> Vec<([[f64; 3]; 4], [[f32; 3]; 4])> {
+    let hard = || vec![(work, [n; 4])];
+    let (zlo, zhi) = work.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[2]), h.max(p[2])));
+    if zhi - zlo > jump {
+        return hard();
+    }
+    let spread = |i: usize| {
+        let (l, h) = work.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[i]), h.max(p[i])));
+        (l, h)
+    };
+    let axis = if spread(0).1 - spread(0).0 > spread(1).1 - spread(1).0 { 0 } else { 1 };
+    let (u0, u1) = spread(axis);
+    let count = (((u1 - u0) / cell).round() as usize).max(1);
+    if count > 1 && !split {
+        return hard();
+    }
+    let at = |p: &[f64; 3]| (((p[0] - min[0]) / cell).round() as isize, ((p[1] - min[1]) / cell).round() as isize);
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let (a, b) = (u0 + k as f64 * cell, if k + 1 == count { u1 } else { u0 + (k + 1) as f64 * cell });
+        let sub: [[f64; 3]; 4] = std::array::from_fn(|i| {
+            let mut p = work[i];
+            p[axis] = if (p[axis] - u0).abs() <= (p[axis] - u1).abs() { a } else { b };
+            p
+        });
+        let normals: Option<Vec<[f32; 3]>> = sub
+            .iter()
+            .map(|p| {
+                let (ix, iy) = at(p);
+                normal(ix, iy)
+            })
+            .collect();
+        match normals.and_then(|v| <[[f32; 3]; 4]>::try_from(v).ok()) {
+            Some(ns) => out.push((sub, ns)),
+            None => out.push((sub, [n; 4])),
+        }
+    }
+    out
 }
 
 /// The material that is left at a position of the program.
@@ -474,58 +583,90 @@ impl Machine {
         let hair = (diagonal * 3e-4).max(0.01);
         let tol = (cell * 0.25).max(0.05);
         let mut quads = Vec::with_capacity(surface.positions.len() / 4);
+        let xa = |i: usize| min[0] + i as f64 * cell;
         let model = |p: [f64; 3], n: [f32; 3]| -> [f32; 3] {
             let at = frame.to_model([p[0] + f64::from(n[0]) * hair, p[1] + f64::from(n[1]) * hair, p[2] + f64::from(n[2]) * hair]);
             at.map(|v| v as f32)
         };
+        let jump = WALL_CELLS * cell;
+        let top = |ix: isize, iy: isize| -> Option<f64> {
+            if ix < 0 || iy < 0 {
+                return None;
+            }
+            self.grid.top_at(min[0] + (ix as f64 + 0.5) * cell, min[1] + (iy as f64 + 0.5) * cell)
+        };
+        let normal = |ix: isize, iy: isize| corner_normal(&top, ix, iy, cell, jump);
         for (corners, normals) in surface.positions.as_chunks::<4>().0.iter().zip(surface.normals.as_chunks::<4>().0.iter()) {
             let n = normals[0];
             let work: [[f64; 3]; 4] = std::array::from_fn(|i| corners[i].map(f64::from));
-            let place = |q: [[f64; 3]; 4], n: [f32; 3], class: Class, quads: &mut Vec<Quad>| {
-                quads.push(Quad { p: q.map(|p| model(p, n)), n: frame.dir_to_model(n), class });
+            // Faces are split where the surface is sloped, as far as the budget of the mesh allows.
+            let split = quads.len() < MOST_QUADS;
+            let place = |q: [[f64; 3]; 4], n: [f32; 3], ns: [[f32; 3]; 4], class: Class, quads: &mut Vec<Quad>| {
+                quads.push(Quad { p: q.map(|p| model(p, n)), n: frame.dir_to_model(n), ns: ns.map(|v| frame.dir_to_model(v)), class });
             };
-            match &self.heights {
-                Some(heights) if n[2] > 0.5 => {
-                    let (x0, x1) =
-                        (work.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
-                    let (y0, y1) =
-                        (work.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
-                    let z = work[0][2];
-                    let first = ((x0 - min[0]) / cell).round().max(0.0) as usize;
-                    let last = ((x1 - min[0]) / cell).round().max(0.0) as usize;
-                    let row = ((y0 - min[1]) / cell).round().max(0.0) as usize;
-                    // Runs of columns of one class are one quad; a gouge is a patch on the part, column by column.
-                    // Only the top of a column's highest piece is compared with the part: the floor of a groove or pocket under
-                    // material left above it (a side cut of a tilted operation) is not a surface the part's heights speak of.
-                    let class_of = |ix: usize| {
-                        let centre = (min[0] + (ix as f64 + 0.5) * cell, min[1] + (row as f64 + 0.5) * cell);
-                        if self.grid.top_at(centre.0, centre.1).is_some_and(|top| (top - z).abs() < 2e-3) {
-                            heights.classify(ix, row, z, tol)
-                        } else {
-                            (Class::Stock, z)
-                        }
-                    };
-                    let mut ix = first;
-                    while ix < last {
-                        let (class, shown) = class_of(ix);
-                        let mut end = ix + 1;
-                        if class != Class::Gouge {
-                            while end < last && class_of(end).0 == class {
-                                end += 1;
-                            }
-                        }
-                        let (xa, xb) = (min[0] + ix as f64 * cell, min[0] + end as f64 * cell);
-                        let at = if class == Class::Gouge { shown + hair * 3.0 } else { z };
-                        place(
-                            [[xa, y0, at], [xb, y0, at], [xb, y1, at], [xa, y1, at]],
-                            if class == Class::Gouge { [0.0, 0.0, 1.0] } else { n },
-                            class,
-                            &mut quads,
-                        );
-                        ix = end;
+            if n[2] > 0.5 {
+                let (x0, x1) = (work.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
+                let (y0, y1) = (work.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), work.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
+                let z = work[0][2];
+                let first = ((x0 - min[0]) / cell).round().max(0.0) as usize;
+                let last = ((x1 - min[0]) / cell).round().max(0.0) as usize;
+                let row = ((y0 - min[1]) / cell).round().max(0.0) as usize;
+                // A smooth run of one class: one face where it is flat, one face per column where it is sloped.
+                let run = |ix: usize, end: usize, class: Class, shown: f64, quads: &mut Vec<Quad>| {
+                    if class == Class::Gouge {
+                        let at = shown + hair * 3.0;
+                        place([[xa(ix), y0, at], [xa(end), y0, at], [xa(end), y1, at], [xa(ix), y1, at]], UP, [UP; 4], class, quads);
+                        return;
                     }
+                    for (a, b, ns) in top_strip(ix, end, row, &normal, split) {
+                        place([[xa(a), y0, z], [xa(b), y0, z], [xa(b), y1, z], [xa(a), y1, z]], n, ns.unwrap_or([n; 4]), class, quads);
+                    }
+                };
+                match &self.heights {
+                    Some(heights) => {
+                        // Runs of columns of one class are one quad; a gouge is a patch on the part, column by column.
+                        // Only the top of a column's highest piece is compared with the part: the floor of a groove or pocket under
+                        // material left above it (a side cut of a tilted operation) is not a surface the part's heights speak of.
+                        let class_of = |ix: usize| {
+                            let centre = (min[0] + (ix as f64 + 0.5) * cell, min[1] + (row as f64 + 0.5) * cell);
+                            if self.grid.top_at(centre.0, centre.1).is_some_and(|top| (top - z).abs() < 2e-3) {
+                                heights.classify(ix, row, z, tol)
+                            } else {
+                                (Class::Stock, z)
+                            }
+                        };
+                        let mut ix = first;
+                        while ix < last {
+                            let (class, shown) = class_of(ix);
+                            let mut end = ix + 1;
+                            if class != Class::Gouge {
+                                while end < last && class_of(end).0 == class {
+                                    end += 1;
+                                }
+                            }
+                            run(ix, end, class, shown, &mut quads);
+                            ix = end;
+                        }
+                    }
+                    None => run(first, last, Class::Stock, z, &mut quads),
                 }
-                _ => place(work, n, Class::Stock, &mut quads),
+            } else if n[2].abs() <= 0.5 {
+                // A riser no higher than a few cells, under the top of the column beside it, is the staircase of a slope.
+                let (cx, cy) = (work.iter().map(|p| p[0]).sum::<f64>() / 4.0, work.iter().map(|p| p[1]).sum::<f64>() / 4.0);
+                let zhi = work.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
+                let beside = |s: f64| {
+                    let side = (cx + s * f64::from(n[0]) * cell * 0.5, cy + s * f64::from(n[1]) * cell * 0.5);
+                    self.grid.top_at(side.0, side.1).is_some_and(|t| (t - zhi).abs() < 2e-3)
+                };
+                if split && (beside(1.0) || beside(-1.0)) {
+                    for (q, ns) in smooth_wall(work, n, [min[0], min[1]], cell, jump, &normal, split) {
+                        place(q, n, ns, Class::Stock, &mut quads);
+                    }
+                } else {
+                    place(work, n, [n; 4], Class::Stock, &mut quads);
+                }
+            } else {
+                place(work, n, [n; 4], Class::Stock, &mut quads);
             }
         }
         MaterialMesh { at: self.at, quads, truncated: surface.truncated }
@@ -1102,5 +1243,61 @@ mod tests {
         while m.work(None).is_some() {}
         assert_eq!(m.totals().skipped_moves, 4);
         assert_eq!(m.grid.volume(), 20.0 * 20.0 * 10.0);
+    }
+
+    /// A flat top has the normal (0, 0, 1) at every corner and stays one face; a plane z = 0.5 x has the analytic normal
+    /// (-0.5, 0, 1) / sqrt(1.25) and is a face per column; a step of 5 mm on 0.5 mm columns (over the 1 mm limit) is hard.
+    #[test]
+    fn manufacture_material_smooth_normals_follow_the_surface_and_keep_walls() {
+        let cell = 0.5;
+        let jump = WALL_CELLS * cell;
+        let flat = |_: isize, _: isize| Some(3.0);
+        assert_eq!(corner_normal(&flat, 4, 4, cell, jump), Some(UP));
+        let ramp = |ix: isize, _: isize| Some(0.5 * (ix as f64 + 0.5) * cell);
+        let len = 1.25_f64.sqrt();
+        let got = corner_normal(&ramp, 4, 4, cell, jump).expect("smooth");
+        assert!((f64::from(got[0]) + 0.5 / len).abs() < 1e-6 && got[1].abs() < 1e-6 && (f64::from(got[2]) - 1.0 / len).abs() < 1e-6, "{got:?}");
+        let step = |ix: isize, _: isize| Some(if ix < 4 { 0.0 } else { 5.0 });
+        assert_eq!(corner_normal(&step, 4, 4, cell, jump), None);
+        assert_eq!(corner_normal(&|ix: isize, _: isize| (ix >= 0).then_some(1.0), 0, 3, cell, jump), None);
+        let n_flat = |ix, iy| corner_normal(&flat, ix, iy, cell, jump);
+        assert_eq!(top_strip(2, 9, 3, &n_flat, true), vec![(2, 9, None)]);
+        let n_ramp = |ix, iy| corner_normal(&ramp, ix, iy, cell, jump);
+        let strip = top_strip(2, 9, 3, &n_ramp, true);
+        assert_eq!(strip.len(), 7);
+        assert!(strip.iter().all(|(a, b, ns)| b - a == 1 && ns.is_some_and(|ns| ns.iter().all(|n| *n == got))));
+        assert_eq!(top_strip(2, 9, 3, &n_ramp, false), vec![(2, 9, None)]);
+    }
+
+    /// A riser of the staircase of a slope (0.25 high, under the 1 mm limit) gets the surface's normal at its corners, one face per
+    /// column; a wall of 4 mm stays whole with its own normal.
+    #[test]
+    fn manufacture_material_risers_of_a_slope_are_smoothed_and_walls_are_not() {
+        let cell = 0.5;
+        let jump = WALL_CELLS * cell;
+        let ramp = |ix: isize, _: isize| Some(0.5 * (ix as f64 + 0.5) * cell);
+        let normal = |ix, iy| corner_normal(&ramp, ix, iy, cell, jump);
+        let n = [1.0, 0.0, 0.0];
+        let riser = [[2.0, 0.0, 0.5], [2.0, 1.5, 0.5], [2.0, 1.5, 0.75], [2.0, 0.0, 0.75]];
+        let faces = smooth_wall(riser, n, [0.0, 0.0], cell, jump, &normal, true);
+        assert_eq!(faces.len(), 3);
+        let len = 1.25_f64.sqrt();
+        for (_, ns) in &faces {
+            assert!(ns.iter().all(|v| (f64::from(v[0]) + 0.5 / len).abs() < 1e-6 && (f64::from(v[2]) - 1.0 / len).abs() < 1e-6), "{ns:?}");
+        }
+        let wall = [[2.0, 0.0, 0.0], [2.0, 1.5, 0.0], [2.0, 1.5, 4.0], [2.0, 0.0, 4.0]];
+        let faces = smooth_wall(wall, n, [0.0, 0.0], cell, jump, &normal, true);
+        assert_eq!(faces, vec![(wall, [n; 4])]);
+    }
+
+    /// A slot through a flat stock: the tops are flat and its walls (4 mm, over the limit) are real, so every corner keeps the
+    /// face's own normal.
+    #[test]
+    fn manufacture_material_mesh_keeps_flat_tops_and_slot_walls_hard() {
+        let mut m = Machine::new(plan(slot_points(4.0), 0.5, Vec::new())).expect("machine");
+        let total = m.plan.total();
+        let mesh = m.show(total);
+        assert!(!mesh.quads.is_empty());
+        assert!(mesh.quads.iter().all(|q| q.ns == [q.n; 4]), "{:?}", mesh.quads.iter().find(|q| q.ns != [q.n; 4]));
     }
 }
