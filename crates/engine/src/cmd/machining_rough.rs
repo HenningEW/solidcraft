@@ -895,13 +895,9 @@ mod tests {
     /// The pocket's floor face (z 8, x 8..38, y 8..32 in the part) roughed in a setup whose stock is `spec` in the box
     /// 20..44 x 8..32 (the 24 mm round about (32, 20), or the same box as a box): the feed moves' distances from the
     /// axis (32, 20), smallest and largest.
-    fn axis_distances(spec: serde_json::Value) -> (f64, f64) {
+    fn axis_distances(spec: serde_json::Value, min: [f64; 3], max: [f64; 3]) -> (f64, f64) {
         let mut s = part();
-        run(
-            &mut s,
-            "machining.setup",
-            json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [20, 8, 0], "max": [44, 32, 21]}, "stock_spec": spec}),
-        );
+        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": min, "max": max}, "stock_spec": spec}));
         let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
         run(
             &mut s,
@@ -925,24 +921,27 @@ mod tests {
         (near, far)
     }
 
-    /// A 24 mm bar is cut only where it is: no feed move reaches farther from its axis than its 12 mm radius (the box
-    /// round it reaches the corner (20, 8) at 15.6 mm, and a box stock does go there).
+    /// A 24 mm bar is cut only where it is. The 10 mm cutter's centre may stand a cutter radius outside the stock (it
+    /// cuts the edge from there), so no feed move lies farther from the axis than 12 + 5 mm; with a box stock of the same
+    /// width the pocket's walls (x 8..38, y 8..32, centres from 13) let the centre go to (15, 13), 18.4 mm from the axis.
     #[test]
     fn nothing_is_cut_beside_a_round_stock() {
-        let (_, bar) = axis_distances(json!({"kind": "cylinder", "diameter": 24, "height": 21}));
-        let (_, boxed) = axis_distances(json!({"kind": "box", "width": 24, "depth": 24, "height": 21}));
-        assert!(bar <= 12.0 + 0.2, "a feed move at {bar} mm from the axis of a bar of 12 mm radius");
-        assert!(boxed > 12.0 + 1.0, "the control (box stock) does not reach beyond the bar: {boxed}");
+        let (min, max) = ([20.0, 8.0, 0.0], [44.0, 32.0, 21.0]);
+        let (_, bar) = axis_distances(json!({"kind": "cylinder", "diameter": 24, "height": 21}), min, max);
+        let (_, boxed) = axis_distances(json!({"kind": "box", "width": 24, "depth": 24, "height": 21}), min, max);
+        assert!(bar <= 12.0 + 5.0 + 0.2, "a feed move at {bar} mm from the axis of a bar of 12 mm radius");
+        assert!(boxed > 12.0 + 5.0 + 0.2, "the control (box stock) does not reach beyond the bar: {boxed}");
     }
 
-    /// A tube has no material in its 10 mm bore: no feed move comes nearer to the axis than the bore's 5 mm radius,
-    /// while the same bar without a bore is cut across its axis.
+    /// A tube of 30 mm outside and 16 mm bore (radius 8) has no material inside the bore: the cutter (radius 5) may
+    /// stand with its centre 8 - 5 = 3 mm from the axis, no nearer; the same bar without a bore is cut across its axis.
     #[test]
     fn nothing_is_cut_in_the_bore_of_a_tube() {
-        let (near, _) = axis_distances(json!({"kind": "tube", "outer_diameter": 24, "inner_diameter": 10, "height": 21}));
-        let (bar_near, _) = axis_distances(json!({"kind": "cylinder", "diameter": 24, "height": 21}));
-        assert!(near >= 5.0 - 0.2, "a feed move at {near} mm from the axis, in a bore of 5 mm radius");
-        assert!(bar_near < 4.0, "the control (a bar) is cut near its axis: {bar_near}");
+        let (min, max) = ([17.0, 5.0, 0.0], [47.0, 35.0, 21.0]);
+        let (near, _) = axis_distances(json!({"kind": "tube", "outer_diameter": 30, "inner_diameter": 16, "height": 21}), min, max);
+        let (bar_near, _) = axis_distances(json!({"kind": "cylinder", "diameter": 30, "height": 21}), min, max);
+        assert!(near >= 3.0 - 0.2, "a feed move at {near} mm from the axis, in a bore of 8 mm radius");
+        assert!(bar_near < 2.8, "the control (a bar) is cut near its axis: {bar_near}");
     }
 
     /// What an operation before has cut is not roughed again: the same pocket with the same tool twice (no allowance)
@@ -983,12 +982,13 @@ mod tests {
     #[test]
     fn a_setup_without_stock_uses_the_part_box_and_says_so() {
         let mut s = part();
-        run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20]}));
+        // A new setup: setting an existing one again keeps its stock.
+        run(&mut s, "machining.setup", json!({"name": "Frei", "work_origin": [0, 0, 20]}));
         let face = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
         let reply = run(
             &mut s,
             "machining.op.rough",
-            json!({"setup": "Oben", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "model_top",
+            json!({"setup": "Frei", "name": "Tasche", "tool": 1, "faces": face, "bottom_from": "geometry", "top_from": "model_top", "retract_from": "model_top",
                    "clearance_from": "model_top", "stepdown": "6 mm", "entry": "auto", "max_deflection": 1.0}),
         );
         assert!(reply["warnings"].to_string().contains("no stock"), "{reply}");
@@ -1053,6 +1053,8 @@ mod tests {
             if !model {
                 op["faces"] = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
                 op["bottom_from"] = json!("geometry");
+                // 5 mm above the pocket floor (work Z -12) would lie above the stock top (-8): no material to cut.
+                op["bottom"] = json!("0 mm");
             }
             run(&mut s, "machining.op.rough", op);
             let (high, all) = feed_above(&s, -8.0 + 0.5);
