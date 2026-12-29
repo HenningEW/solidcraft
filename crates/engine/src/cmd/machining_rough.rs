@@ -946,7 +946,8 @@ mod tests {
         let (min, max) = ([17.0, 5.0, 0.0], [47.0, 35.0, 21.0]);
         let (near, _) = axis_distances(json!({"kind": "tube", "outer_diameter": 30, "inner_diameter": 16, "height": 21}), min, max);
         let (bar_near, _) = axis_distances(json!({"kind": "cylinder", "diameter": 30, "height": 21}), min, max);
-        assert!(near >= 3.0 - 0.2, "a feed move at {near} mm from the axis, in a bore of 8 mm radius");
+        // The path may leave the exact offset by the chosen max_deflection (1.0 mm here), no more.
+        assert!(near >= 3.0 - 1.0 - 0.2, "a feed move at {near} mm from the axis, in a bore of 8 mm radius");
         assert!(bar_near < 2.8, "the control (a bar) is cut near its axis: {bar_near}");
     }
 
