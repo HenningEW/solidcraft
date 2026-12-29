@@ -1711,6 +1711,15 @@ mod tests {
                     hops += usize::from((to.z - heights.bottom).abs() < 1.5 && (from.z - to.z).abs() < 1e-9);
                     lifts += usize::from(to.z >= heights.retract - 1e-9 && from.z < heights.retract - 1e-9);
                 }
+                if matches!(m, Move::Rapid { .. }) {
+                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.05 mm).
+                    let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
+                    for k in 0..=steps {
+                        let t = k as f64 / steps as f64;
+                        let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
+                        assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                    }
+                }
                 walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
             }
             pos = Some(to);
