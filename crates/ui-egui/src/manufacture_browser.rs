@@ -4,7 +4,8 @@
 //! and (operations) moves it (`machining.op.move`).
 
 use serde_json::json;
-use solidcraft_engine::doc::machining::{CamDrillCycle, CamDrivenKind, CamOperation, CamSettings};
+use solidcraft_engine::doc::ProfileSel;
+use solidcraft_engine::doc::machining::{CamDrillCycle, CamDrivenKind, CamGeometry, CamOperation, CamSettings};
 
 use crate::SolveApp;
 use crate::browser::Actions;
@@ -16,7 +17,16 @@ use crate::ui_kit::browser::{Event, Node, NodeMenu, Rows};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Setup(String),
-    Op { setup: String, name: String },
+    Op {
+        setup: String,
+        name: String,
+    },
+    /// The picked contour (`limit` false) or the limit of an operation: its row opens the window that edits it.
+    Geometry {
+        setup: String,
+        name: String,
+        limit: bool,
+    },
 }
 
 /// One CAM row as the Browser draws it (the folder row above them aside).
@@ -29,6 +39,8 @@ pub(crate) struct CamRow {
     /// The eye: is it drawn in the view (an operation of a hidden setup is not)?
     pub shown: bool,
     pub target: Target,
+    /// For a contour or limit row: how many elements it holds.
+    pub count: usize,
 }
 
 const FOLDER: &str = "cam";
@@ -59,6 +71,31 @@ pub(crate) fn op_icon(op: &CamOperation) -> &'static str {
     }
 }
 
+/// How many elements the picked contour and the limit of `op` hold: `None` for an operation that has none of
+/// them (or whose contour is not picked at the model).
+fn geometry_counts(op: &CamOperation) -> (Option<usize>, Option<usize>) {
+    if !matches!(op, CamOperation::Contour { .. } | CamOperation::Pocket { .. } | CamOperation::Adaptive { .. } | CamOperation::Rough { .. }) {
+        return (None, None);
+    }
+    let contour = match op.mill_geometry() {
+        CamGeometry::Edges { edges } => Some(edges.len()),
+        CamGeometry::Faces { faces } => Some(faces.len()),
+        _ => None,
+    };
+    let limit = op.mill_cut().limit.as_ref().map(|limit| match &limit.geometry {
+        CamGeometry::Faces { faces } => faces.len(),
+        CamGeometry::Sketch { profiles: ProfileSel::Indices { indices }, .. } => indices.len(),
+        CamGeometry::Sketch { profiles: ProfileSel::Curves { loops, .. }, .. } => loops.iter().map(Vec::len).sum(),
+        _ => 1,
+    });
+    (contour, limit)
+}
+
+/// Can the operation have a limit (the milling operations that cut an area)?
+fn takes_limit(op: &CamOperation) -> bool {
+    matches!(op, CamOperation::Contour { .. } | CamOperation::Pocket { .. } | CamOperation::Adaptive { .. } | CamOperation::Rough { .. })
+}
+
 /// The rows under the CAM folder, setups and their operations in program order. `machine_name`
 /// gives the name of a machine by its id.
 pub(crate) fn cam_rows(cam: &CamSettings, zero_name: impl Fn(u32) -> String, machine_name: impl Fn(&str) -> Option<String>) -> Vec<CamRow> {
@@ -76,6 +113,7 @@ pub(crate) fn cam_rows(cam: &CamSettings, zero_name: impl Fn(u32) -> String, mac
             label,
             shown: cam.setup_shown(&setup.name),
             target: Target::Setup(setup.name.clone()),
+            count: 0,
         });
         for op in &setup.operations {
             rows.push(CamRow {
@@ -85,7 +123,21 @@ pub(crate) fn cam_rows(cam: &CamSettings, zero_name: impl Fn(u32) -> String, mac
                 label: format!("{}  T{}", op.name(), op.tool()),
                 shown: cam.op_shown(&setup.name, op.name()),
                 target: Target::Op { setup: setup.name.clone(), name: op.name().to_owned() },
+                count: 0,
             });
+            let (contour, limit) = geometry_counts(op);
+            for (limit_row, count) in [(false, contour), (true, limit)] {
+                let Some(count) = count else { continue };
+                rows.push(CamRow {
+                    key: format!("{FOLDER}:geo:{}:{}:{}", setup.name, op.name(), if limit_row { "limit" } else { "contour" }),
+                    depth: 3,
+                    icon: if limit_row { "cam_pocket" } else { "cam_contour" },
+                    label: String::new(),
+                    shown: cam.op_shown(&setup.name, op.name()),
+                    target: Target::Geometry { setup: setup.name.clone(), name: op.name().to_owned(), limit: limit_row },
+                    count,
+                });
+            }
         }
     }
     rows
@@ -95,7 +147,7 @@ pub(crate) fn cam_rows(cam: &CamSettings, zero_name: impl Fn(u32) -> String, mac
 fn picked(app: &SolveApp, target: &Target) -> bool {
     let (setup, op) = match target {
         Target::Setup(setup) => (setup, None),
-        Target::Op { setup, name } => (setup, Some(name)),
+        Target::Op { setup, name } | Target::Geometry { setup, name, .. } => (setup, Some(name)),
     };
     app.manufacture.picked.as_ref().is_some_and(|(s, o)| s == setup && o.as_ref() == op)
 }
@@ -135,7 +187,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
     let mut pick: Option<Target> = None;
     for row in &model {
         // Under a folded setup only its own row shows.
-        if matches!(row.target, Target::Op { .. }) && skip_ops {
+        if !matches!(row.target, Target::Setup(_)) && skip_ops {
             continue;
         }
         let fold = matches!(row.target, Target::Setup(_)).then(|| crate::browser::is_open(app, &row.key, true));
@@ -149,7 +201,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
         // marked, and its tooltip says why.
         let path = match &row.target {
             Target::Op { setup, name } => crate::manufacture::shown_op(app, setup, name),
-            Target::Setup(_) => None,
+            Target::Setup(_) | Target::Geometry { .. } => None,
         };
         let trouble = path.filter(|op| op.error.is_some() || !op.warnings.is_empty()).map(|op| crate::ui_kit::StatusTip {
             head: row.label.clone(),
@@ -164,6 +216,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
         });
         // The time of an operation stands in its row, the setup's row has the sum of its operations.
         let minutes = match &row.target {
+            Target::Geometry { .. } => None,
             Target::Op { .. } => path.and_then(|op| op.total_minutes),
             Target::Setup(setup) => {
                 let times: Vec<f64> = app.manufacture.shown.iter().filter(|op| &op.setup == setup).filter_map(|op| op.total_minutes).collect();
@@ -171,6 +224,12 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             }
         };
         let time = minutes.map(duration_text).unwrap_or_default();
+        let label = match &row.target {
+            Target::Geometry { limit: false, .. } => tr!(app, "manufacture.browser.contour_row", n = &row.count.to_string()).to_string(),
+            Target::Geometry { limit: true, .. } => tr!(app, "manufacture.browser.limit_row", n = &row.count.to_string()).to_string(),
+            _ => row.label.clone(),
+        };
+        let geometry = matches!(row.target, Target::Geometry { .. });
         let ui_row = crate::ui_kit::Row {
             count: &time,
             status: trouble.as_ref().map(|t| if t.error.is_some() { crate::ui_kit::Status::Error } else { crate::ui_kit::Status::Warning }),
@@ -178,9 +237,9 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             tip: length.as_deref(),
             depth: row.depth,
             fold,
-            eye: Some(row.shown),
+            eye: (!geometry).then_some(row.shown),
             icon: row.icon,
-            label: &row.label,
+            label: &label,
             name: true,
             selected: picked(app, &row.target),
             mark: if picked(app, &row.target) { Mark::Here } else { Mark::None },
@@ -199,16 +258,22 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
                 Event::Eye { visible, .. } => commands.push(("machining.visibility".into(), visibility_params(&row.target, Some(visible)))),
                 Event::Action { action, .. } => match action.as_str() {
                     "edit" => edit = Some(row.target.clone()),
+                    "edit_contour" | "edit_limit" => {
+                        if let Target::Op { setup, name } = &row.target {
+                            edit = Some(Target::Geometry { setup: setup.clone(), name: name.clone(), limit: action == "edit_limit" });
+                        }
+                    }
                     "toggle" => commands.push(("machining.visibility".into(), visibility_params(&row.target, Some(!row.shown)))),
                     "up" | "down" => {
                         if let Target::Op { setup, name } = &row.target {
                             commands.push(("machining.op.move".into(), json!({"setup": setup, "name": name, "direction": action})));
                         }
                     }
-                    "delete" => commands.push(match &row.target {
-                        Target::Setup(setup) => ("machining.setup".into(), json!({"name": setup, "delete": true})),
-                        Target::Op { setup, name } => ("machining.op.remove".into(), json!({"setup": setup, "name": name})),
-                    }),
+                    "delete" => match &row.target {
+                        Target::Setup(setup) => commands.push(("machining.setup".into(), json!({"name": setup, "delete": true}))),
+                        Target::Op { setup, name } => commands.push(("machining.op.remove".into(), json!({"setup": setup, "name": name}))),
+                        Target::Geometry { .. } => {}
+                    },
                     _ => {}
                 },
                 _ => {}
@@ -218,7 +283,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
     if let Some(target) = pick {
         app.manufacture.picked = Some(match target {
             Target::Setup(setup) => (setup, None),
-            Target::Op { setup, name } => (setup, Some(name)),
+            Target::Op { setup, name } | Target::Geometry { setup, name, .. } => (setup, Some(name)),
         });
     }
     for (id, params) in commands {
@@ -247,7 +312,7 @@ pub(crate) fn duration_text(minutes: f64) -> String {
 fn visibility_params(target: &Target, visible: Option<bool>) -> serde_json::Value {
     match target {
         Target::Setup(setup) => json!({"setup": setup, "visible": visible}),
-        Target::Op { setup, name } => json!({"setup": setup, "op": name, "visible": visible}),
+        Target::Op { setup, name } | Target::Geometry { setup, name, .. } => json!({"setup": setup, "op": name, "visible": visible}),
     }
 }
 
@@ -261,11 +326,27 @@ fn position_of(cam: &CamSettings, target: &Target) -> (usize, usize) {
 
 /// The row's context menu: edit, hide or show, delete, and for an operation move up and down.
 fn menu_items(app: &SolveApp, row: &CamRow, position: usize, count: usize) -> Vec<Item> {
+    // A contour or limit row has the one thing to do: edit it in its window.
+    if let Target::Geometry { limit, .. } = &row.target {
+        let id = if *limit { "manufacture.browser.edit_limit" } else { "manufacture.browser.edit_contour" };
+        return vec![Item::action("edit", app.tr_by_id(id), "edit")];
+    }
     let mut items = vec![
         Item::action("edit", app.tr_by_id("manufacture.browser.edit"), "edit"),
         Item::action("toggle", app.tr_by_id(if row.shown { "manufacture.browser.hide" } else { "manufacture.browser.show" }), "eye"),
     ];
-    if matches!(row.target, Target::Op { .. }) {
+    if let Target::Op { setup, name } = &row.target {
+        let op = app.session.doc.machining.setup(setup).and_then(|s| s.operations.iter().find(|op| op.name() == name));
+        let (contour, _) = op.map_or((None, None), geometry_counts);
+        if contour.is_some() || op.is_some_and(takes_limit) {
+            items.push(Item::sep());
+        }
+        if contour.is_some() {
+            items.push(Item::action("edit_contour", app.tr_by_id("manufacture.browser.edit_contour"), "edit"));
+        }
+        if op.is_some_and(takes_limit) {
+            items.push(Item::action("edit_limit", app.tr_by_id("manufacture.browser.edit_limit"), "edit"));
+        }
         let mut up = Item::action("up", app.tr_by_id("manufacture.browser.up"), "move");
         up.enabled = position > 0;
         let mut down = Item::action("down", app.tr_by_id("manufacture.browser.down"), "move");

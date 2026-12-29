@@ -102,6 +102,8 @@ pub struct State {
     pub(crate) holders: Vec<Value>,
     /// The holder library window, while it is open.
     pub(crate) holders_window: Option<crate::manufacture_holders::Window>,
+    /// The window that edits an operation's contour or limit, while it is open.
+    pub(crate) contour_window: Option<crate::manufacture_contour_window::Window>,
     /// The toolpaths being planned off the window thread, while they are.
     pub(crate) planning: Option<Planning>,
     /// What the last planning that was shown made, for the result window.
@@ -320,6 +322,7 @@ pub(crate) fn edit_target(app: &mut SolveApp, target: &crate::manufacture_browse
     match target {
         crate::manufacture_browser::Target::Setup(setup) => open_setup_named(app, Some(setup)),
         crate::manufacture_browser::Target::Op { setup, name } => edit_operation(app, setup, name),
+        crate::manufacture_browser::Target::Geometry { setup, name, limit } => crate::manufacture_contour_window::open(app, setup, name, *limit),
     }
 }
 
@@ -339,7 +342,7 @@ pub(crate) fn refresh_library(app: &mut SolveApp) -> Result<(), String> {
 }
 
 /// Open the window of the operation `name` on what is stored, for editing: OK replaces it.
-fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
+pub(crate) fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
     if app.dialog.is_some() || app.tool.is_some() {
         let text = tr!(app, "manufacture.finish_first_edit").to_owned();
         app.set_status(text, true);
@@ -402,6 +405,7 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_materials::show(app, ui.ctx());
     crate::manufacture_posts::show(app, ui.ctx());
     crate::manufacture_holders::show(app, ui.ctx());
+    crate::manufacture_contour_window::show(app, ui.ctx());
     crate::manufacture_sim::bar(app, ui.ctx());
     crate::manufacture_progress::show(app, ui.ctx());
 }

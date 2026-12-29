@@ -14,7 +14,7 @@ use crate::dialogs_manufacture_heights as levels;
 use crate::dialogs_manufacture_orient::{self as orient, OrientUi};
 use crate::dialogs_manufacture_rough::{self as roughing, RoughUi};
 use crate::dialogs_manufacture_thread::{self as threading, ThreadUi};
-use crate::selection::{EDGES, FACES, PLANAR_FACES, SelInput};
+use crate::selection::{EDGES, FACES, PLANAR_FACES, PROFILES, SKETCH_LINES, SelInput};
 use crate::tool_form::{Control, Field};
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
@@ -34,7 +34,7 @@ pub(crate) const TAB_TARGETS: [&str; 6] = [
     "manufacture:tab:orientation",
 ];
 const TOOL: usize = 0;
-const GEOMETRY: usize = 1;
+pub(crate) const GEOMETRY: usize = 1;
 const HEIGHTS: usize = 2;
 const STEPS: usize = 3;
 /// The sixth tab, there only for a machine with rotary axes.
@@ -245,9 +245,14 @@ pub(crate) fn limit_at(inputs: &[SelInput]) -> usize {
     inputs.len().saturating_sub(levels::COUNT + 3)
 }
 
-/// The limit's two picks and the Orientation tab's face, kept before the heights' points.
+/// The limit's two picks and the Orientation tab's face, kept before the heights' points. The limit is
+/// planar faces or the profiles and curves of one sketch.
 fn limit_inputs() -> Vec<SelInput> {
-    vec![SelInput::new("manufacture.limit", PLANAR_FACES, true), SelInput::new("manufacture.limit_open", EDGES, true), orient::input()]
+    vec![
+        SelInput::new("manufacture.limit", PLANAR_FACES | PROFILES | SKETCH_LINES, true),
+        SelInput::new("manufacture.limit_open", EDGES, true),
+        orient::input(),
+    ]
 }
 
 /// What a contour window holds for approach and departure.
@@ -1005,10 +1010,30 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         inputs[last].items.extend(pick(face));
     }
     if let Some(limit) = &cut.limit {
-        let CamGeometry::Faces { faces: limit_faces } = &limit.geometry else { return Err(tr!(app, "manufacture.edit_faces_only").to_owned()) };
         let at = inputs.len() - 3;
-        for face in limit_faces {
-            inputs[at].items.extend(pick(face));
+        match &limit.geometry {
+            CamGeometry::Faces { faces: limit_faces } => {
+                for face in limit_faces {
+                    inputs[at].items.extend(pick(face));
+                }
+            }
+            CamGeometry::Sketch { sketch, profiles } => {
+                let state = crate::open_meshing::session_world(s);
+                let Some(solved) = state.sketch(*sketch) else { return Err(tr!(app, "manufacture.limit_sketch_missing").to_owned()) };
+                match profiles {
+                    solidcraft_engine::doc::ProfileSel::Curves { loops, .. } => {
+                        for id in loops.iter().flatten() {
+                            inputs[at].items.push(Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() });
+                        }
+                    }
+                    other => {
+                        for index in crate::dialogs::profile_indices(solved, other) {
+                            inputs[at].items.push(Sel::Profile { sketch: *sketch, index });
+                        }
+                    }
+                }
+            }
+            _ => return Err(tr!(app, "manufacture.edit_faces_only").to_owned()),
         }
         for edge in &limit.open {
             let at_edge = cad_values::Vec3::new(edge.at[0], edge.at[1], edge.at[2]);
@@ -1552,6 +1577,54 @@ fn hole_page(
         c.drill.excluded.clear();
     }
     entered
+}
+
+/// The `limit` the picks make: planar faces, or the profiles or curves of one sketch; `None` without a pick.
+pub(crate) fn limit_params(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Option<Value>, String> {
+    let at = limit_at(inputs);
+    let faces: Vec<Value> = picked(inputs, at).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
+    let mut sketches: Vec<u64> = Vec::new();
+    let mut profiles: Vec<usize> = Vec::new();
+    let mut curves: Vec<String> = Vec::new();
+    for item in crate::selection::items(inputs, at) {
+        let sketch = match item {
+            Sel::Profile { sketch, index } => {
+                profiles.push(*index);
+                *sketch
+            }
+            Sel::ExternalSketchCurve { sketch, id } | Sel::SketchCurve { id, sketch: Some(sketch) } => {
+                curves.push(id.clone());
+                *sketch
+            }
+            _ => continue,
+        };
+        if !sketches.contains(&sketch) {
+            sketches.push(sketch);
+        }
+    }
+    if faces.is_empty() && sketches.is_empty() {
+        return Ok(None);
+    }
+    let open: Vec<Value> = picked_edges(inputs, at + 1).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
+    let mut limit = json!({"tool": LIMIT_TOOLS.get(c.limit_tool).copied().unwrap_or("inside"), "open": open});
+    if sketches.is_empty() {
+        limit["faces"] = json!(faces);
+        return Ok(Some(limit));
+    }
+    if !faces.is_empty() || sketches.len() > 1 || (!profiles.is_empty() && !curves.is_empty()) {
+        return Err(tr!(app, "manufacture.limit_one_source").to_owned());
+    }
+    limit["sketch"] = json!(sketches[0]);
+    if curves.is_empty() {
+        profiles.sort_unstable();
+        profiles.dedup();
+        limit["profiles"] = json!(profiles);
+    } else {
+        curves.sort();
+        curves.dedup();
+        limit["profiles"] = json!([{"curves": curves}]);
+    }
+    Ok(Some(limit))
 }
 
 /// The tool's place at the limit, once faces of the limit are picked.
@@ -2111,11 +2184,8 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         params["angle"] = json!(angle(&c.chamfer.angle));
         params["side"] = json!(if c.side == 1 { "inside" } else { "outside" });
     }
-    let limit_faces = picked(inputs, limit_at(inputs));
-    if !limit_faces.is_empty() {
-        let faces: Vec<Value> = limit_faces.into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
-        let open: Vec<Value> = picked_edges(inputs, limit_at(inputs) + 1).into_iter().map(|(body, at)| json!({"body": body, "at": at})).collect();
-        params["limit"] = json!({"faces": faces, "tool": LIMIT_TOOLS.get(c.limit_tool).copied().unwrap_or("inside"), "open": open});
+    if let Some(limit) = limit_params(app, c, inputs)? {
+        params["limit"] = limit;
     }
     if let Some(orientation) = orient::params(app, c, inputs)? {
         params["orientation"] = orientation;
