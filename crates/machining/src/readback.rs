@@ -130,7 +130,14 @@ pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> 
     // With the controller compensating, both paths are the programmed part contour, so the
     // geometry check stays meaningful; the switching itself is checked here: the written
     // G41/G42/G40 must be the planned ones, in the same places in the sequence of moves.
-    if !same_marks(&compensation_marks(&written), &compensation_marks(&planned), allowed) {
+    let mut planned_marks = compensation_marks(&planned);
+    // A post that always writes the same offset number (D1) is held against that number, not the tool's.
+    if let Some(d) = post.comp_offset {
+        for mark in planned_marks.iter_mut().filter(|m| m.0 != CompMode::Off) {
+            mark.1 = d;
+        }
+    }
+    if !same_marks(&compensation_marks(&written), &planned_marks, allowed) {
         max_deviation = reach;
     }
     if !tilts_match(program, post, &marks) {

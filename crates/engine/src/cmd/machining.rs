@@ -4161,6 +4161,39 @@ mod tests {
         }
     }
 
+    /// Test.sc: the contour round two pins of tool 5 with the control compensating, written by the Sinumerik post and read back.
+    /// The post writes D1 by default (`dMode: one`), or the tool's number (`dMode: tool`): the read-back must hold it to what the post writes.
+    #[test]
+    fn a_compensated_contour_of_tool_5_is_written_by_the_sinumerik_post_and_read_back() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 40, "width": 30, "height": 5, "body_name": "Plate"}));
+        for x in [10, 30] {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"diameter": 10, "height": 10, "base": [x, 15, 5], "axis": "Z", "operation": "join", "targets": ["Plate"]}),
+            );
+        }
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 5, "diameter": 10, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 5}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top"}));
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Top", "name": "Pins", "tool": 5, "body": "Plate", "edges": [[15, 15, 5], [35, 15, 5]], "side": "auto", "compensation": "control",
+                   "clearance": 25, "retract": 17, "top": 15, "bottom": 5, "stepdown": 5, "lead_in": "arc", "lead_in_size": 5.1}),
+        );
+        for (properties, wanted) in [(json!({}), "D1"), (json!({"dMode": "one"}), "D1"), (json!({"dMode": "tool"}), "D5")] {
+            let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d", "properties": properties}));
+            assert!(posted["readback"]["within"].as_bool().unwrap(), "{properties}: {posted}");
+            let code = posted["code"].as_str().unwrap();
+            assert!(code.contains(&format!("G42 {wanted}")), "{properties}: {code}");
+        }
+    }
+
     #[test]
     fn a_limit_works_with_compensation_in_the_control() {
         let mut s = Session::default();

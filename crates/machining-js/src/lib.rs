@@ -256,6 +256,11 @@ impl JsPost {
                 .unwrap_or(true);
             post.lathe = Some(LathePost { diameter, feed_decimals: self.info.feed_decimals, ..LathePost::fanuc() });
         }
+        // A post whose property `dMode` is "one" writes D1 after G41/G42 for every tool.
+        let d_mode = properties.get("dMode").or_else(|| self.info.properties.get("dMode")).and_then(Value::as_str);
+        if d_mode == Some("one") {
+            post.comp_offset = Some(1);
+        }
         if self.info.orientation_event {
             post.rotary = Some(RotaryPost { angle_words: self.info.angle_words, ..RotaryPost::rs274() });
         }

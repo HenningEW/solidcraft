@@ -102,6 +102,10 @@ pub struct Post {
     /// asks for it is refused by a post without.
     #[serde(default = "yes")]
     pub cutter_compensation: bool,
+    /// The offset number the post writes after `G41`/`G42` whatever the planned tool: `Some(1)` for a post that always
+    /// selects the cutting edge D1. `None`: the tool's number, as planned. The read-back compares with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp_offset: Option<u32>,
     /// How a lathe is written: `Some` for a post that writes turning programs (their operations
     /// carry [`crate::LatheSpindle`]), `None` for a milling post, which refuses them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -342,6 +346,7 @@ impl Post {
             two_digit_codes: false,
             dwell: default_dwell(),
             cutter_compensation: true,
+            comp_offset: None,
             lathe: None,
             rotary: None,
         }
