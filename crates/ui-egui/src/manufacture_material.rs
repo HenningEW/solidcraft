@@ -1439,9 +1439,9 @@ mod tests {
             } else if q.n[2] > 0.5 && q.ns != [q.n; 4] {
                 for c in q.p {
                     let key = ((f64::from(c[0]) * 1000.0).round() as i64, (f64::from(c[1]) * 1000.0).round() as i64);
-                    // Only the groove's floor (within 1 mm of its centre line, y = 10): at its steep flanks a corner may touch a
+                    // Only the groove's floor (within 1 mm of its centre line, y = 10, x = 6..14): at its steep flanks and ends a corner may touch a
                     // wall, where the columns keep their own heights.
-                    if (c[1] - 10.0).abs() > 1.0 {
+                    if (c[1] - 10.0).abs() > 1.0 || !(6.0..=14.0).contains(&c[0]) {
                         continue;
                     }
                     let at = *corners.entry(key).or_insert(c[2]);
