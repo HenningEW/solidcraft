@@ -174,14 +174,14 @@ pub fn rough(
 }
 
 /// The last word on every rapid below the retract height, with a material model of its own: the stock as it was before the
-/// operation, cut with a cutter 0.4 mm smaller (a cell is gone only where the cutter safely covered it, so ridges between
-/// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter and its margin (0.1 mm), plus
+/// operation, cut with a cutter 0.2 mm smaller (a cell is gone only where the cutter safely covered it, so ridges between
+/// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter (its disc 0.05 mm smaller), plus
 /// half a millimetre over what stands; the rest goes at the cutting feed. A rapid across below the retract height that
 /// meets material goes at the cutting feed. Returns the path and the ways down that stay rapid (x, y, z).
 fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut) -> Result<(Toolpath, Vec<(f64, f64, f64)>)> {
     let mut small = tool.clone();
-    small.diameter = (tool.diameter - 0.4).max(0.1);
-    let reach = tool.radius() + 0.1;
+    small.diameter = (tool.diameter - 0.2).max(0.1);
+    let reach = tool.radius() - 0.05;
     let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
     let mut cleared = Vec::new();
     let mut pos: Option<Vec3> = None;
