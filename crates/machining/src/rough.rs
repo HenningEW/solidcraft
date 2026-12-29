@@ -862,9 +862,9 @@ fn trim(
             clear_along(&mut left, start, &path.moves[k], z, r);
         }
     }
-    // What a way at depth costs against a lift (minutes): up, over and down at rapid, and the last millimetre at the plunge feed.
+    // What a way at depth costs against a lift (minutes): up at rapid, down at the link feed, and the last millimetre at the plunge feed.
     let rise = h.retract - z;
-    let lift = 2.0 * rise / rapid + rise.min(1.0) / cut.feeds.plunge;
+    let lift = rise / rapid + (rise - 1.0).max(0.0) / link + rise.min(1.0) / cut.feeds.plunge;
     // From `stay` 0 (never) over 0.5 (equal time) to 1 (always, whatever the length): how much longer a way at depth may take.
     let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
     // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
@@ -908,11 +908,12 @@ fn trim(
                     Some(_) => {}
                 }
                 out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
-                // Down in the air: nothing stands under the cutter there, so at rapid to a millimetre above the depth
-                // (where something might stand, at the cutting feed as before).
+                // Down in the air: the safety check allows no rapid below the retract height, so the way down is a feed:
+                // the link feed where nothing stands under the cutter, else the cutting feed as before.
                 if start.z + 1.0 < h.retract {
                     let down = Vec3::new(start.x, start.y, start.z + 1.0);
-                    out.push(if seen.touches(to, 0.98 * r) { Move::Feed { to: down, feed: cut.feeds.cut } } else { Move::Rapid { to: down } });
+                    let feed = if seen.touches(to, 0.98 * r) { cut.feeds.cut } else { link };
+                    out.push(Move::Feed { to: down, feed });
                 }
                 if start.z < h.retract {
                     out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
@@ -1516,7 +1517,7 @@ mod tests {
 
     /// Two pins on a plate (like a plate with two studs in a block of stock): between the islands and around them the cutter
     /// never runs on at the feed over ground that is cleared already, however the loops come round: a way longer than
-    /// `link_distance` is a lift, and the way down in the air is at rapid.
+    /// `link_distance` is a lift, and the way down in the air is at the link feed (a rapid below the retract height is not allowed).
     #[test]
     fn nothing_is_fed_over_cleared_ground_between_the_islands() {
         let outline = rect(0.0, 0.0, 80.0, 50.0);
@@ -1554,6 +1555,32 @@ mod tests {
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
         assert!(rapids > 0);
+    }
+
+    /// Test.sc: a plate 45x20x5 with two pins (diameter 10 and 8, up to 15) in a block of 50x25 from z -4 to 16, cutter 10,
+    /// stay_down 0.8, link_distance 1: the whole plan passes the safety check (`rough` runs it on its result).
+    #[test]
+    fn the_plate_with_two_pins_passes_the_safety_check() {
+        let outline = rect(-2.5, -2.5, 47.5, 22.5);
+        let plate = rect(0.0, 0.0, 45.0, 20.0);
+        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true };
+        let mid =
+            RoughLevel { z: 5.0, above: 15.0, pockets: vec![], parts: vec![plate.clone(), disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true };
+        let low = RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![plate], open: true };
+        let heights = Heights { clearance: 26.0, retract: 18.0, top: 16.0, bottom: 0.0 };
+        let one = Cut { heights, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown: 20.0, link: Default::default() };
+        let params = ClearParams {
+            stay_down: 0.8,
+            link_distance: Some(1.0),
+            max_feed: Some(2000.0),
+            rapid: Some(2000.0),
+            link_feed: Some(5000.0),
+            ..Default::default()
+        };
+        let mut field = Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
+        let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
+        assert!(!made.path.moves.is_empty());
+        crate::check::verify(&made.path, &heights).unwrap();
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
