@@ -847,6 +847,19 @@ fn trim(
         if !keep[i] {
             continue;
         }
+        // A move that is no cut and finds no material left under the cutter (a second pass along a wall, a loop over cleared
+        // ground) is not driven: the way to the next cut is made as a link or a lift.
+        if !cuts[i]
+            && level(i)
+            && let (Some(a), Some(b)) = (starts[i], path.moves[i].target())
+        {
+            let (a, b) = (Vec2::new(a.x, a.y), Vec2::new(b.x, b.y));
+            let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 2000.0) as usize;
+            if (0..=steps).all(|k| !left.touches(a.lerp(b, k as f64 / steps as f64), r)) {
+                keep[i] = false;
+                continue;
+            }
+        }
         let mut first = i;
         if level(i) && (i == 0 || !keep[i - 1]) {
             while first > 0
@@ -1567,10 +1580,11 @@ mod tests {
         println!("longest idle feed {longest:.1} mm (ends at {at_longest:?}), {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
-        // The loops around an island come once or twice at the wall (a light pass takes what the steps left), not
-        // thirty times: the two islands' loops at the cutter's distance are 2 * (30 + 40) * 2 = 280 mm long, three passes each.
+        // One light pass along each wall takes what the steps left; a second pass finds nothing and is not driven. The loop
+        // at the cutter's distance round an island of 20 x 30 is 2 * (20 + 30) + 2 * pi * 5 = 131 mm, two islands 262 mm,
+        // and 60 mm of margin for the ends of the pieces.
         println!("{along_walls:.0} mm of idle feed along the walls");
-        assert!(along_walls <= 3.0 * 280.0, "{along_walls:.0} mm of idle feed along the walls");
+        assert!(along_walls <= 262.0 + 60.0, "{along_walls:.0} mm of idle feed along the walls");
         assert!(rapids > 0);
     }
 
