@@ -811,7 +811,9 @@ fn trim(
         if let Some(l) = last
             && i > l + 1
             && (l + 1..i).all(level)
-            && lengths[l + 1..i].iter().sum::<f64>() <= near
+            && (lengths[l + 1..i].iter().sum::<f64>() <= near
+                // A stretch that still takes some material (below the grain of a cut) is cut as the path has it.
+                || (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r)
         {
             keep[l + 1..i].fill(true);
         }
@@ -875,7 +877,9 @@ fn trim(
         let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 4000.0) as usize;
         (0..=steps).all(|k| {
             let q = a.lerp(b, k as f64 / steps as f64);
-            (k == 0 || k == steps || free(q)) && !seen.touches(q, 0.98 * r)
+            // The path itself starts and ends where it cuts: only what lies between must be clear of material.
+            let ends = q.dist(a).min(q.dist(b)) < 0.6 * r;
+            (k == 0 || k == steps || free(q)) && (ends || !seen.touches(q, 0.98 * r))
         })
     };
     let mut seen = stock.clone();
@@ -1532,7 +1536,9 @@ mod tests {
         assert!(made.tight.is_empty() && made.dives == 0 && made.missed == 0.0);
         // Follow the path through the stock: where no material stands under a feed move at depth, it is idle.
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
-        let (mut run, mut longest, mut rapids) = (0.0_f64, 0.0_f64, 0);
+        let (mut run, mut longest, mut rapids, mut at_longest) = (0.0_f64, 0.0_f64, 0, Vec3::new(0.0, 0.0, 0.0));
+        // Idle feed along a wall (a part stands within 0.2 mm beyond the cutter) is a light clean-up pass, counted apart.
+        let mut along_walls = 0.0_f64;
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
@@ -1540,9 +1546,16 @@ mod tests {
                 if level {
                     let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
                     let steps = if matches!(m, Move::Feed { .. }) { (a.dist(b) / 0.5).ceil().max(1.0) as usize } else { 1 };
-                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.5) <= to.z + 0.01);
-                    run = if idle { run + a.dist(b) } else { 0.0 };
-                    longest = longest.max(run);
+                    let at = |k: usize| a.lerp(b, k as f64 / steps as f64);
+                    let idle = (1..=steps).all(|k| walk.highest(at(k), 4.98) <= to.z + 0.01);
+                    let wall = (1..=steps).any(|k| walk.highest(at(k), 5.2) > to.z + 0.01);
+                    if idle && wall {
+                        along_walls += a.dist(b);
+                    }
+                    run = if idle && !wall { run + a.dist(b) } else { 0.0 };
+                    if run > longest {
+                        (longest, at_longest) = (run, to);
+                    }
                 } else {
                     rapids += usize::from(matches!(m, Move::Rapid { .. }));
                     run = 0.0;
@@ -1551,9 +1564,13 @@ mod tests {
             }
             pos = Some(to);
         }
-        println!("longest idle feed {longest:.1} mm, {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
+        println!("longest idle feed {longest:.1} mm (ends at {at_longest:?}), {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
         // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
         assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
+        // The loops around an island come once or twice at the wall (a light pass takes what the steps left), not
+        // thirty times: the two islands' loops at the cutter's distance are 2 * (30 + 40) * 2 = 280 mm long, three passes each.
+        println!("{along_walls:.0} mm of idle feed along the walls");
+        assert!(along_walls <= 3.0 * 280.0, "{along_walls:.0} mm of idle feed along the walls");
         assert!(rapids > 0);
     }
 
