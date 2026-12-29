@@ -165,12 +165,31 @@ pub fn rough(
     }
     if !out.path.moves.is_empty() {
         // Links over clear ground go as a level rapid a millimetre above the depth (proved clear when they are written).
-        let (path, cleared) = guard(std::mem::take(&mut out.path), before, tool, &heights, cut)?;
+        let (path, cleared) = guard(std::mem::take(&mut out.path), before.clone(), tool, &heights, cut, slowest)?;
         out.path = path;
         out.cleared = cleared;
+        // What is left of ways straight down into material faster than the entry allows, counted on the final path.
+        let mut again = before;
+        out.dives = dives(&out.path, &mut again, tool, slowest)?;
         crate::check::verify_proven(&out.path, &heights, true, &out.cleared)?;
     }
     Ok(out)
+}
+
+/// A way down at `feed` that meets material goes through the material at the entry's feed: down to half a millimetre
+/// over what stands at the old feed, the rest at `slowest`.
+fn slow_down(model: &Field, out: &mut Vec<Move>, from: Vec3, to: Vec3, feed: f64, slowest: f64, r: f64) {
+    let steep = from.dist(to) < 1.01 * (from.z - to.z);
+    let stands = model.highest(Vec2::new(to.x, to.y), 0.95 * r);
+    if steep && feed > slowest * 1.001 && stands.is_finite() && stands > to.z + 0.01 {
+        let stop = (stands + 0.3).clamp(to.z, from.z);
+        if stop < from.z - 1e-9 && stop > to.z + 1e-9 {
+            out.push(Move::Feed { to: from.lerp(to, (from.z - stop) / (from.z - to.z)), feed });
+        }
+        out.push(Move::Feed { to, feed: slowest });
+    } else {
+        out.push(Move::Feed { to, feed });
+    }
 }
 
 /// The last word on every rapid below the retract height, with a material model of its own: the stock as it was before the
@@ -178,7 +197,7 @@ pub fn rough(
 /// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter (its disc 0.05 mm smaller), plus
 /// half a millimetre over what stands; the rest goes at the cutting feed. A rapid across below the retract height that
 /// meets material goes at the cutting feed. Returns the path and the ways down that stay rapid (x, y, z).
-fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut) -> Result<(Toolpath, Vec<(f64, f64, f64)>)> {
+fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, slowest: f64) -> Result<(Toolpath, Vec<(f64, f64, f64)>)> {
     let mut small = tool.clone();
     small.diameter = (tool.diameter - 0.2).max(0.1);
     let reach = tool.radius() - 0.05;
@@ -205,7 +224,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut) 
                         out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
                     }
                     if stop > to.z + 1e-9 {
-                        out.push(Move::Feed { to, feed: cut.feeds.cut });
+                        slow_down(&model, &mut out, Vec3::new(to.x, to.y, stop), to, cut.feeds.cut, slowest, tool.radius());
                     }
                     true
                 } else if vertical {
@@ -230,8 +249,14 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut) 
                     out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
                 }
                 if stop > to.z + 1e-9 {
+                    slow_down(&model, &mut out, Vec3::new(to.x, to.y, stop), to, feed, slowest, tool.radius());
+                } else {
                     out.push(Move::Feed { to, feed });
                 }
+                true
+            }
+            Move::Feed { feed, .. } if down => {
+                slow_down(&model, &mut out, from, to, feed, slowest, tool.radius());
                 true
             }
             _ => false,
@@ -1742,6 +1767,7 @@ mod tests {
         let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
         assert!(!made.path.moves.is_empty());
         crate::check::verify_proven(&made.path, &heights, true, &made.cleared).unwrap();
+        assert_eq!(made.dives, 0, "no way down into material faster than the entry allows");
         // Share of the feed that cuts nothing: no material above the move's depth within the cutter (radius 4.98).
         let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
