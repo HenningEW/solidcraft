@@ -2407,8 +2407,38 @@ fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> 
     built.path = chip_feed(s, setup, op, std::mem::take(&mut built.path), &mut warnings);
     built.path = section_feeds(s, setup, op, std::mem::take(&mut built.path), &mut warnings)?;
     warnings.extend(slot_warning(s, setup, op, &built.path));
+    warnings.extend(machine_limit_warnings(s, setup, op, &built.path));
     built.warnings.extend(warnings);
     Ok(built)
+}
+
+/// A feed or spindle speed above what the setup's machine can do: said, not changed (the control limits it). Roughing works its
+/// own values out within the machine's limits and does not come here.
+fn machine_limit_warnings(s: &Session, setup: &CamSetup, op: &CamOperation, path: &solidcraft_machining::Toolpath) -> Vec<String> {
+    let limits = super::machining_rough::machine(setup).0;
+    let mut out = Vec::new();
+    // Tapping feeds the pitch times the speed: the spindle speed is what to look at.
+    let tapping = matches!(op, CamOperation::Drill { params, .. } if params.cycle == CamDrillCycle::Tap);
+    if let Some(max) = limits.max_feed.filter(|_| !tapping) {
+        let fastest = path
+            .moves
+            .iter()
+            .filter_map(|m| match *m {
+                solidcraft_machining::Move::Feed { feed, .. } | solidcraft_machining::Move::Arc { feed, .. } => Some(feed),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        if fastest > max * 1.0001 {
+            out.push(format!("feed {fastest:.0} mm/min is above the machine's maximum of {max:.0} mm/min: the control will limit it"));
+        }
+    }
+    if let (Some(max), Some(tool)) = (limits.max_rpm, s.doc.machining.tool(op.tool())) {
+        let rpm = op_spindle(op, tool);
+        if rpm > max * 1.0001 {
+            out.push(format!("spindle speed {rpm:.0} rev/min is above the machine's maximum of {max:.0} rev/min: the control will limit it"));
+        }
+    }
+    out
 }
 
 /// Cuts the operation's path off at its limit, if it has one. Drilling and hole chamfering filter their holes
@@ -4259,6 +4289,37 @@ mod tests {
         );
         let bar = run(&mut s, "machining.post", json!({"setup": "Bar", "post": "sinumerik-840d"}));
         assert!(bar["code"].as_str().unwrap().contains("\nWORKPIECE(,,\"\",\"CYLINDER\",112,20,0,0,30,30,20)\n"), "{bar}");
+    }
+
+    /// A feed or spindle speed above the machine's maximum is warned about (and left as it is); within them there is no warning.
+    #[test]
+    fn a_feed_or_speed_above_the_machines_maximum_is_warned_about() {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "machining.machines.save",
+            json!({"id": "limit-warning-mill", "name": "Limit Warning Mill", "max_spindle_rpm": 12000, "max_feed": 2000}),
+        );
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 1, "diameter": 6, "flute_length": 20, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200, "stepdown": 2}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Top", "machine": "limit-warning-mill"}));
+        let contour = |s: &mut Session, feed: f64, rpm: f64| {
+            run(
+                s,
+                "machining.op.contour",
+                json!({"setup": "Top", "name": "Rim", "tool": 1, "outer": [[0, 0], [40, 0], [40, 30], [0, 30]], "side": "outside", "bottom": -3, "stepdown": 3,
+                       "feed": feed, "spindle_rpm": rpm}),
+            )
+        };
+        let warned = |made: &Value, what: &str| made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains(what));
+        let over = contour(&mut s, 4583.7, 12732.0);
+        assert!(warned(&over, "feed 4584 mm/min is above the machine's maximum of 2000 mm/min"), "{over}");
+        assert!(warned(&over, "spindle speed 12732 rev/min is above the machine's maximum of 12000 rev/min"), "{over}");
+        let within = contour(&mut s, 600.0, 8000.0);
+        assert!(!warned(&within, "above the machine's maximum"), "{within}");
     }
 
     #[test]
