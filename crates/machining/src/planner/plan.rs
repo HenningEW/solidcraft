@@ -98,11 +98,21 @@ pub(crate) fn profile_level(
     Ok(output.ops)
 }
 
+/// How the clearing engine is tried on one depth level, in this order: the engine does not walk every pocket
+/// in both directions (a slot-like pocket, 2.7 to 3.4 times the tool diameter wide, at half the diameter
+/// stepover is walked counter-clockwise only as long as it survives the engine's own wrong-side check, while
+/// the clockwise walk of the same pocket gets through), so a level that fails is planned again as the mirror
+/// image of the pocket, walked the opposite way round (which is the same cut direction once the path is
+/// mirrored back), and then with a slightly smaller stepover (more overlap, never less).
+const CLEARING_TRIES: [(f64, bool); 4] = [(1.0, false), (1.0, true), (0.92, false), (0.92, true)];
+
 /// One depth level of clearing — pocket roughing with a finishing wall pass
 /// when `finishing`, adaptive clearing when not: regions split around
 /// narrow passages, ordered, entered and linked by the engine's clearing
 /// planner, in the requested cut direction. `ramp_angle` (radians) caps
 /// how steeply the entries and the finishing pass descend into material.
+/// Returns the planner's commands and whether they are in the mirror image of the
+/// region (Y negated, see [`CLEARING_TRIES`]), which [`translate::append`] takes back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn clearing_level(
     boundary: &[raygeo::geo::types::Point],
@@ -115,7 +125,53 @@ pub(crate) fn clearing_level(
     direction: CutDirection,
     cut: &crate::params::Cut,
     z: f64,
-) -> Result<Ops> {
+) -> Result<(Ops, bool)> {
+    let mirror_all = |polygon: &[raygeo::geo::types::Point]| -> Vec<raygeo::geo::types::Point> {
+        // Mirrored in Y; the vertices reversed so the winding stays the one the engine was given.
+        polygon.iter().rev().map(|p| raygeo::geo::types::Point::new(p.x, -p.y)).collect()
+    };
+    let mirrored_boundary = mirror_all(boundary);
+    let mirrored_islands: Vec<Vec<raygeo::geo::types::Point>> = islands.iter().map(|i| mirror_all(i)).collect();
+    let mut first: Option<CamError> = None;
+    for (factor, mirrored) in CLEARING_TRIES {
+        let (b, i, d) = if mirrored {
+            let flipped = match direction {
+                CutDirection::Ccw => CutDirection::Cw,
+                CutDirection::Cw => CutDirection::Ccw,
+            };
+            (&mirrored_boundary[..], &mirrored_islands[..], flipped)
+        } else {
+            (boundary, islands, direction)
+        };
+        match clearing_attempt(b, i, size, tool, step_over * factor, ramp_angle, finishing, d, cut, z) {
+            Ok(ops) => return Ok((ops, mirrored)),
+            // A cancelled run is not tried again.
+            Err(Attempt::Cancelled(e)) => return Err(e),
+            Err(Attempt::Failed(e)) => first = first.or(Some(e)),
+        }
+    }
+    Err(first.unwrap_or_else(|| CamError::Invalid("the clearing engine failed".into())))
+}
+
+/// Why one try of the clearing engine ended without a path.
+enum Attempt {
+    Cancelled(CamError),
+    Failed(CamError),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clearing_attempt(
+    boundary: &[raygeo::geo::types::Point],
+    islands: &[Vec<raygeo::geo::types::Point>],
+    size: (f64, f64),
+    tool: &Tool,
+    step_over: f64,
+    ramp_angle: f64,
+    finishing: bool,
+    direction: CutDirection,
+    cut: &crate::params::Cut,
+    z: f64,
+) -> std::result::Result<Ops, Attempt> {
     let part = Part::from_polygons(&raygeo::geo::types::Polygon::from(boundary.to_vec()), islands, size);
     // The tuning scales are the constructor's (a fifth-of-a-radius step
     // length and safe margin, a third-of-a-radius plunge pitch, the
@@ -130,13 +186,16 @@ pub(crate) fn clearing_level(
     options.travel_mode = TravelMode::SafeZ;
     options.feed_rate = Some(cut.feeds.cut);
     options.plunge_feed = Some(cut.feeds.plunge);
-    let plan = plan_clearing(&part, "", &options).map_err(|e| engine_failed("clearing planner", e))?;
+    let plan = plan_clearing(&part, "", &options).map_err(|e| match e {
+        RaygeoError::Cancelled => Attempt::Cancelled(engine_failed("clearing planner", "it was cancelled")),
+        other => Attempt::Failed(engine_failed("clearing planner", other)),
+    })?;
     if plan.steps.is_empty() {
         return Ok(Ops::new());
     }
     let output = run_plan(&plan, &part).map_err(|e| match e {
-        RaygeoError::Cancelled => engine_failed("clearing engine", "it was cancelled"),
-        other => engine_failed("clearing engine", other),
+        RaygeoError::Cancelled => Attempt::Cancelled(engine_failed("clearing engine", "it was cancelled")),
+        other => Attempt::Failed(engine_failed("clearing engine", other)),
     })?;
     Ok(output.ops)
 }
@@ -234,7 +293,7 @@ pub(crate) fn contour_region(
                             Err(e) => return Err(e),
                         };
                         let (mut chunk, mut at) = (Vec::new(), None);
-                        translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
+                        translate::append(&ops, cut, &mut chunk, &mut at, &clamp, false)?;
                         let mut runs = split_runs(&chunk);
                         if !last {
                             let planned = runs.len();
@@ -256,10 +315,10 @@ pub(crate) fn contour_region(
                 }
                 let ops = profile_level(&geometry, kind, plan_tool, wall_margin, stock, params.ramp_angle, params.tolerance, direction, cut, z)?;
                 if !leads_on {
-                    translate::append(&ops, cut, moves, pos, &clamp)?;
+                    translate::append(&ops, cut, moves, pos, &clamp, false)?;
                 } else {
                     let (mut chunk, mut at) = (Vec::new(), None);
-                    translate::append(&ops, cut, &mut chunk, &mut at, &clamp)?;
+                    translate::append(&ops, cut, &mut chunk, &mut at, &clamp, false)?;
                     for (start, run) in split_runs(&chunk) {
                         let closed = run.last().and_then(Move::target).is_some_and(|e| (e.x - start.x).det_hypot(e.y - start.y) < 1e-3);
                         let left = tool_side(start, &run, &tool_score, params.climb)?;
@@ -330,8 +389,8 @@ pub(crate) fn clearing_region(
         return invalid("the tool does not fit the pocket");
     }
     for z in cut.levels()? {
-        let ops = clearing_level(&boundary, &islands, size, tool, stepover, ramp_angle, finishing, direction, cut, z)?;
-        translate::append(&ops, cut, moves, pos, clamp)?;
+        let (ops, mirrored) = clearing_level(&boundary, &islands, size, tool, stepover, ramp_angle, finishing, direction, cut, z)?;
+        translate::append(&ops, cut, moves, pos, clamp, mirrored)?;
         check_limit(moves)?;
     }
     Ok(())

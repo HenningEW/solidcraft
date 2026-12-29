@@ -1017,6 +1017,55 @@ fn conventional_clearing_walks_pockets_and_islands() {
     assert!(conventional_island.stats().cut_length >= climb_island.stats().cut_length * 0.9, "conventional covers the floor like climb");
 }
 
+/// A rectangular pocket 30 x 16 mm (outer at (5, 12)) with a 6 mm cutter: 2.67 diameters wide, so the clearing
+/// engine's counter-clockwise walk breaks off at several stepovers ("sustained wrong-side cutting", "resume
+/// point not found") that its clockwise walk survives. The level is planned again as the mirror image, walked
+/// the other way round, which is the same cut direction once the path is mirrored back.
+///
+/// Derived from the geometry, not from a recorded path: the tool centre stays in the pocket shrunk by the
+/// radius, [8, 32] x [15, 25]; every point of it lies within a radius of a pass (so the floor is cleared up
+/// to the walls); and the wall pass on the floor runs the way the cut direction says (the wall on the left of
+/// the travel for climb milling in a pocket: counter-clockwise, so along +X on the bottom wall at Y 15).
+#[test]
+fn a_slot_like_pocket_is_cleared_at_every_stepover_in_both_directions() {
+    let regions = [rect(5.0, 12.0, 35.0, 28.0)];
+    let tool = tool(6.0);
+    let c = cut(0.0, -5.0, 2.5);
+    // 10 % to 90 % of the diameter, and the 3.0 mm (50 %) that broke off.
+    for stepover in [0.6, 1.2, 1.8, 2.4, 3.0, 3.6, 4.2, 4.8, 5.4] {
+        for climb in [true, false] {
+            let params = PocketParams { stepover, climb, stock_to_leave: 0.0, tolerance: 0.01, ramp_angle: 0.0, stock_to_leave_axial: 0.0 };
+            let path = pocket(&regions, &tool, &params, &c).unwrap_or_else(|e| panic!("stepover {stepover}, climb {climb}: {e}"));
+            assert_eq!(path.stats().lowest_z, Some(-5.0), "stepover {stepover}, climb {climb}");
+            for p in cutting_points(&path, 0.0) {
+                assert!(
+                    p.x >= 8.0 - 1e-6 && p.x <= 32.0 + 1e-6 && p.y >= 15.0 - 1e-6 && p.y <= 25.0 + 1e-6,
+                    "stepover {stepover}, climb {climb}: gouge at {p:?}"
+                );
+            }
+            for i in 0..=24 {
+                for j in 0..=10 {
+                    let q = v(8.0 + i as f64, 15.0 + j as f64);
+                    let d = dist_to_cuts(&path, -5.0 + 1e-6, q);
+                    assert!(d <= 3.0 + 0.01, "stepover {stepover}, climb {climb}: {q:?} is {d} from the nearest pass");
+                }
+            }
+            // The wall pass on the floor, along the bottom wall.
+            let pts = path.points(0.005);
+            let along: f64 = pts
+                .windows(2)
+                .filter(|w| w[1].1 && w[0].0.z < -5.0 + 1e-6 && w[1].0.z < -5.0 + 1e-6)
+                .filter(|w| (w[0].0.y - 15.0).abs() < 1e-4 && (w[1].0.y - 15.0).abs() < 1e-4)
+                .map(|w| w[1].0.x - w[0].0.x)
+                .sum();
+            assert!(
+                along * if climb { 1.0 } else { -1.0 } > 10.0,
+                "stepover {stepover}, climb {climb}: the bottom wall is walked {along} mm along +X"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_circle_wall_comes_out_as_exact_arcs() {
     // The planner's exact offsetting degenerates on a full-circle arc (its

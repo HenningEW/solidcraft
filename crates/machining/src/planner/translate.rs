@@ -73,8 +73,11 @@ impl Clamp {
 /// Appends the planner's motion commands as moves, keeping the tool's
 /// position in `pos` across calls (one planner run per region and depth
 /// level feeds the same move list), and refusing a list beyond the move
-/// limit.
-pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Option<Vec3>, clamp: &Clamp) -> Result<()> {
+/// limit. `mirrored`: the planner worked on the mirror image of the region (Y negated, and walked the
+/// other way round): its moves are mirrored back here, before anything is checked or clamped, so
+/// the arcs turn the way the operation asked.
+pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Option<Vec3>, clamp: &Clamp, mirrored: bool) -> Result<()> {
+    let flip = |y: f64| if mirrored { -y } else { y };
     let mut feed = cut.feeds.cut;
     for node in ops.commands.iter() {
         match &node.category {
@@ -86,7 +89,7 @@ pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Opti
             OpCategory::State(_) | OpCategory::Marker(_) => {}
             OpCategory::Moving { end, cmd } => {
                 // The planner worked with the top of the cut at Z 0 (see `plan.rs`).
-                let mut to = Vec3::new(end.x, end.y, end.z + cut.heights.top);
+                let mut to = Vec3::new(end.x, flip(end.y), end.z + cut.heights.top);
                 if !to.is_finite() {
                     return Err(CamError::Unsafe("the clearing planner produced a move that is not a finite number".into()));
                 }
@@ -147,9 +150,11 @@ pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Opti
                         // The planner's arc centre is relative to the move's
                         // start (G-code I/J), like every other raygeo
                         // consumer treats it.
-                        let center = from_xy + Vec2::new(arc.center.x, arc.center.y);
+                        let center = from_xy + Vec2::new(arc.center.x, flip(arc.center.y));
+                        // Mirrored back, a clockwise arc turns counter-clockwise and the other way round.
+                        let ccw = arc.cw == mirrored;
                         let start = from_xy - center;
-                        let sweep = arc_sweep(from, to, center, !arc.cw);
+                        let sweep = arc_sweep(from, to, center, ccw);
                         // An arc that would cross a wall is flattened into clamped cuts.
                         let on_arc = |t: f64| center + Vec2::from_angle(start.angle() + sweep * t) * start.len();
                         let crossed = [0.25, 0.5, 0.75].iter().any(|t| !clamp.clear(on_arc(*t))) || !clamp.clear(to_xy);
@@ -171,17 +176,17 @@ pub(crate) fn append(ops: &Ops, cut: &Cut, moves: &mut Vec<Move>, pos: &mut Opti
                             for half in [0.0, std::f64::consts::PI] {
                                 let at = center + Vec2::from_angle(start.angle() + half) * start.len();
                                 let z = from.z + (to.z - from.z) * half / std::f64::consts::TAU;
-                                moves.push(Move::Arc { to: at.extend(z), center, ccw: !arc.cw, feed });
+                                moves.push(Move::Arc { to: at.extend(z), center, ccw, feed });
                             }
                             continue;
                         }
-                        let sweep = arc_sweep(from, to, center, !arc.cw);
+                        let sweep = arc_sweep(from, to, center, ccw);
                         if sweep.abs() > std::f64::consts::PI {
                             let mid = center + Vec2::from_angle(start.angle() + sweep * 0.5) * start.len();
                             let z_mid = from.z + (to.z - from.z) * 0.5;
-                            moves.push(Move::Arc { to: mid.extend(z_mid), center, ccw: !arc.cw, feed });
+                            moves.push(Move::Arc { to: mid.extend(z_mid), center, ccw, feed });
                         }
-                        moves.push(Move::Arc { to, center, ccw: !arc.cw, feed });
+                        moves.push(Move::Arc { to, center, ccw, feed });
                     }
                     // The clearing planner cuts lines and arcs; anything else would
                     // have to be linearized first and is refused rather than guessed.
