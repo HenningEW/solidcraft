@@ -1641,7 +1641,7 @@ mod tests {
         let mut field = Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
         assert!(!made.path.moves.is_empty());
-        crate::check::verify(&made.path, &heights).unwrap();
+        crate::check::verify_linked(&made.path, &heights, true).unwrap();
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
