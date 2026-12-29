@@ -1646,6 +1646,7 @@ mod tests {
         let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
         let (mut feed, mut idle, mut down, mut hops, mut lifts) = (0.0_f64, 0.0_f64, 0.0_f64, 0, 0);
+        let (mut at_walls, mut short) = (0.0_f64, 0.0_f64);
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
@@ -1660,6 +1661,12 @@ mod tests {
                     // goes down): counted apart.
                     if none && a.dist(b) > 1e-9 {
                         idle += len;
+                        if (1..=steps).any(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 5.2) > z_at(k) + 0.01) {
+                            at_walls += len;
+                        }
+                        if len < 6.0 {
+                            short += len;
+                        }
                     } else if none {
                         down += len;
                     }
