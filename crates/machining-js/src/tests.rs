@@ -1354,8 +1354,8 @@ fn the_840d_siemens_dialect_writes_header_tool_change_arcs_and_end() {
     let g17 = l.iter().position(|x| *x == "G17 G90 G71 G94 G40").unwrap_or_else(|| panic!("{text}"));
     assert_eq!(&l[g17 + 1..g17 + 4], ["G55", "; raw part unknown: no WORKPIECE", "; Contour: T1 D6 flat end mill"], "{text}");
     // Stop, tool offset cancelled (D0), machine zero in Z, then T M6 and the edge D1, speed, coolant on.
-    assert_eq!(&l[g17 + 3..g17 + 9], ["M5", "D0", "G53 G0 Z0", "T1 M6", "D1", "S12000 M3"], "{text}");
-    assert_eq!(l[g17 + 9], "M8");
+    assert_eq!(&l[g17 + 4..g17 + 10], ["M5", "D0", "G53 G0 Z0", "T1 M6", "D1", "S12000 M3"], "{text}");
+    assert_eq!(l[g17 + 10], "M8");
     let pocket = l.iter().position(|x| x.starts_with("; Pocket")).unwrap();
     assert_eq!(&l[pocket + 1..pocket + 8], ["M9", "M5", "D0", "G53 G0 Z0", "T2 M6", "D1", "S12000 M3"], "{text}");
     assert_eq!(&l[l.len() - 4..], ["M5", "D0", "G53 G0 Z0", "M30"], "{text}");
