@@ -11,6 +11,7 @@
 //! Undercuts of the part are not compared.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use cad_geom::det::DetMath;
@@ -27,6 +28,12 @@ const COLUMN_BYTES: usize = 64;
 const CHECKPOINT_BYTES: usize = 320 << 20;
 /// Most checkpoints (the untouched stock is the first).
 const MOST_CHECKPOINTS: usize = 64;
+/// The material mesh is made in tiles of this many columns a side, and only the tiles that changed are made anew. `false`: one
+/// piece, as before.
+const TILED_MESH: bool = true;
+const TILE: usize = 32;
+/// Fewest quads a tile may have (the budget of a tile is the mesh's share of it).
+const MIN_TILE_QUADS: usize = 1024;
 /// Most points one cut call handles; the report of a call lists only a few collisions.
 const CHUNK: usize = 400;
 /// Points the first run through the whole program does in one step of work.
@@ -429,6 +436,23 @@ pub(crate) enum Reply {
     Failed(String),
 }
 
+/// One piece of the material mesh: the faces of a tile, and what the grid around it looked like when they were made.
+#[derive(Clone)]
+struct Tile {
+    signature: u64,
+    quads: Arc<Vec<Quad>>,
+    truncated: bool,
+}
+
+/// The tiles of the last mesh, row by row (`None`: not made yet), for a grid of `shape` columns.
+#[derive(Default)]
+struct TileCache {
+    shape: (usize, usize),
+    tiles: Vec<Option<Tile>>,
+    /// Tiles made over the machine's life (what the tests count).
+    built: usize,
+}
+
 /// The simulation of a setup: a grid, the position it stands at, and checkpoints to go back to.
 pub(crate) struct Machine {
     plan: Arc<Plan>,
@@ -444,6 +468,8 @@ pub(crate) struct Machine {
     checkpoints: Vec<(usize, Dexels)>,
     spacing: usize,
     heights: Option<Heights>,
+    /// The pieces of the material mesh made so far.
+    tiles: TileCache,
     /// The tools the plan's operations cut with (`None` for one that has no usable shape).
     usable: Vec<bool>,
 }
@@ -470,6 +496,7 @@ impl Machine {
             spacing,
             heights,
             usable,
+            tiles: TileCache::default(),
         })
     }
 
@@ -523,10 +550,65 @@ impl Machine {
         self.restore(to);
         self.run(to);
         let part = part.min(PARTS - 1);
-        match self.partial(to, part) {
-            Some(grid) => self.mesh_of(&grid, part),
-            None => self.mesh_of(&self.grid, part),
+        let mut cache = std::mem::take(&mut self.tiles);
+        let mesh = match self.partial(to, part) {
+            Some(grid) => self.mesh_of(&grid, part, &mut cache),
+            None => self.mesh_of(&self.grid, part, &mut cache),
+        };
+        self.tiles = cache;
+        mesh
+    }
+
+    /// The surface of the material of `grid` as the window shows it, put together from the tiles of `cache`: a tile is made anew only
+    /// when the columns it depends on are not as they were when it was made. [`TILED_MESH`] off makes it in one piece instead.
+    fn mesh_of(&self, grid: &Dexels, part: u8, cache: &mut TileCache) -> MaterialMesh {
+        let (nx, ny) = grid.size();
+        if !TILED_MESH {
+            return self.mesh_whole(grid, part);
         }
+        let (tx, ty) = (nx.div_ceil(TILE), ny.div_ceil(TILE));
+        if cache.shape != (nx, ny) {
+            *cache = TileCache { shape: (nx, ny), tiles: vec![None; tx * ty], built: 0 };
+        }
+        let budget = (MOST_QUADS / (tx * ty).max(1)).max(MIN_TILE_QUADS);
+        let range = |i: usize, n: usize| i * TILE..((i + 1) * TILE).min(n);
+        // The columns a tile's faces depend on: its own and one more around them.
+        let around = |r: Range<usize>, n: usize| r.start.saturating_sub(1)..(r.end + 1).min(n);
+        let mut sigs = Vec::with_capacity(tx * ty);
+        for j in 0..ty {
+            for i in 0..tx {
+                sigs.push(grid.region_signature(around(range(i, nx), nx), around(range(j, ny), ny)));
+            }
+        }
+        let dirty = |cache: &TileCache, k: usize| cache.tiles.get(k).and_then(|t| t.as_ref()).is_none_or(|t| t.signature != sigs[k]);
+        if (0..tx * ty).any(|k| dirty(&*cache, k)) {
+            let tops = grid.column_tops();
+            for k in 0..tx * ty {
+                if dirty(&*cache, k) {
+                    let (quads, truncated) = self.tile_quads(grid, &tops, range(k % tx, nx), range(k / tx, ny), budget);
+                    cache.tiles[k] = Some(Tile { signature: sigs[k], quads: Arc::new(quads), truncated });
+                    cache.built += 1;
+                }
+            }
+        }
+        let mut quads = Vec::new();
+        let mut truncated = false;
+        for tile in cache.tiles.iter().flatten() {
+            truncated |= tile.truncated;
+            if quads.len() + tile.quads.len() > MOST_QUADS {
+                truncated = true;
+                break;
+            }
+            quads.extend_from_slice(&tile.quads);
+        }
+        MaterialMesh { at: self.at, part, quads, truncated }
+    }
+
+    /// The same surface in one piece, without a cache: what the window showed before the tiles, and the reference of the tests.
+    fn mesh_whole(&self, grid: &Dexels, part: u8) -> MaterialMesh {
+        let (nx, ny) = grid.size();
+        let (quads, truncated) = self.tile_quads(grid, &grid.column_tops(), 0..nx, 0..ny, MOST_QUADS);
+        MaterialMesh { at: self.at, part, quads, truncated }
     }
 
     /// A copy of the grid with `part` [`PARTS`]ths of the move into the point at `to` cut on top of it.
@@ -632,9 +714,11 @@ impl Machine {
         }
     }
 
-    /// The surface of the material now, in model coordinates, its tops coloured against the part.
-    fn mesh_of(&self, grid: &Dexels, part: u8) -> MaterialMesh {
-        let surface = grid.surface_mesh_clipped(MOST_QUADS);
+    /// The surface of the columns `xs` × `ys` of `grid` in model coordinates, its tops coloured against the part: at most `budget`
+    /// quads, and whether it stopped there. `tops` are the column tops of the whole grid ([`Dexels::column_tops`]). What comes out
+    /// depends on these columns and the one around them (the corners' normals and heights look at the next column).
+    fn tile_quads(&self, grid: &Dexels, tops: &[Option<f64>], xs: Range<usize>, ys: Range<usize>, budget: usize) -> (Vec<Quad>, bool) {
+        let surface = grid.surface_mesh_region(xs, ys, budget);
         let frame = self.plan.frame;
         let (min, max) = self.plan.stock;
         let cell = grid.cell();
@@ -651,7 +735,6 @@ impl Machine {
         let jump = WALL_CELLS * cell;
         // The tops of all columns once: the normals and heights at the corners ask for each column several times over.
         let (nx, ny) = grid.size();
-        let tops = grid.column_tops();
         let top = |ix: isize, iy: isize| -> Option<f64> {
             if ix < 0 || iy < 0 || ix as usize >= nx || iy as usize >= ny {
                 return None;
@@ -664,7 +747,7 @@ impl Machine {
             let n = normals[0];
             let work: [[f64; 3]; 4] = std::array::from_fn(|i| corners[i].map(f64::from));
             // Faces are split where the surface is sloped, as far as the budget of the mesh allows.
-            let split = quads.len() < MOST_QUADS;
+            let split = quads.len() < budget;
             let place = |q: [[f64; 3]; 4], n: [f32; 3], ns: [[f32; 3]; 4], class: Class, quads: &mut Vec<Quad>| {
                 quads.push(Quad { p: q.map(|p| model(p, n)), n: frame.dir_to_model(n), ns: ns.map(|v| frame.dir_to_model(v)), class });
             };
@@ -742,7 +825,7 @@ impl Machine {
                 place(work, n, [n; 4], Class::Stock, &mut quads);
             }
         }
-        MaterialMesh { at: self.at, part, quads, truncated: surface.truncated }
+        (quads, surface.truncated)
     }
 }
 
@@ -1510,6 +1593,20 @@ mod tests {
         pts
     }
 
+    /// The plan of [`bench_points`] with the stock 50 x 25 x 20 and the part `model`.
+    fn bench_plan(cell: f64, model: Vec<[[f64; 3]; 3]>) -> Arc<Plan> {
+        let points = bench_points();
+        let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let marks = (0..points.len()).collect();
+        Arc::new(Plan {
+            frame,
+            stock: ([0.0; 3], [50.0, 25.0, 20.0]),
+            cell,
+            ops: vec![PlanOp { tool: tool(10.0), points, marks, axis: [0.0, 0.0, 1.0] }],
+            model,
+        })
+    }
+
     /// Timing of the simulation at a cell width (run with `--ignored --nocapture`): the run through the program, the mesh, a jump and
     /// scrubbing, a part of a move.
     #[test]
@@ -1517,16 +1614,7 @@ mod tests {
     fn manufacture_material_bench_cell_costs() {
         use std::time::Instant;
         for cell in [0.25, 0.1] {
-            let points = bench_points();
-            let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
-            let marks = (0..points.len()).collect();
-            let plan = Arc::new(Plan {
-                frame,
-                stock: ([0.0; 3], [50.0, 25.0, 20.0]),
-                cell,
-                ops: vec![PlanOp { tool: tool(10.0), points, marks, axis: [0.0, 0.0, 1.0] }],
-                model: Vec::new(),
-            });
+            let plan = bench_plan(cell, Vec::new());
             let total = plan.total();
             let mut m = Machine::new(plan).expect("machine");
             let (nx, ny) = m.grid.size();
@@ -1550,6 +1638,10 @@ mod tests {
             let _ = m.show(total / 2);
             let mid_mesh = t.elapsed();
             let t = Instant::now();
+            let _ = m.show(total / 2 + 1);
+            let small = t.elapsed();
+            let _ = m.show(total / 2);
+            let t = Instant::now();
             for k in 1..=10 {
                 let _ = m.show(total / 2 + k * 50);
             }
@@ -1562,11 +1654,101 @@ mod tests {
             let _ = m.show_part(total / 2, 4);
             let part_mesh = t.elapsed();
             println!(
-                "BENCH cell {cell}: {nx}x{ny} columns, {total} points | run {run:?} ({checkpoints} checkpoints) | surface {surface_time:?} ({} quads, truncated {}) | show-all {mesh_time:?} ({} quads) | jump back {jump:?} | mid-run surface {mid_surface_time:?} ({mid_surface} quads), mesh {mid_mesh:?} | scrub +50 points {scrub:?} | part cut {clone_cut:?} ({part}) | show_part {part_mesh:?}",
+                "BENCH cell {cell}: {nx}x{ny} columns, {total} points | run {run:?} ({checkpoints} checkpoints) | surface {surface_time:?} ({} quads, truncated {}) | show-all {mesh_time:?} ({} quads) | jump back {jump:?} | mid-run surface {mid_surface_time:?} ({mid_surface} quads), mesh {mid_mesh:?}, one point on {small:?} | scrub +50 points {scrub:?} | part cut {clone_cut:?} ({part}) | show_part {part_mesh:?}",
                 surface.positions.len() / 4,
                 surface.truncated,
                 mesh.quads.len(),
             );
         }
+    }
+
+    /// What a mesh is, as sums over its quads by class and direction: the area, and the area times the centre, the mean shading normal.
+    fn mesh_sums(mesh: &MaterialMesh) -> std::collections::BTreeMap<String, [f64; 7]> {
+        let mut out: std::collections::BTreeMap<String, [f64; 7]> = std::collections::BTreeMap::new();
+        for q in &mesh.quads {
+            let p = q.p.map(|v| v.map(f64::from));
+            let tri = |a: usize, b: usize, c: usize| {
+                let (u, v) = ([p[b][0] - p[a][0], p[b][1] - p[a][1], p[b][2] - p[a][2]], [p[c][0] - p[a][0], p[c][1] - p[a][1], p[c][2] - p[a][2]]);
+                let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                0.5 * (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt()
+            };
+            let area = tri(0, 1, 2) + tri(0, 2, 3);
+            let centre = [0, 1, 2].map(|i| p.iter().map(|v| v[i]).sum::<f64>() / 4.0);
+            let ns = [0, 1, 2].map(|i| q.ns.iter().map(|v| f64::from(v[i])).sum::<f64>() / 4.0);
+            let key = format!("{:?} {:?}", q.class, q.n.map(|v| (v * 2.0).round() as i32));
+            let e = out.entry(key).or_insert([0.0; 7]);
+            for (slot, v) in e.iter_mut().zip([area, area * centre[0], area * centre[1], area * centre[2], area * ns[0], area * ns[1], area * ns[2]])
+            {
+                *slot += v;
+            }
+        }
+        out
+    }
+
+    fn same_sums(a: &MaterialMesh, b: &MaterialMesh, what: &str) {
+        let (sa, sb) = (mesh_sums(a), mesh_sums(b));
+        assert_eq!(sa.keys().collect::<Vec<_>>(), sb.keys().collect::<Vec<_>>(), "{what}: the kinds of faces");
+        for (k, va) in &sa {
+            for (i, (x, y)) in va.iter().zip(&sb[k]).enumerate() {
+                assert!((x - y).abs() <= 1e-4 * x.abs().max(y.abs()).max(1.0), "{what}: {k} sum {i}: {x} vs {y}");
+            }
+        }
+        assert_eq!(a.truncated, b.truncated, "{what}");
+    }
+
+    /// The mesh put together from tiles is the same surface as the one in a piece: the same areas, centres and shading normals by
+    /// class and direction (the quads are cut at the tiles' edges, so their number differs), going forward, jumping back and
+    /// forth, with the part's heights for the colours.
+    #[test]
+    fn manufacture_material_tiled_mesh_is_the_whole_surface() {
+        let plate = |z: f64, w: f64, d: f64| vec![[[0.0, 0.0, z], [w, 0.0, z], [w, d, z]], [[0.0, 0.0, z], [w, d, z], [0.0, d, z]]];
+        let mut groove = (*plan(slot_points(4.0), 0.25, plate(6.0, 20.0, 20.0))).clone();
+        groove.ops[0].tool = Tool::new(1, ToolKind::BallEndmill, 6.0, 20.0);
+        let scenarios: Vec<(&str, Arc<Plan>)> = vec![
+            ("slot", plan(slot_points(4.0), 0.25, Vec::new())),
+            ("slot with part", plan(slot_points(4.0), 0.25, plate(6.0, 20.0, 20.0))),
+            ("ball groove", Arc::new(groove)),
+            ("roughing", bench_plan(0.25, Vec::new())),
+            ("roughing with part", bench_plan(0.25, plate(8.0, 50.0, 25.0))),
+        ];
+        for (name, plan) in scenarios {
+            let total = plan.total();
+            let mut m = Machine::new(plan).expect("machine");
+            for at in [total / 3, 2 * total / 3, total, total / 2, total, 1, total / 4] {
+                let tiled = m.show(at);
+                let whole = m.mesh_whole(&m.grid, 0);
+                same_sums(&tiled, &whole, &format!("{name} at {at}"));
+                assert!(!tiled.quads.is_empty());
+            }
+        }
+    }
+
+    /// The cache is used: the same position again makes no tile; one more point makes only the tiles it touches; going back and
+    /// coming again gives the same mesh as a machine that never had a cache.
+    #[test]
+    fn manufacture_material_tiles_are_made_again_only_where_the_grid_changed() {
+        let plan = bench_plan(0.25, Vec::new());
+        let total = plan.total();
+        let mut m = Machine::new(plan.clone()).expect("machine");
+        let (nx, ny) = m.grid.size();
+        let tiles = nx.div_ceil(TILE) * ny.div_ceil(TILE);
+        let _ = m.show(total / 2);
+        assert_eq!(m.tiles.built, tiles, "the first mesh makes every tile");
+        let before = m.tiles.built;
+        let _ = m.show(total / 2);
+        assert_eq!(m.tiles.built, before, "the same position makes none");
+        let _ = m.show(total / 2 + 1);
+        let few = m.tiles.built - before;
+        assert!(few > 0 && few < tiles, "one point touched {few} of {tiles} tiles");
+        let back = m.show(total / 4);
+        let mut fresh = Machine::new(plan).expect("machine");
+        let reference = fresh.show(total / 4);
+        assert_eq!(back.quads, reference.quads, "after a jump back the tiles are those of the grid there");
+        // A part of a move is cut on a copy and meshed through the same tiles; the grid's own tiles are then made again as needed.
+        let with_part = m.show_part(total / 2, 4);
+        let without = m.show(total / 2);
+        let mut fresh = Machine::new(bench_plan(0.25, Vec::new())).expect("machine");
+        assert_eq!(without.quads, fresh.show(total / 2).quads);
+        assert_ne!(with_part.quads, without.quads);
     }
 }
