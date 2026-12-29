@@ -4,5 +4,20 @@
   },
   "de": {
     "manufacture.progress.moves": "Bewegung {step} von {steps} · {seconds} s"
+  },
+  "ar": {
+    "manufacture.progress.moves": "الحركة {step} من {steps} · {seconds} ث"
+  },
+  "he": {
+    "manufacture.progress.moves": "תנועה {step} מתוך {steps} · {seconds} שנ׳"
+  },
+  "ja": {
+    "manufacture.progress.moves": "移動 {step} / {steps} · {seconds} 秒"
+  },
+  "vi": {
+    "manufacture.progress.moves": "Chuyển động {step}/{steps} · {seconds} giây"
+  },
+  "zh": {
+    "manufacture.progress.moves": "第 {step} 次移动，共 {steps} 次 · {seconds} 秒"
   }
 }
