@@ -203,12 +203,25 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
             Target::Op { setup, name } => crate::manufacture::shown_op(app, setup, name),
             Target::Setup(_) | Target::Geometry { .. } => None,
         };
-        let trouble = path.filter(|op| op.error.is_some() || !op.warnings.is_empty()).map(|op| crate::ui_kit::StatusTip {
+        let mut trouble = path.filter(|op| op.error.is_some() || !op.warnings.is_empty()).map(|op| crate::ui_kit::StatusTip {
             head: row.label.clone(),
             error: op.error.clone(),
             warning: Some(op.warnings.join("\n")).filter(|w| !w.is_empty()),
             ..Default::default()
         });
+        // A saved toolpath that no longer stands is marked (the notice offers to recalculate it).
+        let stale = match &row.target {
+            Target::Op { setup, name } => app.manufacture.stale.iter().any(|s| &s.setup == setup && &s.op == name),
+            Target::Setup(_) => false,
+        };
+        if stale && trouble.is_none() {
+            trouble = Some(crate::ui_kit::StatusTip {
+                head: row.label.clone(),
+                warning: Some(tr!(app, "manufacture.stale.tip").to_string()),
+                ..Default::default()
+            });
+        }
+        let stale_label = tr!(app, "manufacture.stale.label").to_string();
         let length = path.map(|op| {
             let time = op.minutes.map(|m| format!("  ·  {m:.1} min")).unwrap_or_default();
             let rate = op.removal_rate.map(|(mean, peak)| format!("  ·  Q {mean:.1} (≤ {peak:.1}) cm³/min")).unwrap_or_default();
@@ -231,7 +244,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
         };
         let geometry = matches!(row.target, Target::Geometry { .. });
         let ui_row = crate::ui_kit::Row {
-            count: &time,
+            count: if time.is_empty() && stale { &stale_label } else { &time },
             status: trouble.as_ref().map(|t| if t.error.is_some() { crate::ui_kit::Status::Error } else { crate::ui_kit::Status::Warning }),
             status_tip: trouble.as_ref(),
             tip: length.as_deref(),

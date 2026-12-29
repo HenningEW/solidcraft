@@ -3159,6 +3159,11 @@ fn opened_design(
     };
     // A saved model another build computed: a body the rebuild changed is kept as it was saved.
     let kept = saved.map(|saved| super::open_saved_model::keep_saved_model(s, saved)).unwrap_or_default();
+    // The toolpaths the file saved: shown as they are while they stand, held (not planned again
+    // on their own) when the model or an operation changed since.
+    if !s.doc.machining.setups.is_empty() {
+        s.adopt_saved_toolpaths(solidcraft_io::read_design_toolpaths_file(path));
+    }
     // Built on another kernel route than this run's: what differs here (`kernel_stamp`). It opens
     // all the same.
     let kernel = solidcraft_doc::kernel_stamp::differences(s.doc.kernel.as_ref(), &s.model);
@@ -4637,37 +4642,41 @@ impl Session {
         let geometry = cache.then(|| saved_geometry(self, &design)).flatten();
         let preview = preview.then(|| saved_preview(self)).flatten();
         let thumbnail = cache.then(|| crate::thumbnail::png(self)).flatten();
-        match provenance {
-            Some(save) => solidcraft_io::write_design_container_with_provenance(
-                &design,
-                compression,
-                preview.as_ref(),
-                geometry.as_ref(),
-                thumbnail.as_deref(),
-                save,
-            ),
-            // The container the design was opened from: its blobs whose content has not changed
-            // are copied as they are, instead of being encoded and compressed again. A part is
-            // copied only when its name (the SHA-256 of its content), length and CRC-32 match what
-            // this save writes, so the file reads back the same either way.
-            None => match self.reuse_container().as_deref() {
-                Some(bytes) => solidcraft_io::write_design_container_reusing(
+        // The toolpaths the view planned go in as a cache of their own, beside the model's.
+        let toolpaths = if cache { self.toolpaths_to_save() } else { Vec::new() };
+        solidcraft_io::with_toolpath_cache(toolpaths, || {
+            match provenance {
+                Some(save) => solidcraft_io::write_design_container_with_provenance(
                     &design,
                     compression,
                     preview.as_ref(),
                     geometry.as_ref(),
                     thumbnail.as_deref(),
-                    bytes,
+                    save,
                 ),
-                None => solidcraft_io::write_design_container_with_thumbnail(
-                    &design,
-                    compression,
-                    preview.as_ref(),
-                    geometry.as_ref(),
-                    thumbnail.as_deref(),
-                ),
-            },
-        }
+                // The container the design was opened from: its blobs whose content has not changed
+                // are copied as they are, instead of being encoded and compressed again. A part is
+                // copied only when its name (the SHA-256 of its content), length and CRC-32 match what
+                // this save writes, so the file reads back the same either way.
+                None => match self.reuse_container().as_deref() {
+                    Some(bytes) => solidcraft_io::write_design_container_reusing(
+                        &design,
+                        compression,
+                        preview.as_ref(),
+                        geometry.as_ref(),
+                        thumbnail.as_deref(),
+                        bytes,
+                    ),
+                    None => solidcraft_io::write_design_container_with_thumbnail(
+                        &design,
+                        compression,
+                        preview.as_ref(),
+                        geometry.as_ref(),
+                        thumbnail.as_deref(),
+                    ),
+                },
+            }
+        })
     }
 
     /// The container the design was opened from, read for a save to copy its unchanged blobs:

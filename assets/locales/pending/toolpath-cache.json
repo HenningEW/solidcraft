@@ -1,0 +1,20 @@
+{
+  "en": {
+    "manufacture.stale.label": "outdated",
+    "manufacture.stale.later": "Later",
+    "manufacture.stale.model": "The model was changed: the toolpaths of the operations {ops} must be recalculated.",
+    "manufacture.stale.other": "The toolpaths of the operations {ops} are no longer up to date (an operation, its tool or setup, or the program changed) and must be recalculated.",
+    "manufacture.stale.recalc": "Recalculate now",
+    "manufacture.stale.tip": "The saved toolpath of this operation is out of date. Recalculate it to see and post it.",
+    "manufacture.stale.title": "Toolpaths out of date"
+  },
+  "de": {
+    "manufacture.stale.label": "veraltet",
+    "manufacture.stale.later": "Später",
+    "manufacture.stale.model": "Das Modell wurde geändert: Die Werkzeugwege der Operationen {ops} müssen neu berechnet werden.",
+    "manufacture.stale.other": "Die Werkzeugwege der Operationen {ops} sind nicht mehr aktuell (Operation, Werkzeug, Setup oder Programm wurden geändert) und müssen neu berechnet werden.",
+    "manufacture.stale.recalc": "Jetzt neu berechnen",
+    "manufacture.stale.tip": "Der gespeicherte Werkzeugweg dieser Operation ist veraltet. Neu berechnen, um ihn zu sehen und auszugeben.",
+    "manufacture.stale.title": "Werkzeugwege veraltet"
+  }
+}
