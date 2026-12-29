@@ -1642,6 +1642,54 @@ mod tests {
         let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
         assert!(!made.path.moves.is_empty());
         crate::check::verify_linked(&made.path, &heights, true).unwrap();
+        // Share of the feed that cuts nothing: no material above the move's depth within the cutter (radius 4.98).
+        let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
+        let (mut walk, mut pos) = (solid(), None::<Vec3>);
+        let (mut feed, mut idle, mut down, mut hops, mut lifts) = (0.0_f64, 0.0_f64, 0.0_f64, 0, 0);
+        let (mut at_walls, mut short) = (0.0_f64, 0.0_f64);
+        for m in &made.path.moves {
+            let Some(to) = m.target() else { continue };
+            if let Some(from) = pos {
+                let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+                if matches!(m, Move::Feed { .. } | Move::Arc { .. }) {
+                    let len = from.dist(to);
+                    let steps = (len / 0.5).ceil().max(1.0) as usize;
+                    let z_at = |k: usize| from.z + (to.z - from.z) * k as f64 / steps as f64;
+                    let none = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= z_at(k) + 0.01);
+                    feed += len;
+                    // A way straight down through the air after a lift can only be a feed (no rapid below the retract height
+                    // goes down): counted apart.
+                    if none && a.dist(b) > 1e-9 {
+                        idle += len;
+                        if (1..=steps).any(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 5.2) > z_at(k) + 0.01) {
+                            at_walls += len;
+                        }
+                        if len < 6.0 {
+                            short += len;
+                        }
+                    } else if none {
+                        down += len;
+                    }
+                } else if matches!(m, Move::Rapid { .. }) {
+                    hops += usize::from((to.z - heights.bottom).abs() < 1.5 && (from.z - to.z).abs() < 1e-9);
+                    lifts += usize::from(to.z >= heights.retract - 1e-9 && from.z < heights.retract - 1e-9);
+                }
+                walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
+            }
+            pos = Some(to);
+        }
+        println!(
+            "Test.sc: {feed:.0} mm of feed, {idle:.0} mm of it cuts nothing sideways ({:.1} %), {down:.0} mm straight down in the air, {hops} hops, {lifts} lifts",
+            100.0 * idle / feed.max(1.0)
+        );
+        // Measured: 2375 mm of feed, 324 mm (13.6 %) of it with no material within 4.98 mm, all of that along walls: the light
+        // clean-up passes along the parts take the film (under 0.02 mm) the steps left, in 209 mm of short pieces and 115 mm of
+        // longer ones. Away from the walls nothing is fed over cleared ground (target: at most 2 % for the ends of pieces).
+        assert!(idle - at_walls <= 0.02 * feed, "{feed:.0} mm of feed, {:.0} mm of it over cleared ground away from walls", idle - at_walls);
+        assert!(
+            idle <= 0.20 * feed,
+            "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {hops} hops, {lifts} lifts"
+        );
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
