@@ -893,11 +893,13 @@ fn trim(
     // A straight way at depth: inside the area the cutter may go in, and with no material left under it.
     let straight = |seen: &Stock, a: Vec2, b: Vec2| {
         let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 4000.0) as usize;
+        // A way of less than half a radius between two points of the path dips less than 0.2 mm off a wall's offset.
+        let short = a.dist(b) <= 0.4 * r;
         (0..=steps).all(|k| {
             let q = a.lerp(b, k as f64 / steps as f64);
             // The path itself starts and ends where it cuts: only what lies between must be clear of material.
             let ends = q.dist(a).min(q.dist(b)) < 0.6 * r;
-            (k == 0 || k == steps || free(q)) && (ends || !seen.touches(q, 0.98 * r))
+            (k == 0 || k == steps || short || free(q)) && (ends || !seen.touches(q, 0.98 * r))
         })
     };
     let mut seen = stock.clone();
@@ -924,7 +926,7 @@ fn trim(
             #[cfg(test)]
             if !chord && let Some(p) = at {
                 let d = Vec2::new(p.x, p.y).dist(to);
-                if std::env::var_os("CAM_LIFTS").is_some() || true {
+                if std::env::var_os("CAM_LIFTS").is_some() {
                     println!("  lift d={d:.1} stays={} straight={} dz={:.2}/{:.2}", stays(d), straight(&seen, Vec2::new(p.x, p.y), to), p.z, start.z);
                 }
             }
