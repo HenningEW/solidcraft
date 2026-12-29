@@ -1544,7 +1544,7 @@ mod tests {
                 if level {
                     let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
                     let steps = if matches!(m, Move::Feed { .. }) { (a.dist(b) / 0.5).ceil().max(1.0) as usize } else { 1 };
-                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.5) <= to.z + 0.01);
+                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.95) <= to.z + 0.01);
                     run = if idle { run + a.dist(b) } else { 0.0 };
                     longest = longest.max(run);
                 } else {
