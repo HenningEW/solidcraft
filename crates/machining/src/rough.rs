@@ -1800,13 +1800,13 @@ mod tests {
             "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {down:.0} mm down in the air (longest {longest_down:.1}), {hops} hops, {lifts} lifts"
         );
         println!("Test.sc: {msg}");
-        assert!(feed < 0.0, "MESSUNG {msg}");
         assert!(idle - at_walls <= 0.01 * feed, "away from walls: {msg}");
         // The light clean-up passes along the parts (a film under 0.02 mm) are the rest: 324 mm of 2282 (14.2 %) measured; making
         // them shorter raised the peak engagement of the slow pace (engine test), so the limit is the measured value plus a buffer.
         assert!(idle <= 0.16 * feed, "{msg}");
-        // Rapid only down to half a millimetre over the level's top (ridges between the loops above it), the rest at feed.
-        assert!(longest_down <= 9.5 + 1e-6, "{msg}");
+        // Rapid down as far as the guard's own model shows nothing standing, the last millimetre at the plunge feed
+        // (measured: 57 mm of 2297 straight down in the air, longest 1.0 mm, 0 hops, 44 lifts).
+        assert!(longest_down <= 1.0 + 1e-6 && down <= 0.04 * feed, "{msg}");
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
