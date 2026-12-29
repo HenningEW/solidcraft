@@ -18,7 +18,7 @@ use solidcraft_machining::{
     Toolpath, Typed, rough, rough_data, rough_stepdown,
 };
 
-use super::machining::{WorkFrame, eval_len, resolve_geometry, setup_material, stock_local, stock_outline, work_frame};
+use super::machining::{WorkFrame, eval_len, resolve_geometry, setup_material, stock_outline, work_frame};
 use super::machining_stock::raw_material;
 use crate::params::{bad, bool_, expr, num, str_};
 use crate::{Result, Session};

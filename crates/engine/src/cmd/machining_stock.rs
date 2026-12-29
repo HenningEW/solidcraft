@@ -98,7 +98,10 @@ pub(super) fn lift_over_air(path: Toolpath, raw: &RawMaterial, r: f64, retract: 
             continue;
         }
         let n = (len / step).ceil().max(1.0) as usize;
-        let at = |k: usize| from.lerp(to, k as f64 / n as f64);
+        let at = |k: usize| {
+            let t = k as f64 / n as f64;
+            Vec3::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t)
+        };
         let air: Vec<bool> = (0..=n).map(|k| raw.air_around(Vec2::new(at(k).x, at(k).y), r)).collect();
         let (mut k, mut done) = (0, 0);
         while k < n {
