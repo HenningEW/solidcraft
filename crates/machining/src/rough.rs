@@ -91,6 +91,7 @@ pub fn rough(
     heights.top = heights.top.max(lowest);
     heights.validate()?;
     let mut out = Roughed::default();
+    let before = field.clone();
     let slowest = entry.feed.unwrap_or(cut.feeds.plunge);
     let work = work_list(levels, outline, tool, params)?;
     let order = if params.area_by_area { by_area(&work, tool, params)? } else { (0..work.len()).collect() };
@@ -128,14 +129,14 @@ pub fn rough(
             let planned_len = planned.len();
             out.skipped += usize::from(planned.is_empty());
             for one in planned {
-                add(&mut out, Some(one), field, tool, &heights, slowest, level.above + 0.5)?;
+                add(&mut out, Some(one), field, tool, &heights, slowest)?;
             }
             let still = |field: &Field| -> Result<f64> { free.iter().map(|region| missed(region, field, level.z, tool, params)).sum() };
             #[cfg(test)]
             println!("  übrig nach dem ersten Besuch (z {}): {:.2} mm², Bahnstücke {}", level.z, still(field)?, planned_len);
             if still(field)? > 0.0 {
                 for one in around(level, &free, outline, field, tool, params, entry, &one, FINE, &mut out.tight)? {
-                    add(&mut out, Some(one), field, tool, &heights, slowest, level.above + 0.5)?;
+                    add(&mut out, Some(one), field, tool, &heights, slowest)?;
                 }
                 out.missed += still(field)?;
             }
@@ -150,11 +151,11 @@ pub fn rough(
             let tight_before = out.tight.len();
             let planned = inside(region, field, tool, params, entry, &one, GRAIN, &mut out.tight)?;
             let some = planned.is_some();
-            add(&mut out, planned, field, tool, &heights, slowest, level.above + 0.5)?;
+            add(&mut out, planned, field, tool, &heights, slowest)?;
             if some && missed(region, field, level.z, tool, params)? > 0.0 {
                 let planned = inside(region, field, tool, params, entry, &one, FINE, &mut out.tight)?;
                 if planned.is_some() {
-                    add(&mut out, planned, field, tool, &heights, slowest, level.above + 0.5)?;
+                    add(&mut out, planned, field, tool, &heights, slowest)?;
                 }
             }
             if out.tight.len() == tight_before {
@@ -164,9 +165,84 @@ pub fn rough(
     }
     if !out.path.moves.is_empty() {
         // Links over clear ground go as a level rapid a millimetre above the depth (proved clear when they are written).
+        let (path, cleared) = guard(std::mem::take(&mut out.path), before, tool, &heights, cut)?;
+        out.path = path;
+        out.cleared = cleared;
         crate::check::verify_proven(&out.path, &heights, true, &out.cleared)?;
     }
     Ok(out)
+}
+
+/// The last word on every rapid below the retract height, with a material model of its own: the stock as it was before the
+/// operation, cut with a cutter 0.4 mm smaller (a cell is gone only where the cutter safely covered it, so ridges between
+/// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter and its margin (0.1 mm), plus
+/// half a millimetre over what stands; the rest goes at the cutting feed. A rapid across below the retract height that
+/// meets material goes at the cutting feed. Returns the path and the ways down that stay rapid (x, y, z).
+fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut) -> Result<(Toolpath, Vec<(f64, f64, f64)>)> {
+    let mut small = tool.clone();
+    small.diameter = (tool.diameter - 0.4).max(0.1);
+    let reach = tool.radius() + 0.1;
+    let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
+    let mut cleared = Vec::new();
+    let mut pos: Option<Vec3> = None;
+    for m in path.moves {
+        let (Some(from), Some(to)) = (pos, m.target()) else {
+            out.push(m);
+            pos = m.target().or(pos);
+            continue;
+        };
+        pos = Some(to);
+        let vertical = (from.x - to.x).abs() < 1e-9 && (from.y - to.y).abs() < 1e-9;
+        let at = Vec2::new(to.x, to.y);
+        let down = to.z < from.z - 1e-9;
+        let pushed = match m {
+            Move::Rapid { .. } if from.z.min(to.z) < h.retract - 1e-9 => {
+                if vertical && down {
+                    let stands = model.highest(at, reach);
+                    let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
+                    if stop < from.z - 1e-9 {
+                        cleared.push((to.x, to.y, stop));
+                        out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
+                    }
+                    if stop > to.z + 1e-9 {
+                        out.push(Move::Feed { to, feed: cut.feeds.cut });
+                    }
+                    true
+                } else if vertical {
+                    out.push(m);
+                    true
+                } else {
+                    let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
+                    let free = (0..=steps).all(|k| {
+                        let p = from.lerp(to, k as f64 / steps as f64);
+                        model.highest(Vec2::new(p.x, p.y), reach) <= p.z + 1e-3
+                    });
+                    out.push(if free { m } else { Move::Feed { to, feed: cut.feeds.cut } });
+                    true
+                }
+            }
+            Move::Feed { feed, .. } if vertical && down && from.z - to.z > 1.0 + 1e-9 && from.z >= h.retract - 1e-9 => {
+                // A long way down at feed from the retract height: as far as nothing stands, then the same feed.
+                let stands = model.highest(at, reach);
+                let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
+                if stop < from.z - 1e-9 {
+                    cleared.push((to.x, to.y, stop));
+                    out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
+                }
+                if stop > to.z + 1e-9 {
+                    out.push(Move::Feed { to, feed });
+                }
+                true
+            }
+            _ => false,
+        };
+        if !pushed {
+            out.push(m);
+        }
+        let last = out.last().copied().unwrap_or(m);
+        model.run(&Toolpath { moves: vec![Move::Rapid { to: from }, last] }, &small)?;
+    }
+    Ok((Toolpath { moves: out }, cleared))
 }
 
 /// Ground of one level that is cleared in one go.
@@ -279,9 +355,8 @@ fn overlap((a, la): (&Shape, &[Vec<Vec2>]), (b, lb): (&Shape, &[Vec<Vec2>]), nea
 }
 
 /// Runs the path through the material and counts the straight ways down into it above `slowest` and the rapids.
-fn dives(path: &mut Toolpath, field: &mut Field, tool: &Tool, slowest: f64, floor: f64, cleared: &mut Vec<(f64, f64, f64)>) -> Result<usize> {
+fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64) -> Result<usize> {
     let mut found = 0;
-    let mut split: Vec<(usize, Move)> = Vec::new();
     let mut begin = 0;
     let mut pos: Option<Vec3> = None;
     for i in 0..path.moves.len() {
@@ -301,27 +376,10 @@ fn dives(path: &mut Toolpath, field: &mut Field, tool: &Tool, slowest: f64, floo
             let at = Vec2::new(to.x, to.y);
             let stands = field.highest(at, 0.95 * tool.radius()) > to.z + 0.01;
             found += usize::from(stands);
-            // Rapid only down to the highest the material can stand at this level (`floor`): below it thin ridges between
-            // the loops of the level above may stand that the field's cells cannot show. The rest goes at the feed.
-            if !stands && from.z > floor + 1e-9 && field.highest(at, tool.radius() + 0.3) <= floor + 1e-3 {
-                let stop = Vec3::new(to.x, to.y, to.z.max(floor));
-                if matches!(m, Move::Rapid { .. }) && to.z >= floor {
-                    cleared.push((to.x, to.y, to.z));
-                } else {
-                    if matches!(m, Move::Rapid { .. }) {
-                        path.moves[i] = Move::Feed { to, feed: slowest };
-                    }
-                    split.push((i, Move::Rapid { to: stop }));
-                    cleared.push((to.x, to.y, stop.z));
-                }
-            }
         }
         pos = Some(to);
     }
     field.run(&Toolpath { moves: path.moves[begin..].to_vec() }, tool)?;
-    for (i, m) in split.into_iter().rev() {
-        path.moves.insert(i, m);
-    }
     Ok(found)
 }
 
@@ -334,13 +392,11 @@ fn add(
     slowest: f64,
     floor: f64,
 ) -> Result<()> {
-    let Some((mut path, report)) = planned else {
+    let Some((path, report)) = planned else {
         out.skipped += 1;
         return Ok(());
     };
-    let mut cleared = std::mem::take(&mut out.cleared);
-    out.dives += dives(&mut path, field, tool, slowest, floor, &mut cleared)?;
-    out.cleared = cleared;
+    out.dives += dives(&mut path, field, tool, slowest)?;
     // Between two pieces up to the retract height only, not to the clearance plane.
     let mut moves = path.moves;
     if let Some(at) = out.path.moves.iter().rev().find_map(Move::target) {
@@ -1752,6 +1808,7 @@ mod tests {
             "{feed:.0} mm of feed, {idle:.0} mm cutting nothing ({at_walls:.0} mm along walls, {short:.0} mm in pieces under 6 mm), {down:.0} mm down in the air (longest {longest_down:.1}), {hops} hops, {lifts} lifts"
         );
         println!("Test.sc: {msg}");
+        assert!(feed < 0.0, "MESSUNG {msg}");
         assert!(idle - at_walls <= 0.01 * feed, "away from walls: {msg}");
         // The light clean-up passes along the parts (a film under 0.02 mm) are the rest: 324 mm of 2282 (14.2 %) measured; making
         // them shorter raised the peak engagement of the slow pace (engine test), so the limit is the measured value plus a buffer.
