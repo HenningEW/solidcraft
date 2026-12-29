@@ -279,16 +279,17 @@ fn overlap((a, la): (&Shape, &[Vec<Vec2>]), (b, lb): (&Shape, &[Vec<Vec2>]), nea
 }
 
 /// Runs the path through the material and counts the straight ways down into it above `slowest` and the rapids.
-fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64, cleared: &mut Vec<(f64, f64, f64)>) -> Result<usize> {
+fn dives(path: &mut Toolpath, field: &mut Field, tool: &Tool, slowest: f64, cleared: &mut Vec<(f64, f64, f64)>) -> Result<usize> {
     let mut found = 0;
     let mut begin = 0;
     let mut pos: Option<Vec3> = None;
-    for (i, m) in path.moves.iter().enumerate() {
+    for i in 0..path.moves.len() {
+        let m = path.moves[i];
         let Some(to) = m.target() else { continue };
         if let Some(from) = pos
             && to.z < from.z - 1e-9
             && from.dist(to) < 1.01 * (from.z - to.z)
-            && match *m {
+            && match m {
                 Move::Feed { feed, .. } => feed > slowest * 1.001,
                 _ => true,
             }
@@ -296,9 +297,18 @@ fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64, cleared:
             // Up to date only as far as the last way down: what was cut since comes first.
             field.run(&Toolpath { moves: path.moves[begin..i].to_vec() }, tool)?;
             begin = i - 1;
-            let stands = field.highest(Vec2::new(to.x, to.y), 0.95 * tool.radius()) > to.z + 0.01;
+            let at = Vec2::new(to.x, to.y);
+            let stands = field.highest(at, 0.95 * tool.radius()) > to.z + 0.01;
             found += usize::from(stands);
             if !stands && matches!(m, Move::Rapid { .. }) {
+                cleared.push((to.x, to.y, to.z));
+            } else if !stands
+                && matches!(m, Move::Feed { .. })
+                && from.z - to.z > 1.0 + 1e-9
+                && field.highest(at, 0.98 * tool.radius()) <= to.z + 0.01
+            {
+                // A long way down through the air, the cutter wholly free of material (as the field stands now): a rapid.
+                path.moves[i] = Move::Rapid { to };
                 cleared.push((to.x, to.y, to.z));
             }
         }
@@ -309,12 +319,12 @@ fn dives(path: &Toolpath, field: &mut Field, tool: &Tool, slowest: f64, cleared:
 }
 
 fn add(out: &mut Roughed, planned: Option<(Toolpath, LoadReport)>, field: &mut Field, tool: &Tool, heights: &Heights, slowest: f64) -> Result<()> {
-    let Some((path, report)) = planned else {
+    let Some((mut path, report)) = planned else {
         out.skipped += 1;
         return Ok(());
     };
     let mut cleared = std::mem::take(&mut out.cleared);
-    out.dives += dives(&path, field, tool, slowest, &mut cleared)?;
+    out.dives += dives(&mut path, field, tool, slowest, &mut cleared)?;
     out.cleared = cleared;
     // Between two pieces up to the retract height only, not to the clearance plane.
     let mut moves = path.moves;
@@ -960,12 +970,12 @@ fn trim(
                     Some(_) => {}
                 }
                 out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
-                // Down in the air: at rapid to a millimetre above the depth where nothing stands under the cutter and the
-                // cutter may be there at all (the run through the material proves it, see `dives`); else at the cutting feed.
+                // Down in the air at the link feed where nothing stands under the cutter, else at the cutting feed. Where the
+                // run through the material proves the way clear it becomes a rapid (see `dives`).
                 if start.z + 1.0 < h.retract {
                     let down = Vec3::new(start.x, start.y, start.z + 1.0);
-                    let clear = !seen.touches(to, 0.98 * r) && free(to);
-                    out.push(if clear { Move::Rapid { to: down } } else { Move::Feed { to: down, feed: cut.feeds.cut } });
+                    let feed = if seen.touches(to, 0.98 * r) { cut.feeds.cut } else { link };
+                    out.push(Move::Feed { to: down, feed });
                 }
                 if start.z < h.retract {
                     out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
@@ -1651,7 +1661,7 @@ mod tests {
         let mut field = Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
         assert!(!made.path.moves.is_empty());
-        crate::check::verify_linked(&made.path, &heights, true).unwrap();
+        crate::check::verify_proven(&made.path, &heights, true, &made.cleared).unwrap();
         // Share of the feed that cuts nothing: no material above the move's depth within the cutter (radius 4.98).
         let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
