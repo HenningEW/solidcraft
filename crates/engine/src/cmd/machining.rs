@@ -1656,7 +1656,12 @@ pub(super) fn live_setup(s: &Session, name: &str) -> std::result::Result<CamSetu
 fn setup_stock(setup: &CamSetup) -> Option<solidcraft_machining::StockBounds> {
     let frame = work_frame(setup).ok()?;
     let (min, max) = stock_local(setup, &frame)?;
-    min.iter().chain(&max).all(|v| v.is_finite()).then_some(solidcraft_machining::StockBounds { min, max })
+    // A bar (no tube) is declared as a cylinder.
+    let cylinder = super::machining_stock::round_shape(setup, &frame, min, max, None)
+        .0
+        .filter(|r| r.inner <= 0.0)
+        .map(|r| (2.0 * r.outer, [r.centre.x, r.centre.y]));
+    min.iter().chain(&max).all(|v| v.is_finite()).then_some(solidcraft_machining::StockBounds { min, max, cylinder })
 }
 
 pub(super) fn stock_local(setup: &CamSetup, frame: &WorkFrame) -> Option<([f64; 3], [f64; 3])> {
@@ -4222,11 +4227,25 @@ mod tests {
         let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d"}));
         assert!(posted["readback"]["within"].as_bool().unwrap(), "{posted}");
         let code = posted["code"].as_str().unwrap();
-        assert!(code.contains("\nWORKPIECE(,,\"\",\"BOX\",112,15,-5,0,0,50,25)\n"), "{code}");
+        assert!(code.contains("\nWORKPIECE(,,\"\",\"BOX\",112,15,-5,-5,0,0,50,25)\n"), "{code}");
         let head = code.find("G54").unwrap();
         assert!(head < code.find("WORKPIECE").unwrap() && code.find("WORKPIECE").unwrap() < code.find("T1 M6").unwrap(), "{code}");
         let off = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d", "properties": {"workpiece": false}}));
         assert!(!off["code"].as_str().unwrap().contains("WORKPIECE"), "{off}");
+        // A bar as stock is declared as a cylinder: diameter and middle.
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Bar", "stock": {"min": [15, 5, 0], "max": [45, 35, 20]}, "stock_spec": {"kind": "cylinder", "diameter": 30, "height": 20}}),
+        );
+        run(
+            &mut s,
+            "machining.op.contour",
+            json!({"setup": "Bar", "name": "Edge", "tool": 1, "body": "Plate", "edges": [[20, 0, 5], [40, 10, 5], [20, 20, 5], [0, 10, 5]], "side": "outside",
+                   "clearance": 20, "retract": 12, "top": 5, "bottom": 3, "stepdown": 2}),
+        );
+        let bar = run(&mut s, "machining.post", json!({"setup": "Bar", "post": "sinumerik-840d"}));
+        assert!(bar["code"].as_str().unwrap().contains("\nWORKPIECE(,,\"\",\"CYLINDER\",112,20,0,0,30,30,20)\n"), "{bar}");
     }
 
     #[test]

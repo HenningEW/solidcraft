@@ -224,7 +224,7 @@ function onProgramStart(program) {
   writeWorkpiece(program);
 }
 
-// The raw part for the control's simulation: WORKPIECE(,,"","BOX",112,ZA,ZI,X0,Y0,X1,Y1), a box in the work
+// The raw part for the control's simulation: WORKPIECE(,,"","BOX",112,ZA,ZI,ZB,X0,Y0,X1,Y1) (or "CYLINDER",112,ZA,ZI,ZB,D,XM,YM), a box in the work
 // coordinates of the work offset just written (the manual: the definition refers to the active zero offset), ZA the top and ZI the
 // bottom (absolute), X0 Y0 and X1 Y1 the opposite corners (absolute). NOT checked against a control.
 function writeWorkpiece(program) {
@@ -238,7 +238,11 @@ function writeWorkpiece(program) {
     note("ISO dialect: no WORKPIECE");
     return;
   }
-  blk('WORKPIECE(,,"","BOX",112,' + [s.max[2], s.min[2], s.min[0], s.min[1], s.max[0], s.max[1]].map((v) => fmt(v)).join(",") + ")");
+  // ZB (the machining allowance in the manual) is written as ZI.
+  const z = [s.max[2], s.min[2], s.min[2]];
+  const c = s.cylinder;
+  const rest = c ? [c.diameter, c.x, c.y] : [s.min[0], s.min[1], s.max[0], s.max[1]];
+  blk('WORKPIECE(,,"","' + (c ? "CYLINDER" : "BOX") + '",112,' + z.concat(rest).map((v) => fmt(v)).join(",") + ")");
 }
 
 function onOperationStart(op) {

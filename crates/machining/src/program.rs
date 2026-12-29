@@ -313,6 +313,9 @@ pub struct Program {
 pub struct StockBounds {
     pub min: [f64; 3],
     pub max: [f64; 3],
+    /// A round bar standing along the work Z axis inside the box: its diameter and middle (X, Y).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cylinder: Option<(f64, [f64; 2])>,
 }
 
 /// The machine code a backend wrote for a program: the text plus how it is
