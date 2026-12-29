@@ -201,7 +201,7 @@ fn corner_normal(top: &dyn Fn(isize, isize) -> Option<f64>, cx: isize, cy: isize
     }
     let gx = ((b + d) - (a + c)) / (2.0 * cell);
     let gy = ((c + d) - (a + b)) / (2.0 * cell);
-    let len = (gx * gx + gy * gy + 1.0).det_sqrt();
+    let len = (gx * gx + gy * gy + 1.0).sqrt();
     Some([(-gx / len) as f32, (-gy / len) as f32, (1.0 / len) as f32])
 }
 
