@@ -577,6 +577,7 @@ pub(super) fn reply(made: &Made) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::machining::stock_local;
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
         s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))

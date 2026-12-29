@@ -112,7 +112,7 @@ impl Window {
         match app.run("machining.posts.read", json!({"name": name})) {
             Ok(reply) => {
                 let path = reply["path"].as_str().unwrap_or_default().to_owned();
-                let stamp = solidcraft_io::vfs::stamp(&path);
+                let stamp = solidcraft_engine::io::vfs::stamp(&path);
                 self.watch = Some(Watch { name: name.to_owned(), path: path.clone(), stamp });
                 Some(path)
             }
@@ -159,7 +159,7 @@ impl Window {
         if !ctx.input(|i| i.focused) {
             return;
         }
-        let now = solidcraft_io::vfs::stamp(&watch.path);
+        let now = solidcraft_engine::io::vfs::stamp(&watch.path);
         if now != watch.stamp {
             watch.stamp = now;
             self.read_again(app);
@@ -173,7 +173,7 @@ impl Window {
                 self.selected = Some(editor.name.trim().to_owned());
                 if let Some(watch) = self.watch.as_mut().filter(|w| w.name == editor.name.trim()) {
                     // What was just written here is not a change made outside.
-                    watch.stamp = solidcraft_io::vfs::stamp(&watch.path);
+                    watch.stamp = solidcraft_engine::io::vfs::stamp(&watch.path);
                 }
                 self.message = Some((tr!(app, "manufacture.posts.saved").to_owned(), false));
                 self.reload(app);
