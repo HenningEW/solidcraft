@@ -93,16 +93,21 @@ pub(super) fn lift_over_air(path: Toolpath, raw: &RawMaterial, r: f64, retract: 
         };
         pos = Some(to);
         let len = Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y));
-        if (to.z - from.z).abs() > 1e-9 || len < 2.0 * step {
-            out.push(m);
-            continue;
-        }
         let n = (len / step).ceil().max(1.0) as usize;
         let at = |k: usize| {
             let t = k as f64 / n as f64;
             Vec3::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t)
         };
         let air: Vec<bool> = (0..=n).map(|k| raw.air_around(Vec2::new(at(k).x, at(k).y), r)).collect();
+        if (to.z - from.z).abs() > 1e-9 {
+            // A way down (plunge, ramp) wholly in the air is no cut: rapid.
+            out.push(if air.iter().all(|a| *a) { Move::Rapid { to } } else { m });
+            continue;
+        }
+        if len < 2.0 * step {
+            out.push(m);
+            continue;
+        }
         let (mut k, mut done) = (0, 0);
         while k < n {
             if !(air[k] && air[k + 1]) {
