@@ -953,7 +953,11 @@ fn trim(
                 && start.z + 1.0 < h.retract
                 && at.is_some_and(|p| {
                     let from = Vec2::new(p.x, p.y);
-                    (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && from.dist(to) > near && straight(&seen, from, to)
+                    (p.z - z).abs() < 1e-6
+                        && (start.z - z).abs() < 1e-6
+                        && from.dist(to) > near
+                        && !seen.touches(to, 0.995 * r)
+                        && straight(&seen, from, to)
                 });
             if chord {
                 out.push(Move::Feed { to: start, feed: link });
