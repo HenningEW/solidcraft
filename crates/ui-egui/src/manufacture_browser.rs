@@ -159,7 +159,8 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
         });
         let length = path.map(|op| {
             let time = op.minutes.map(|m| format!("  ·  {m:.1} min")).unwrap_or_default();
-            format!("{}  ·  {:.0} mm{time}", row.label, op.cut_length)
+            let rate = op.removal_rate.map(|(mean, peak)| format!("  ·  Q {mean:.1} (≤ {peak:.1}) cm³/min")).unwrap_or_default();
+            format!("{}  ·  {:.0} mm{time}{rate}", row.label, op.cut_length)
         });
         // The time of an operation stands in its row, the setup's row has the sum of its operations.
         let minutes = match &row.target {

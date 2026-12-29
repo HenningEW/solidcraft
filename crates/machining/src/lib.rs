@@ -87,7 +87,7 @@ pub use dexel::{Band, Collision, DexelError, Dexels, MAX_COLUMNS, SimReport, Sur
 pub use drill::{check_tool as check_drill_tool, drill, hole_depth, tip_length, tool_warning as drill_tool_warning};
 pub use entry::{Entry, EntryKind};
 pub use face::face;
-pub use field::Field;
+pub use field::{Field, Removal};
 pub use gcode::{emit, parse, work_offset_code};
 pub use gcode_turn::{Spin, TurnRead, parse_turn};
 pub use library::{LIBRARY_FORMAT, MAX_LIBRARY_TOOLS, ToolLibrary};

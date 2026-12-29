@@ -27,6 +27,8 @@ pub(crate) struct ShownOp {
     pub cut_length: f64,
     /// Roughing: how long it cuts.
     pub minutes: Option<f64>,
+    /// Roughing: removal rate, mean and highest (cm³/min).
+    pub removal_rate: Option<(f64, f64)>,
     /// The whole time of the operation: cuts, dwells and rapids (minutes).
     pub total_minutes: Option<f64>,
     /// The openings of the holes a drilling operation works on.
@@ -125,6 +127,7 @@ fn shown_ops(setup: &str, reply: &Value) -> Vec<ShownOp> {
             error: op["error"].as_str().map(str::to_owned),
             warnings: op["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
             minutes: op["rough"]["minutes"].as_f64(),
+            removal_rate: op["rough"]["removal_rate"]["mean"].as_f64().zip(op["rough"]["removal_rate"]["peak"].as_f64()),
             total_minutes: op["total_minutes"].as_f64(),
             rapid: polylines(&op["rapid"]),
             feed: polylines(&op["feed"]),
