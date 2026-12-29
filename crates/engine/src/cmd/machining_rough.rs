@@ -208,13 +208,21 @@ pub(super) fn build(
     if !(heights.top > floor + 1e-6) {
         return Err("the top is not above the bottom: there is nothing to clear".into());
     }
-    let passes = ((heights.top - floor) / stepdown - 1e-9).ceil().max(1.0);
+    let frame = work_frame(setup)?;
+    let stock = stock_local(setup, &frame);
+    // Above the stock's top there is only air: the depth passes start at the stock, not at a model height above it
+    // (else the first passes cut nothing and the way down winds through the air from the pass above).
+    let top = stock.map_or(heights.top, |(_, shi)| heights.top.min(shi[2]));
+    if !(top > floor + 1e-6) {
+        return Err("the stock lies outside what this operation cuts: there is no material to rough".into());
+    }
+    let passes = ((top - floor) / stepdown - 1e-9).ceil().max(1.0);
     if passes > 2_000.0 {
         return Err("more than 2000 depth passes: the stepdown is too small".into());
     }
     let passes = passes as usize;
-    let depth = (heights.top - floor) / passes as f64;
-    let main: Vec<f64> = (1..=passes).map(|k| if k == passes { floor } else { heights.top - depth * k as f64 }).collect();
+    let depth = (top - floor) / passes as f64;
+    let main: Vec<f64> = (1..=passes).map(|k| if k == passes { floor } else { top - depth * k as f64 }).collect();
 
     let data = data(s, setup, tool, p, depth)?;
     let (_, acceleration, rapid) = machine(setup);
@@ -253,16 +261,14 @@ pub(super) fn build(
         link: Linking { stay_down: false, lift: 0.0, lift_feed: false },
     };
 
-    let frame = work_frame(setup)?;
-    let stock = stock_local(setup, &frame);
     let model = *geometry == CamGeometry::Model;
     let outline = if model || p.region == CamClearRegion::Outside { Some(stock_outline(setup)?) } else { None };
     let levels = if model {
         let step_up = p.step_up.as_ref().map(|e| eval_len(s, e, "step_up")).transpose()?.filter(|v| *v > 1e-6);
-        part_levels(s, setup, &frame, heights.top, &main, axial, step_up)?
+        part_levels(s, setup, &frame, top, &main, axial, step_up)?
     } else {
         let regions = resolve_geometry(s, setup, geometry)?;
-        let mut above = heights.top;
+        let mut above = top;
         main.iter()
             .map(|z| {
                 let up = std::mem::replace(&mut above, *z);
@@ -841,6 +847,50 @@ mod tests {
         }
         assert!(!made.path.moves.is_empty());
         assert_eq!(in_air, 0, "sideways feed moves above the stock's top, in air");
+    }
+
+    /// Sideways feed moves of the first roughing operation of the setup that run higher than `limit` (work Z).
+    fn feed_above(s: &Session, limit: f64) -> (usize, usize) {
+        let setup = &s.doc.machining.setups[0];
+        let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
+        let tool = s.doc.machining.tool(*tool).unwrap();
+        let made = build(s, setup, geometry, params, cut, tool, &Done::default()).unwrap();
+        let mut at = Vec3::new(0.0, 0.0, f64::INFINITY);
+        let (mut high, mut all) = (0, 0);
+        for m in &made.path.moves {
+            if let Some(to) = m.target() {
+                let sideways = (to.x - at.x).abs() > 1e-6 || (to.y - at.y).abs() > 1e-6;
+                if sideways && matches!(m, solidcraft_machining::Move::Feed { .. }) {
+                    all += 1;
+                    if at.z > limit && to.z > limit {
+                        high += 1;
+                    }
+                }
+                at = to;
+            }
+        }
+        (high, all)
+    }
+
+    /// Stock reaching up to 12 mm (work Z -8), the part up to 20: the passes start at the stock's top (stepdown 3 mm, so
+    /// at -8, not at 0 with two passes of air first), and the way down winds from the stock's top, not from the pass
+    /// above it, which would be 2 mm of helix in air. Only the entry's own lead (0.2 mm and a little) lies above.
+    #[test]
+    fn roughing_starts_at_the_stock_top_not_at_the_model_top_above_it() {
+        for model in [false, true] {
+            let mut s = part();
+            run(&mut s, "machining.setup", json!({"name": "Oben", "work_origin": [0, 0, 20], "stock": {"min": [-2, -2, 0], "max": [62, 42, 12]}}));
+            let mut op = json!({"setup": "Oben", "name": "Grob", "tool": 1, "bottom_from": "model_bottom", "bottom": "5 mm", "top_from": "model_top", "retract_from": "model_top",
+                "clearance_from": "model_top", "stepdown": "3 mm", "entry": "auto", "max_deflection": 1.0});
+            if !model {
+                op["faces"] = json!([{"body": "Teil", "at": [15.0, 20.0, 8.0]}]);
+                op["bottom_from"] = json!("geometry");
+            }
+            run(&mut s, "machining.op.rough", op);
+            let (high, all) = feed_above(&s, -8.0 + 0.5);
+            assert!(all > 0);
+            assert_eq!(high, 0, "model {model}: sideways feed moves more than 0.5 mm above the stock's top, in air");
+        }
     }
 
     #[test]
