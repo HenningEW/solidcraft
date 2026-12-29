@@ -4,7 +4,7 @@
     "manufacture.progress.operation": "{name} (operation {n} of {total})",
     "manufacture.progress.stage": "Step {step} of {steps} · {seconds} s",
     "manufacture.progress.working": "Calculating … {seconds} s",
-    "manufacture.progress.cancelled": "Calculation cancelled",
+    "manufacture.progress.cancelled": "Calculation canceled",
     "manufacture.progress.failed_title": "Operation could not be calculated",
     "manufacture.progress.failed_row": "{name}: {why}"
   },

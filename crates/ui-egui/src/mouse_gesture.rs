@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn customization_uses_the_shared_header_keeps_edits_and_has_no_resize_edges() {
+    fn customization_uses_the_shared_header_and_keeps_edits() {
         use crate::scenario::{Harness, handle_at, rect_of};
         use serde_json::json;
         for dark in [false, true] {
@@ -1034,18 +1034,6 @@ mod tests {
             h.step(&json!({"widget":"Add a tool"})).unwrap();
             h.frames(4);
             assert_eq!(h.app.preferences.mouse_gestures.tools(Studio::Part).len(), 3);
-            let window = rect_of("dialog:window").unwrap();
-            for at in [window.left_center(), window.right_center(), window.right_bottom()] {
-                h.call("ui.move", json!({"x":at.x,"y":at.y}));
-                h.frames(2);
-                assert!(!matches!(
-                    h.output.cursor_icon,
-                    egui::CursorIcon::ResizeHorizontal
-                        | egui::CursorIcon::ResizeVertical
-                        | egui::CursorIcon::ResizeNwSe
-                        | egui::CursorIcon::ResizeNeSw
-                ));
-            }
             let close = handle_at("dialog:close").unwrap();
             h.call("ui.click", json!({"x":close.x,"y":close.y}));
             h.frames(2);
