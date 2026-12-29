@@ -739,6 +739,7 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     inputs.extend(limit_inputs());
     inputs.extend(levels::inputs());
     c.auto_feed = c.kind.takes_auto_feed() && c.has_hmax();
+    crate::manufacture_defaults::apply_to_new(app, &mut c, &inputs);
     Some((Kind::Manufacture(Box::new(c)), inputs))
 }
 
@@ -1157,15 +1158,17 @@ impl Operation {
 /// The rows of the page the strip shows, top to bottom.
 pub fn rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     c.normalise_decimals();
+    let _defaults_menu = crate::manufacture_defaults::Scope::enter(c.kind);
     let modes = [tr!(app, "manufacture.mode_simple"), tr!(app, "manufacture.mode_detail")];
     let mut entered = host
         .show([Field::binary("manufacture_detail", tr!(app, "manufacture.mode"), &mut c.detail, modes).with_help(tr!(app, "manufacture.mode_help"))]);
     entered |= rows_page(app, host, c, inputs);
+    crate::manufacture_defaults::after_rows(app, c, inputs);
     c.normalise_decimals();
     entered
 }
 
-fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
+pub(crate) fn rows_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, inputs: &[SelInput]) -> bool {
     match c.tab {
         ORIENT => orient::rows(app, host, c, inputs),
         TOOL if c.kind == OpKind::Rough => choose_tool(app, host, c) | roughing::tool_rows(app, host, c),
