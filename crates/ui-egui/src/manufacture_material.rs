@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_machining::{Dexels, Move, Tool, ToolShape, Toolpath};
 
