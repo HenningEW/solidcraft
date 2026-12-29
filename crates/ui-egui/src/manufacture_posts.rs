@@ -385,7 +385,7 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
                 ui.colored_label(t.error, error);
             }
             if existing && desktop {
-                *want_external = ui_kit::button(ui, tr!(app, "manufacture.posts.external"), Button::Enabled(true)).clicked();
+                *want_external = ui_kit::button(ui, tr!(app, "manufacture.posts.external"), ui_kit::Button::Enabled(true)).clicked();
             }
         },
     )
