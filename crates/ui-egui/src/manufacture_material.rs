@@ -1489,4 +1489,75 @@ mod tests {
         assert_eq!(m.position_part(0.0), (1, 0));
         assert_eq!(m.position_part(9.0), (4, 0));
     }
+
+    /// A roughing path like Test.sc's (stock 50 x 25 x 20, cutter 10 mm): five levels of zigzag rows with a point every 0.5 mm.
+    #[cfg(test)]
+    fn bench_points() -> Vec<[f64; 4]> {
+        let mut pts = vec![[5.0, 2.0, 25.0, 0.0]];
+        for (level, z) in [16.0, 12.0, 8.0, 4.0, 1.0].into_iter().enumerate() {
+            for row in 0..26 {
+                let y = 2.0 + 0.8 * f64::from(row);
+                let forward = (row + level as i32) % 2 == 0;
+                for k in 0..=80 {
+                    let x = if forward { 5.0 + 0.5 * f64::from(k) } else { 45.0 - 0.5 * f64::from(k) };
+                    pts.push([x, y, z, 600.0]);
+                }
+            }
+        }
+        pts
+    }
+
+    /// Timing of the simulation at a cell width (run with `--ignored --nocapture`): the run through the program, the mesh, a jump and
+    /// scrubbing, a part of a move.
+    #[test]
+    #[ignore = "a timing, not a test"]
+    fn manufacture_material_bench_cell_costs() {
+        use std::time::Instant;
+        for cell in [0.25, 0.1] {
+            let points = bench_points();
+            let frame = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+            let marks = (0..points.len()).collect();
+            let plan = Arc::new(Plan {
+                frame,
+                stock: ([0.0; 3], [50.0, 25.0, 20.0]),
+                cell,
+                ops: vec![PlanOp { tool: tool(10.0), points, marks, axis: [0.0, 0.0, 1.0] }],
+                model: Vec::new(),
+            });
+            let total = plan.total();
+            let mut m = Machine::new(plan).expect("machine");
+            let (nx, ny) = m.grid.size();
+            let t = Instant::now();
+            while m.work(None).is_some() {}
+            let run = t.elapsed();
+            let checkpoints = m.checkpoints.len();
+            let t = Instant::now();
+            let surface = m.grid.surface_mesh_clipped(MOST_QUADS);
+            let surface_time = t.elapsed();
+            let t = Instant::now();
+            let mesh = m.show(total);
+            let mesh_time = t.elapsed();
+            let t = Instant::now();
+            let _ = m.show(total / 2);
+            let jump = t.elapsed();
+            let t = Instant::now();
+            for k in 1..=10 {
+                let _ = m.show(total / 2 + k * 50);
+            }
+            let scrub = t.elapsed() / 10;
+            let _ = m.show(total / 2);
+            let t = Instant::now();
+            let part = m.partial(total / 2, 4).is_some();
+            let clone_cut = t.elapsed();
+            let t = Instant::now();
+            let _ = m.show_part(total / 2, 4);
+            let part_mesh = t.elapsed();
+            println!(
+                "BENCH cell {cell}: {nx}x{ny} columns, {total} points | run {run:?} ({checkpoints} checkpoints) | surface {surface_time:?} ({} quads, truncated {}) | show-all {mesh_time:?} ({} quads) | jump back {jump:?} | scrub +50 points {scrub:?} | part cut {clone_cut:?} ({part}) | show_part {part_mesh:?}",
+                surface.positions.len() / 4,
+                surface.truncated,
+                mesh.quads.len(),
+            );
+        }
+    }
 }
