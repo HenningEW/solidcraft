@@ -1382,6 +1382,7 @@ pub struct Window<'a> {
     wrap_actions: bool,
     page_header_in_titlebar: bool,
     takes_keyboard: bool,
+    resizable: bool,
 }
 
 impl<'a> Window<'a> {
@@ -1409,7 +1410,16 @@ impl<'a> Window<'a> {
             wrap_actions: false,
             page_header_in_titlebar: false,
             takes_keyboard: true,
+            resizable: true,
         }
+    }
+
+    /// Every system window can be dragged to another size by its edges and corners; the card
+    /// width given at construction stays the opening size. A status card that only reports
+    /// progress keeps its size.
+    pub fn fixed_size(mut self) -> Self {
+        self.resizable = false;
+        self
     }
 
     /// A window that appears on its own (an offer after a file opens, a status card) leaves the
@@ -1517,7 +1527,7 @@ impl<'a> Window<'a> {
         // No footer handles either key, so leave both in the shared input queue.
         self.enter_submits = true;
         self.escape_closes = true;
-        self.leave_keys_to_view().actions("", "", None).show(ctx, true, body);
+        self.fixed_size().leave_keys_to_view().actions("", "", None).show(ctx, true, body);
     }
 
     /// Draw shared header, content and optional footer, retaining the caller's IDs.
@@ -1577,7 +1587,19 @@ impl<'a> Window<'a> {
             let action = if self.ok.is_empty() && self.cancel.is_empty() && self.apply.is_none() && !self.left_slot {
                 super::Action::None
             } else {
-                super::actions::draw_footer(
+                // A window dragged taller than its content keeps its footer at the bottom: the
+                // height the footer took last frame is what the gap leaves free.
+                let footer_key = self.id.with("sc_window_footer_height");
+                if self.resizable
+                    && let Some(footer) = ui.ctx().data(|d| d.get_temp::<f32>(footer_key))
+                {
+                    let gap = ui.available_height() - footer;
+                    if gap.is_finite() && gap > 2.0 {
+                        ui.add_space(gap);
+                    }
+                }
+                let before = ui.min_rect().bottom();
+                let drawn = super::actions::draw_footer(
                     ui,
                     self.ok,
                     self.cancel,
@@ -1585,7 +1607,12 @@ impl<'a> Window<'a> {
                     super::Footer { apply: self.apply, nothing_to_apply: self.nothing_to_apply, ..Default::default() },
                     stacked_height,
                     left,
-                )
+                );
+                if self.resizable {
+                    let height = ui.min_rect().bottom() - before;
+                    ui.ctx().data_mut(|d| d.insert_temp(footer_key, height));
+                }
+                drawn
             };
             (close, action)
         })
@@ -1718,14 +1745,21 @@ impl<'a> Window<'a> {
             solidcraft_ui_registry::publish_rect("dialog:window", shown.response.rect);
             return shown.inner;
         }
+        // The opening width stays `inner_width`; a resizable card can be narrowed to three
+        // quarters of it and widened up to the screen.
+        let (min_width, max_width) = if self.resizable {
+            (inner_width * 0.75, (dimension(ctx.content_rect().width()) - frame.total_margin().sum().x).max(inner_width))
+        } else {
+            (inner_width, inner_width)
+        };
         let window = super::Container::new(ctx, super::Surface::Window)
             .window(self.title)
             .id(self.id)
             .title_bar(false)
             .collapsible(false)
-            .resizable(false)
-            .min_width(inner_width)
-            .max_width(inner_width)
+            .resizable(self.resizable)
+            .min_width(min_width)
+            .max_width(max_width)
             .default_width(inner_width)
             .scroll(false)
             .frame(frame)
