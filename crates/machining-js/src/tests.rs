@@ -76,7 +76,8 @@ fn machining_program() -> Program {
     Program {
         comment: String::new(),
         name: "Plate (rev 2)".into(),
-        work_offset: Some(2), stock: None,
+        work_offset: Some(2),
+        stock: None,
         operations: vec![op("Contour", tool(1, 6.0), true, contour_path), op("Pocket", tool(2, 4.0), false, pocket_path)],
     }
 }
@@ -994,7 +995,8 @@ fn turning_program() -> Program {
     Program {
         name: "Welle".into(),
         comment: String::new(),
-        work_offset: Some(1), stock: None,
+        work_offset: Some(1),
+        stock: None,
         operations: vec![
             Operation {
                 name: "Schruppen".into(),
@@ -1181,7 +1183,8 @@ fn driven_program(plan: &solidcraft_machining::turn_driven::DrivenPlan, tool: &T
     Program {
         name: "Driven".into(),
         comment: String::new(),
-        work_offset: Some(1), stock: None,
+        work_offset: Some(1),
+        stock: None,
         operations: vec![Operation {
             name: "Bohren".into(),
             tool: tool.clone(),
@@ -1456,9 +1459,11 @@ fn the_840d_writes_compensation_dwell_and_tapping_as_asked() {
     // The default edge is D1, also in G41/G42 (tool 5 here, not D5).
     let comp = text_of(&post, &compensated_program());
     assert!(has_line(&comp, "G41 D1") && has_line(&comp, "G40") && !comp.contains("D5"), "{comp}");
-    // The host's read-back compares D with the tool number: tool 5 with D1 shows as a deviation.
+    // The read-back holds D to what the post writes (`dMode: one`: D1 for every tool), so tool 5 with D1 is no deviation; D5 against it is.
     let cp = compensated_program();
-    assert!(!readback(&comp, &cp, &post.readback_post()).unwrap().within(), "{comp}");
+    assert!(readback(&comp, &cp, &post.readback_post()).unwrap().within(), "{comp}");
+    let wrong = comp.replace("G41 D1", "G41 D5");
+    assert!(!readback(&wrong, &cp, &post.readback_post()).unwrap().within(), "{wrong}");
     let tool_d = props_of(&[("dMode", json!("tool"))]);
     let by_tool = post.encode_with(&cp, &tool_d).unwrap().text;
     assert!(has_line(&by_tool, "G41 D5") && has_line(&by_tool, "D5"), "{by_tool}");
@@ -1709,7 +1714,8 @@ fn tilted_program() -> Program {
     Program {
         comment: String::new(),
         name: "tilt".into(),
-        work_offset: None, stock: None,
+        work_offset: None,
+        stock: None,
         operations: vec![side("flat", -1.0, None), side("side", -2.0, Some(tilt)), side("flat again", -3.0, None)],
     }
 }
@@ -2048,7 +2054,8 @@ fn mill_turn_mill() -> Program {
     Program {
         name: "Mixed".into(),
         comment: String::new(),
-        work_offset: Some(1), stock: None,
+        work_offset: Some(1),
+        stock: None,
         operations: vec![
             mill("Fraesen", true, vec![Move::Rapid { to: at3(0.0, 0.0, 10.0) }, Move::Feed { to: at3(0.0, 0.0, -1.0), feed: 200.0 }]),
             turn,
