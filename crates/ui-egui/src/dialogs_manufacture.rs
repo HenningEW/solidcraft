@@ -237,6 +237,9 @@ pub struct Operation {
     pub(crate) orient: OrientUi,
 }
 
+/// A contour's side choice that lets the engine find the side from the part (the fourth: outside, inside, on, auto).
+pub(crate) const SIDE_AUTO: usize = 3;
+
 /// The limit's tool positions, by their command values.
 const LIMIT_TOOLS: [&str; 3] = ["inside", "center", "outside"];
 
@@ -700,7 +703,8 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
         cut: CuttingFields::default(),
         plunge_feed: String::new(),
         coolant: Coolant::Off,
-        side: 0,
+        // Picked edges: the side without part material is found (Auto, the last choice).
+        side: if kind == OpKind::Contour { SIDE_AUTO } else { 0 },
         clearance: "10 mm".into(),
         retract: "2 mm".into(),
         top: "0 mm".into(),
@@ -903,9 +907,10 @@ pub fn for_operation_in(app: &SolveApp, setup: Option<&str>, name: &str) -> Resu
         }
         CamOperation::Contour { params, .. } => {
             c.side = match params.side {
-                CamSide::Outside | CamSide::Auto => 0,
+                CamSide::Outside => 0,
                 CamSide::Inside => 1,
                 CamSide::On => 2,
+                CamSide::Auto => SIDE_AUTO,
             };
             (c.conventional, c.stock_to_leave, c.tolerance, c.ramp_angle) =
                 (!params.climb, length(&params.stock_to_leave), length(&params.tolerance), angle(&params.ramp_angle));
@@ -1689,17 +1694,33 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
     }
     let sides = [tr!(app, "manufacture.outside"), tr!(app, "manufacture.inside"), tr!(app, "manufacture.on")];
     let path_sides = [tr!(app, "manufacture.side_left"), tr!(app, "manufacture.side_right"), tr!(app, "manufacture.on")];
+    // Faces know no Auto: it stays in the window for edges, and shows as outside here.
+    let mut face_side = if c.side == SIDE_AUTO { 0 } else { c.side };
+    let face_before = face_side;
     if c.kind == OpKind::Contour {
         if edges {
+            let on = c.side == 2;
+            let auto_sides = [sides[0], sides[1], sides[2], tr!(app, "manufacture.side_auto")];
             fields.push(
-                Field::choice("manufacture_path_side", tr!(app, "manufacture.path_side"), &mut c.leads.path_side, &path_sides)
-                    .with_help(tr!(app, "manufacture.path_side_help")),
+                Field::choice("manufacture_side", tr!(app, "manufacture.side"), &mut c.side, &auto_sides)
+                    .with_help(tr!(app, "manufacture.side_auto_help")),
             );
+            // Only "on" the path follows the picked direction: left or right of it.
+            if on {
+                fields.push(
+                    Field::choice("manufacture_path_side", tr!(app, "manufacture.path_side"), &mut c.leads.path_side, &path_sides)
+                        .with_help(tr!(app, "manufacture.path_side_help")),
+                );
+            }
         } else {
-            fields.push(Field::choice("manufacture_side", tr!(app, "manufacture.side"), &mut c.side, &sides));
+            fields.push(Field::choice("manufacture_side", tr!(app, "manufacture.side"), &mut face_side, &sides));
         }
     }
-    host.show(fields)
+    let entered = host.show(fields);
+    if face_side != face_before {
+        c.side = face_side;
+    }
+    entered
 }
 
 fn face_steps_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation) -> bool {
@@ -2204,7 +2225,9 @@ pub fn commands(app: &SolveApp, c: &Operation, inputs: &[SelInput]) -> Result<Ve
         params["spindle_rpm"] = json!(rpm);
     }
     if c.kind == OpKind::Contour {
-        params["side"] = json!(["outside", "inside", "on"].get(c.side).copied().unwrap_or("outside"));
+        // Auto is for picked edges; faces are cut outside.
+        let side = if c.side == SIDE_AUTO && edges.is_empty() { 0 } else { c.side };
+        params["side"] = json!(["outside", "inside", "on", "auto"].get(side).copied().unwrap_or("outside"));
         let l = &c.leads;
         let kind = |i: usize| LEAD_KINDS.get(i).copied().unwrap_or("none");
         params["lead_in"] = json!(kind(l.kind_in));
@@ -2621,6 +2644,8 @@ mod tests {
             inputs[1].items.push(crate::dialogs::edge_sel_on(&h.app.session, None, cad_values::Vec3::new(at[0], at[1], at[2])).unwrap());
         }
         c.bottom = "-3 mm".into();
+        // On the picked direction: the path side is the one asked for.
+        c.side = 2;
         c.stock_to_leave = "0,05".into();
         c.stock_axial = "0,1 mm".into();
         c.normalise_decimals();

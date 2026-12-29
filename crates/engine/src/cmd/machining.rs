@@ -2619,6 +2619,13 @@ fn contour_side_info(s: &Session, setup: &CamSetup, op: &CamOperation) -> Option
     sorted_chains(s, setup, edges, params, &cut).ok().map(|sided| sided.info)
 }
 
+/// `side_detected` of the stored contour `name` of `setup`, as its reply gave it: what a window shows of the side found.
+pub fn contour_side_of(s: &Session, setup: &str, name: &str) -> Option<Value> {
+    let setup = live_setup(s, setup).ok()?;
+    let op = setup.operations.iter().find(|op| op.name() == name)?;
+    contour_side_info(s, &setup, op)
+}
+
 /// A contour the control compensates, with a limit: the limit works on the tool centre, so SolidCraft compensates.
 fn tool_compensated(op: &CamOperation) -> Option<CamOperation> {
     let CamOperation::Contour { params, .. } = op else { return None };
