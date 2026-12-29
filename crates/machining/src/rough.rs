@@ -161,7 +161,8 @@ pub fn rough(
         }
     }
     if !out.path.moves.is_empty() {
-        crate::check::verify(&out.path, &heights)?;
+        // Links over clear ground go as a level rapid a millimetre above the depth (proved clear when they are written).
+        crate::check::verify_linked(&out.path, &heights, true)?;
     }
     Ok(out)
 }
@@ -538,7 +539,7 @@ fn finish(
         // The machine's own limit counts for the time of a way at depth.
         limits(params).cap(link),
         params.rapid.unwrap_or(5000.0),
-        (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0)),
+        (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0), params.link_distance.is_some()),
     ) else {
         return Ok(None);
     };
@@ -762,7 +763,7 @@ fn trim(
     cut: &Cut,
     link: f64,
     rapid: f64,
-    (near, stay): (f64, f64),
+    (near, stay, explicit): (f64, f64, bool),
 ) -> Option<Toolpath> {
     let h = &cut.heights;
     let z = h.bottom;
@@ -806,7 +807,9 @@ fn trim(
     // From `stay` 0 (never) over 0.5 (equal time) to 1 (always, whatever the length): how much longer a way at depth may take.
     let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
     // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
-    let reach = (4.0 * r).max(near);
+    // The user's own `link_distance` has the say: `stay_down` then only stretches it (to 4 times at 1); without one a way
+    // of a few cutter diameters is meant.
+    let reach = if explicit { near * (1.0 + 3.0 * stay) } else { (4.0 * r).max(near) };
     let stays_within = |d: f64, most: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= most && d / link <= (lift + d / rapid) * weight)));
     let stays = |d: f64| stays_within(d, reach);
     // The path's own way round (a loop) may be twice as long as a straight one before it is left out for a lift.
@@ -924,8 +927,22 @@ fn trim(
                 let from = Vec2::new(p.x, p.y);
                 (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && stays(from.dist(to)) && straight(&seen, from, to)
             });
+            // Over clear ground but too far to stay down: up one millimetre, across at rapid, down again (a level rapid is a
+            // lifted link, which `verify_linked` allows; the way was proved clear of material and part).
+            let hop = !chord
+                && start.z + 1.0 < h.retract
+                && at.is_some_and(|p| {
+                    let from = Vec2::new(p.x, p.y);
+                    (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && from.dist(to) > near && straight(&seen, from, to)
+                });
             if chord {
                 out.push(Move::Feed { to: start, feed: link });
+            } else if hop {
+                if let Some(p) = at {
+                    out.push(Move::Rapid { to: Vec3::new(p.x, p.y, z + 1.0) });
+                }
+                out.push(Move::Rapid { to: Vec3::new(start.x, start.y, z + 1.0) });
+                out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
             } else {
                 match at {
                     None => out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.clearance) }),
