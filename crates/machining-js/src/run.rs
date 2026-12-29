@@ -24,6 +24,56 @@ pub(crate) fn read_info(source: &str, limits: &Limits) -> Result<PostInfo, CamEr
     PostInfo::from_json(&json)
 }
 
+/// Which arcs of a path are the lead arcs of a compensation the controller makes (1: the lead-in, 2: the lead-out), by index:
+/// the arc that follows the switching on after one straight move and runs on in the same direction, and the arc that ends
+/// where the switching off is, with a straight move going on from it in its direction. A contour arc beside a straight lead is not.
+fn lead_arcs(moves: &[Move]) -> Vec<u8> {
+    let mut out = vec![0u8; moves.len()];
+    let mut before: Vec<Option<Vec3>> = Vec::with_capacity(moves.len());
+    let mut at: Option<Vec3> = None;
+    for m in moves {
+        before.push(at);
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+    }
+    // Whether the arc `m` from `from` leaves (or, with `end`, arrives) along `dir` (x, y).
+    let along = |m: &Move, from: Vec3, end: bool, dir: (f64, f64)| -> bool {
+        let Move::Arc { to, center, ccw, .. } = *m else { return false };
+        let p = if end { to } else { from };
+        let (rx, ry) = (p.x - center.x, p.y - center.y);
+        let turn = if ccw { 1.0 } else { -1.0 };
+        let tangent = (-ry * turn, rx * turn);
+        let (lt, ld) = ((tangent.0 * tangent.0 + tangent.1 * tangent.1).sqrt(), (dir.0 * dir.0 + dir.1 * dir.1).sqrt());
+        if !(lt > 1e-9) || !(ld > 1e-9) {
+            return false;
+        }
+        let (cross, dot) = (tangent.0 * dir.1 - tangent.1 * dir.0, tangent.0 * dir.0 + tangent.1 * dir.1);
+        dot > 0.0 && (cross / (lt * ld)).abs() < 1e-3
+    };
+    for (i, m) in moves.iter().enumerate() {
+        let Move::Compensate { mode, .. } = *m else { continue };
+        if mode == CompMode::Off {
+            // The arc before the switching off, a straight move after it.
+            let (Some(prev), Some(Move::Feed { to: next, .. })) = (i.checked_sub(1).and_then(|k| moves.get(k)), moves.get(i + 1)) else { continue };
+            let (Some(Some(start)), Some(end)) = (i.checked_sub(1).and_then(|k| before.get(k)), prev.target()) else { continue };
+            if along(prev, *start, true, (next.x - end.x, next.y - end.y))
+                && let Some(slot) = i.checked_sub(1).and_then(|k| out.get_mut(k))
+            {
+                *slot = 2;
+            }
+        } else if let (Some(Move::Feed { to: q, .. }), Some(arc), Some(Some(p))) = (moves.get(i + 1), moves.get(i + 2), before.get(i + 1)) {
+            // A straight move after the switching on, then the arc that goes on in its direction.
+            if along(arc, *q, false, (q.x - p.x, q.y - p.y))
+                && let Some(slot) = out.get_mut(i + 2)
+            {
+                *slot = 1;
+            }
+        }
+    }
+    out
+}
+
 fn unsafe_input(why: String) -> CamError {
     CamError::Unsafe(why)
 }
@@ -179,7 +229,8 @@ fn operation_json(
     let lateral = driven.is_some_and(|d| d.mode.unrolled());
     let mut pos: Option<Vec3> = None;
     let mut moves: Vec<Value> = Vec::with_capacity(op.path.moves.len());
-    for m in &op.path.moves {
+    let lead_arcs = lead_arcs(&op.path.moves);
+    for (index, m) in op.path.moves.iter().enumerate() {
         if m.target().is_some_and(|to| !finite(to)) {
             return Err(unsafe_input(format!("operation `{}` has a coordinate that is not a finite number", op.name)));
         }
@@ -209,7 +260,8 @@ fn operation_json(
                     u8::from(ccw),
                     c(center.x - from.x),
                     c(center.y - from.y),
-                    arc_sweep(from, to, center, ccw)
+                    arc_sweep(from, to, center, ccw),
+                    lead_arcs.get(index).copied().unwrap_or(0)
                 ]));
             }
             Move::ArcXz { to, center, ccw, feed } => {

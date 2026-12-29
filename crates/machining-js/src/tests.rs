@@ -1667,7 +1667,7 @@ fn a_840d_post_with_a_slip_fails_the_readback() {
     };
     let (written, planned) = minutes(&good);
     assert!((planned - 0.11972).abs() < 1e-4 && (written - planned).abs() < 1e-3, "{written} {planned}");
-    let (written, planned) = minutes(&good.replace("feed.format(m.feed)]));", "feed.format(m.feed * 1.5)]));"));
+    let (written, planned) = minutes(&good.replace("feed.format(m.feed), mark]));", "feed.format(m.feed * 1.5), mark]));"));
     assert!((written - 0.08481).abs() < 1e-3 && (written - planned).abs() > 0.03, "{written} {planned}");
     // A wrong work offset is no geometry either (the read-back does not know the zero): it is the
     // written text that is held against the setup's offset. A slip by one writes G56 for the setup's G55.
