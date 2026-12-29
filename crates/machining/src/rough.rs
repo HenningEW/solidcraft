@@ -498,7 +498,7 @@ fn around(
 #[allow(clippy::too_many_arguments)]
 fn finish(
     path: Toolpath,
-    // For a path with its own way down: which moves go from one area to another; `None` for a path that needs one.
+    // `Some` for a path with its own way down; `None` for a path that needs one.
     own: Option<&[bool]>,
     free: &dyn Fn(Vec2) -> bool,
     stock: &Stock,
@@ -511,8 +511,6 @@ fn finish(
 ) -> Result<Option<(Toolpath, LoadReport)>> {
     let r = tool.radius();
     let z = cut.heights.bottom;
-    let mut between: Vec<bool> = own.map_or_else(Vec::new, <[bool]>::to_vec);
-    between.resize(path.moves.len(), false);
     let (path, must) = if own.is_some() {
         let must = descents(&path, stock, r);
         (path, must)
@@ -522,8 +520,6 @@ fn finish(
             made
         }
     };
-    between.resize(path.moves.len(), false);
-    let (_, between) = split(&path, &between, r);
     let (pieces, must) = split(&path, &must, r);
     let (angles, _) = measure_in(&pieces, stock, r, &[z])?;
     let link = params
@@ -534,12 +530,13 @@ fn finish(
         &pieces,
         &angles,
         &must,
-        &between,
         stock,
+        free,
         grain,
         r,
         cut,
-        link,
+        // The machine's own limit counts for the time of a way at depth.
+        limits(params).cap(link),
         params.rapid.unwrap_or(5000.0),
         (params.link_distance.unwrap_or(2.0 * r), params.stay_down.clamp(0.0, 1.0)),
     ) else {
@@ -750,15 +747,16 @@ fn split(path: &Toolpath, must: &[bool], r: f64) -> (Toolpath, Vec<bool>) {
     (Toolpath { moves: out }, keep)
 }
 
-/// The moves that cut, with a little air before and after, linked over the retract height. `None`
-/// when nothing cuts.
+/// The moves that cut, with a little air before and after. Between two of them the cutter never follows the loops that
+/// cut nothing: it goes straight at depth where the ground is clear and the way is short (see `link_distance` and the
+/// weighing of `stay_down`), and otherwise lifts, crosses at rapid and goes down again. `None` when nothing cuts.
 #[allow(clippy::too_many_arguments)]
 fn trim(
     path: &Toolpath,
     angles: &[Option<f64>],
     must: &[bool],
-    between: &[bool],
     stock: &Stock,
+    free: &dyn Fn(Vec2) -> bool,
     grain: f64,
     r: f64,
     cut: &Cut,
@@ -803,9 +801,8 @@ fn trim(
         return None;
     }
     let mut keep = cuts.clone();
-    // A way through the air between two cuts stays at depth while that is no slower than a lift.
-    let rise = h.retract - z;
-    let lift = 2.0 * rise / rapid + (rise - 1.0).max(0.0) / cut.feeds.cut + rise.min(1.0) / cut.feeds.plunge;
+    // A very short way between two cuts stays as the path has it. Every other one is made when the path is written:
+    // straight at depth if the ground there is clear, else over the retract height.
     let mut last: Option<usize> = None;
     for i in 0..n {
         if !cuts[i] {
@@ -814,15 +811,7 @@ fn trim(
         if let Some(l) = last
             && i > l + 1
             && (l + 1..i).all(level)
-            && {
-                let way = lengths[l + 1..i].iter().sum::<f64>();
-                // Within an area the cutter stays down. From one area to another, short ways stay down and longer
-                // ones go as the slider says: at 1 always down, at 0 never, in between the way's time is weighed
-                // against a lift's (equal at one half).
-                !between.get(l + 1..i).is_some_and(|b| b.contains(&true))
-                    || way <= near
-                    || (stay > 0.0 && way / link < (lift + 2.0 * r / rapid) * if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) })
-            }
+            && lengths[l + 1..i].iter().sum::<f64>() <= near
         {
             keep[l + 1..i].fill(true);
         }
@@ -873,6 +862,23 @@ fn trim(
             clear_along(&mut left, start, &path.moves[k], z, r);
         }
     }
+    // What a way at depth costs against a lift (minutes): up, over and down at rapid, and the last millimetre at the plunge feed.
+    let rise = h.retract - z;
+    let lift = 2.0 * rise / rapid + rise.min(1.0) / cut.feeds.plunge;
+    // From `stay` 0 (never) over 0.5 (equal time) to 1 (always, whatever the length): how much longer a way at depth may take.
+    let weight = if stay >= 1.0 { f64::INFINITY } else { stay / (1.0 - stay) };
+    // Beyond `near` the cutter runs over cleared ground at the link feed only for a few cutter diameters.
+    let reach = (4.0 * r).max(near);
+    let stays = |d: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= reach && d / link <= (lift + d / rapid) * weight)));
+    // A straight way at depth: inside the area the cutter may go in, and with no material left under it.
+    let straight = |seen: &Stock, a: Vec2, b: Vec2| {
+        let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 4000.0) as usize;
+        (0..=steps).all(|k| {
+            let q = a.lerp(b, k as f64 / steps as f64);
+            (k == 0 || k == steps || free(q)) && !seen.touches(q, 0.98 * r)
+        })
+    };
+    let mut seen = stock.clone();
     let mut out: Vec<Move> = Vec::new();
     let mut at: Option<Vec3> = None;
     for i in 0..n {
@@ -888,18 +894,29 @@ fn trim(
             && at.is_none_or(|p| p.dist(start) > 1e-6)
             && !matches!(m, Move::Rapid { .. })
         {
-            match at {
-                None => out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.clearance) }),
-                Some(p) if p.z < h.retract => out.push(Move::Rapid { to: Vec3::new(p.x, p.y, h.retract) }),
-                Some(_) => {}
-            }
-            out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
-            // Down in the air: the path was there before without meeting anything.
-            if start.z + 1.0 < h.retract {
-                out.push(Move::Feed { to: Vec3::new(start.x, start.y, start.z + 1.0), feed: cut.feeds.cut });
-            }
-            if start.z < h.retract {
-                out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
+            let to = Vec2::new(start.x, start.y);
+            let chord = at.is_some_and(|p| {
+                let from = Vec2::new(p.x, p.y);
+                (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && stays(from.dist(to)) && straight(&seen, from, to)
+            });
+            if chord {
+                out.push(Move::Feed { to: start, feed: link });
+            } else {
+                match at {
+                    None => out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.clearance) }),
+                    Some(p) if p.z < h.retract => out.push(Move::Rapid { to: Vec3::new(p.x, p.y, h.retract) }),
+                    Some(_) => {}
+                }
+                out.push(Move::Rapid { to: Vec3::new(start.x, start.y, h.retract) });
+                // Down in the air: nothing stands under the cutter there, so at rapid to a millimetre above the depth
+                // (where something might stand, at the cutting feed as before).
+                if start.z + 1.0 < h.retract {
+                    let down = Vec3::new(start.x, start.y, start.z + 1.0);
+                    out.push(if seen.touches(to, 0.98 * r) { Move::Feed { to: down, feed: cut.feeds.cut } } else { Move::Rapid { to: down } });
+                }
+                if start.z < h.retract {
+                    out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
+                }
             }
             at = Some(start);
         } else if out.is_empty()
@@ -908,6 +925,7 @@ fn trim(
             out.push(Move::Rapid { to: Vec3::new(to.x, to.y, h.clearance) });
         }
         out.push(m);
+        clear_along(&mut seen, starts[i], &m, z, r);
         at = m.target().or(at).or(starts[i]);
     }
     Some(Toolpath { moves: out })
@@ -1494,6 +1512,48 @@ mod tests {
         for p in [(-2.0, -2.0), (40.0, 5.0), (40.0, 48.0), (78.0, 52.0), (38.0, 25.0)] {
             assert!((field.height(Vec2::new(p.0, p.1)) - 10.0).abs() < 1e-6, "{p:?} {}", field.height(Vec2::new(p.0, p.1)));
         }
+    }
+
+    /// Two pins on a plate (like a plate with two studs in a block of stock): between the islands and around them the cutter
+    /// never runs on at the feed over ground that is cleared already, however the loops come round: a way longer than
+    /// `link_distance` is a lift, and the way down in the air is at rapid.
+    #[test]
+    fn nothing_is_fed_over_cleared_ground_between_the_islands() {
+        let outline = rect(0.0, 0.0, 80.0, 50.0);
+        let parts = vec![rect(10.0, 10.0, 30.0, 40.0), rect(50.0, 10.0, 70.0, 40.0)];
+        let solid = || Field::new(Vec3::new(0.0, 0.0, -20.0), Vec3::new(80.0, 50.0, 0.0), 5.0).unwrap();
+        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true };
+        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts, open: true };
+        let near = 1.0;
+        let params = ClearParams { stay_down: 0.0, link_distance: Some(near), ..Default::default() };
+        let mut field = solid();
+        let made = rough(&[top, side], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &cut(-12.0)).unwrap();
+        assert!(made.tight.is_empty() && made.dives == 0 && made.missed == 0.0);
+        // Follow the path through the stock: where no material stands under a feed move at depth, it is idle.
+        let (mut walk, mut pos) = (solid(), None::<Vec3>);
+        let (mut run, mut longest, mut rapids) = (0.0_f64, 0.0_f64, 0);
+        for m in &made.path.moves {
+            let Some(to) = m.target() else { continue };
+            if let Some(from) = pos {
+                let level = (from.z - to.z).abs() < 1e-9 && matches!(m, Move::Feed { .. } | Move::Arc { .. });
+                if level {
+                    let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+                    let steps = if matches!(m, Move::Feed { .. }) { (a.dist(b) / 0.5).ceil().max(1.0) as usize } else { 1 };
+                    let idle = (1..=steps).all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.5) <= to.z + 0.01);
+                    run = if idle { run + a.dist(b) } else { 0.0 };
+                    longest = longest.max(run);
+                } else {
+                    rapids += usize::from(matches!(m, Move::Rapid { .. }));
+                    run = 0.0;
+                }
+                walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
+            }
+            pos = Some(to);
+        }
+        println!("longest idle feed {longest:.1} mm, {rapids} rapids, {:.0} mm of feed", made.path.stats().cut_length);
+        // Up to a way of `link_distance`, plus the little air that is kept before and after a cut (0.8 radius) twice.
+        assert!(longest <= near + 2.0 * 0.8 * 5.0 + 1.0, "{longest:.1} mm of feed over cleared ground in one piece");
+        assert!(rapids > 0);
     }
 
     /// A rim only a little wider than nothing around the part is taken off down to the floor, all round.
