@@ -75,7 +75,7 @@ pub(crate) struct PlanResult {
 pub struct State {
     pub(crate) previous_tab: Option<String>,
     /// The design revision the shown toolpaths were made for.
-    shown_revision: Option<u64>,
+    pub(crate) shown_revision: Option<u64>,
     pub(crate) shown: Vec<ShownOp>,
     /// The setup (and operation) the Browser row last picked: its toolpath is drawn heavier.
     pub(crate) picked: Option<(String, Option<String>)>,

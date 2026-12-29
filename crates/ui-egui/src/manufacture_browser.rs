@@ -212,7 +212,7 @@ pub(crate) fn show(app: &mut SolveApp, rows: &mut Rows<'_>, _acts: &mut Actions)
         // A saved toolpath that no longer stands is marked (the notice offers to recalculate it).
         let stale = match &row.target {
             Target::Op { setup, name } => app.manufacture.stale.iter().any(|s| &s.setup == setup && &s.op == name),
-            Target::Setup(_) => false,
+            Target::Setup(_) | Target::Geometry { .. } => false,
         };
         if stale && trouble.is_none() {
             trouble = Some(crate::ui_kit::StatusTip {

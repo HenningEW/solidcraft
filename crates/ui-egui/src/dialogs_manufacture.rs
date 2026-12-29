@@ -1693,6 +1693,7 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
         fields.push(Field::hint("manufacture_contour_pick_help", tr!(app, "manufacture.contour_pick_help")));
     }
     let sides = [tr!(app, "manufacture.outside"), tr!(app, "manufacture.inside"), tr!(app, "manufacture.on")];
+    let auto_sides = [sides[0], sides[1], sides[2], tr!(app, "manufacture.side_auto")];
     let path_sides = [tr!(app, "manufacture.side_left"), tr!(app, "manufacture.side_right"), tr!(app, "manufacture.on")];
     // Faces know no Auto: it stays in the window for edges, and shows as outside here.
     let mut face_side = if c.side == SIDE_AUTO { 0 } else { c.side };
@@ -1700,7 +1701,6 @@ fn geometry_page(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operation, in
     if c.kind == OpKind::Contour {
         if edges {
             let on = c.side == 2;
-            let auto_sides = [sides[0], sides[1], sides[2], tr!(app, "manufacture.side_auto")];
             fields.push(
                 Field::choice("manufacture_side", tr!(app, "manufacture.side"), &mut c.side, &auto_sides)
                     .with_help(tr!(app, "manufacture.side_auto_help")),
