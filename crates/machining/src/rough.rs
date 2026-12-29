@@ -892,9 +892,7 @@ fn trim(
         {
             let (a, b) = (Vec2::new(a.x, a.y), Vec2::new(b.x, b.y));
             let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 2000.0) as usize;
-            // Under the grain of a cut (the engagement below `RUN`, a film of a few hundredths of a millimetre) is not material.
-            let film = r * RUN.det_cos();
-            if (0..=steps).all(|k| !left.touches(a.lerp(b, k as f64 / steps as f64), film)) {
+            if (0..=steps).all(|k| !left.touches(a.lerp(b, k as f64 / steps as f64), r)) {
                 keep[i] = false;
                 continue;
             }
