@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod auto;
+pub mod progress;
 mod chain;
 mod chamfer;
 mod check;

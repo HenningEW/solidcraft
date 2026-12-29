@@ -92,7 +92,11 @@ pub fn rough(
     let slowest = entry.feed.unwrap_or(cut.feeds.plunge);
     let work = work_list(levels, outline, tool, params)?;
     let order = if params.area_by_area { by_area(&work, tool, params)? } else { (0..work.len()).collect() };
-    for item in order.iter().filter_map(|&i| work.get(i)) {
+    let steps = order.len();
+    for (n, item) in order.iter().filter_map(|&i| work.get(i)).enumerate() {
+        if !crate::progress::step(n + 1, steps) {
+            return invalid("cancelled");
+        }
         let Some(level) = levels.get(item.level) else { continue };
         let one = Cut {
             heights: Heights { top: level.above.min(heights.retract), bottom: level.z, ..heights },

@@ -67,6 +67,11 @@ pub struct State {
     pub(crate) holders_window: Option<crate::manufacture_holders::Window>,
     /// The toolpaths being planned off the window thread, while they are.
     pub(crate) planning: Option<Planning>,
+    /// What the last planning that ended could not make: (operation, why). The progress window
+    /// shows it until it is closed.
+    pub(crate) planning_errors: Vec<(String, String)>,
+    /// The progress window was shown for the planning under way: its errors are said there too.
+    pub(crate) progress_shown: bool,
     /// The simulation of a setup's toolpaths, while it is on.
     pub(crate) sim: Option<crate::manufacture_sim::Sim>,
     /// The turned part's half section, stock and holder in the view, for a lathe setup.
@@ -103,6 +108,13 @@ pub(crate) struct Planning {
     started: f64,
     done: std::sync::mpsc::Receiver<Vec<(String, Result<Value, String>)>>,
     progress: std::sync::Arc<solidcraft_engine::doc::progress::Progress>,
+}
+
+impl Planning {
+    /// What the planning is on, and how long it has run (seconds).
+    pub(crate) fn state(&self) -> (Option<solidcraft_engine::doc::progress::Phase>, f64) {
+        (self.progress.phase(), ((crate::now_ms() - self.started) / 1000.0).max(0.0))
+    }
 }
 
 impl Drop for Planning {
@@ -148,12 +160,17 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
         match got {
             Ok(replies) => {
                 app.manufacture.planning = None;
+                app.manufacture.planning_errors.clear();
                 for (setup, reply) in replies {
                     match reply {
                         Ok(reply) => app.manufacture.shown.extend(shown_ops(&setup, &reply)),
                         Err(error) => app.manufacture.shown.push(ShownOp { setup, name: String::new(), error: Some(error), ..ShownOp::default() }),
                     }
                 }
+                // Said in the progress window as well, not only in the view.
+                let failed: Vec<(String, String)> =
+                    app.manufacture.shown.iter().filter_map(|op| op.error.as_ref().map(|e| (op.name.clone(), e.clone()))).collect();
+                app.manufacture.planning_errors = if std::mem::take(&mut app.manufacture.progress_shown) { failed } else { Vec::new() };
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             // The worker died without an answer: nothing more to wait for.
@@ -166,6 +183,7 @@ fn refresh(app: &mut SolveApp, ctx: &egui::Context) {
     }
     app.manufacture.shown_revision = Some(revision);
     app.manufacture.shown.clear();
+    app.manufacture.planning_errors.clear();
     let setups: Vec<String> = app.session.doc.machining.setups.iter().map(|setup| setup.name.clone()).collect();
     #[cfg(not(target_arch = "wasm32"))]
     if app.apply_off_thread.is_some() && !setups.is_empty() {
@@ -346,6 +364,7 @@ pub(crate) fn overlays(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_posts::show(app, ui.ctx());
     crate::manufacture_holders::show(app, ui.ctx());
     crate::manufacture_sim::bar(app, ui.ctx());
+    crate::manufacture_progress::show(app, ui.ctx());
 }
 
 /// What the view knows of the operation `name` of `setup`: its toolpath, or why there is none.

@@ -1,0 +1,20 @@
+{
+  "en": {
+    "manufacture.progress.title": "Calculating",
+    "manufacture.progress.operation": "{name} (operation {n} of {total})",
+    "manufacture.progress.stage": "Step {step} of {steps} · {seconds} s",
+    "manufacture.progress.working": "Calculating … {seconds} s",
+    "manufacture.progress.cancelled": "Calculation cancelled",
+    "manufacture.progress.failed_title": "Operation could not be calculated",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  },
+  "de": {
+    "manufacture.progress.title": "Berechnung läuft",
+    "manufacture.progress.operation": "{name} (Operation {n} von {total})",
+    "manufacture.progress.stage": "Stufe {step} von {steps} · {seconds} s",
+    "manufacture.progress.working": "Rechnet … {seconds} s",
+    "manufacture.progress.cancelled": "Berechnung abgebrochen",
+    "manufacture.progress.failed_title": "Operation konnte nicht berechnet werden",
+    "manufacture.progress.failed_row": "{name}: {why}"
+  }
+}

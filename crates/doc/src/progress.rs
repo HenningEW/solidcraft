@@ -11,6 +11,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
 
+mod phases;
+pub use phases::{Phase, phase, stage};
+
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMMITTING: u8 = 2;
@@ -30,6 +33,8 @@ pub struct Progress {
     /// The item a command works through one at a time (the linked design Update Links reads
     /// again): its name, its place and how many there are ([`item`]).
     item: std::sync::Mutex<Option<(String, usize, usize)>>,
+    /// What a long computation is on, with its steps ([`phase`], [`stage`]): CAM planning.
+    phase: std::sync::Mutex<Option<Phase>>,
     /// Importer name and whether it is preparing its component rather than converting.
     importer: std::sync::Mutex<Option<(String, bool)>>,
     /// When the importer began, preparing included: how long a plugin import has run.
@@ -64,6 +69,7 @@ impl Default for Progress {
             work_done: AtomicUsize::new(0),
             work_total: AtomicUsize::new(0),
             item: std::sync::Mutex::new(None),
+            phase: std::sync::Mutex::new(None),
             importer: std::sync::Mutex::new(None),
             importer_since: std::sync::Mutex::new(None),
             partial_wanted: AtomicBool::new(false),

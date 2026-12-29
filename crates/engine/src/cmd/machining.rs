@@ -2907,7 +2907,19 @@ fn toolpaths_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let want_sim = bool_(p, "sim").unwrap_or(false);
     let mut sim_paths: Vec<(usize, solidcraft_machining::Toolpath, WorkFrame, Option<solidcraft_machining::Orientation>)> = Vec::new();
     for (i, op) in setup.operations.iter().enumerate() {
-        match build_path(s, &setup, op, &done) {
+        // The progress window's text; a Cancel there stops the planning between operations, and inside a roughing.
+        solidcraft_doc::progress::phase(op.name(), i, setup.operations.len());
+        if solidcraft_doc::progress::cancelled() {
+            return Err(bad(cmd, "cancelled"));
+        }
+        let planned = solidcraft_machining::progress::watching(
+            |step, steps| {
+                solidcraft_doc::progress::stage(step, steps);
+                !solidcraft_doc::progress::cancelled()
+            },
+            || build_path(s, &setup, op, &done),
+        );
+        match planned {
             Ok(built) => {
                 if i < last_rough {
                     built.keep(s, op, &mut done);
