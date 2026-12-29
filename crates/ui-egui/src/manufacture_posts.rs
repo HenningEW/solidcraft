@@ -15,6 +15,17 @@ pub(crate) struct Window {
     /// What the last action said, and whether it is an error.
     message: Option<(String, bool)>,
     editor: Option<Editor>,
+    /// The post file an external editor was started on, to read it again when it changes on disk.
+    watch: Option<Watch>,
+}
+
+/// A post file that is watched for a change made outside SolidCraft.
+#[derive(Clone, Debug)]
+struct Watch {
+    name: String,
+    path: String,
+    /// The modification time and size when the file was last read or written here.
+    stamp: Option<(std::time::SystemTime, u64)>,
 }
 
 /// A post's script as it is typed.
@@ -25,6 +36,8 @@ struct Editor {
     existing: bool,
     source: String,
     error: Option<String>,
+    /// The "open in the external editor" button was clicked in this frame.
+    want_external: bool,
 }
 
 /// What the buttons and clicks of one frame asked for.
@@ -36,6 +49,10 @@ struct Asked {
     duplicate: bool,
     delete: bool,
     close: bool,
+    external: bool,
+    reload: bool,
+    /// The external editor command, when it was changed in this frame.
+    editor_command: Option<String>,
 }
 
 /// The ribbon button: open the window, or close it when it is open.
@@ -43,7 +60,7 @@ pub(crate) fn toggle(app: &mut SolveApp) {
     if app.manufacture.posts_window.take().is_some() {
         return;
     }
-    let mut window = Window { folder: String::new(), selected: None, message: None, editor: None };
+    let mut window = Window { folder: String::new(), selected: None, message: None, editor: None, watch: None };
     match crate::manufacture_output::refresh_posts(app) {
         Ok(folder) => window.folder = folder,
         Err(error) => window.message = Some((error, true)),
@@ -72,9 +89,80 @@ impl Window {
             Ok(reply) => {
                 let source = reply["source"].as_str().unwrap_or_default().to_owned();
                 let name = if as_copy { format!("{name}-copy") } else { name.to_owned() };
-                self.editor = Some(Editor { name, existing: !as_copy, source, error: None });
+                self.editor = Some(Editor { name, existing: !as_copy, source, error: None, want_external: false });
             }
             Err(error) => self.message = Some((error, true)),
+        }
+    }
+
+    /// Start the external editor on the file of the post `name` and watch the file. The posts that ship with
+    /// SolidCraft are already copies in the user's posts folder (made when the folder is first used), so the
+    /// file the editor gets is always the user's own, never a shipped original.
+    fn open_external(&mut self, app: &mut SolveApp, name: &str) {
+        let Some(path) = self.watch_file(app, name) else { return };
+        let command = app.preferences.post_editor.clone();
+        match launch_external(&command, &path) {
+            Ok(()) => self.message = Some((tr!(app, "manufacture.posts.external_opened").to_owned(), false)),
+            Err(error) => self.message = Some((format!("{} {error}", tr!(app, "manufacture.posts.external_failed")), true)),
+        }
+    }
+
+    /// Watch the file of the post `name`; its path.
+    fn watch_file(&mut self, app: &mut SolveApp, name: &str) -> Option<String> {
+        match app.run("machining.posts.read", json!({"name": name})) {
+            Ok(reply) => {
+                let path = reply["path"].as_str().unwrap_or_default().to_owned();
+                let stamp = solidcraft_io::vfs::stamp(&path);
+                self.watch = Some(Watch { name: name.to_owned(), path: path.clone(), stamp });
+                Some(path)
+            }
+            Err(error) => {
+                self.message = Some((error, true));
+                None
+            }
+        }
+    }
+
+    /// Read the watched file again: into the editor when it shows that post, and the list. A script that does not
+    /// load as a post is said so, as when saving.
+    fn read_again(&mut self, app: &mut SolveApp) {
+        let Some(name) = self.watch.as_ref().map(|w| w.name.clone()) else { return };
+        let problem = app
+            .run("machining.posts.list", json!({}))
+            .ok()
+            .and_then(|reply| reply["posts"].as_array().and_then(|posts| posts.iter().find(|p| p["name"] == name.as_str()).cloned()))
+            .and_then(|post| post["error"].as_str().map(str::to_owned));
+        let source = match app.run("machining.posts.read", json!({"name": name})) {
+            Ok(reply) => reply["source"].as_str().map(str::to_owned),
+            Err(error) => {
+                self.message = Some((error, true));
+                return;
+            }
+        };
+        if let (Some(source), Some(editor)) = (source, self.editor.as_mut())
+            && editor.name == name
+        {
+            editor.source = source;
+            editor.error = problem.clone();
+        }
+        if self.reload(app) {
+            self.message = Some(match problem {
+                Some(error) => (format!("{} {error}", tr!(app, "manufacture.posts.external_invalid")), true),
+                None => (tr!(app, "manufacture.posts.reloaded").to_owned(), false),
+            });
+        }
+    }
+
+    /// Read the post again when its file was changed outside and this window is the one in front again.
+    fn check_external(&mut self, app: &mut SolveApp, ctx: &egui::Context) {
+        let Some(watch) = self.watch.as_mut() else { return };
+        if !ctx.input(|i| i.focused) {
+            return;
+        }
+        let now = solidcraft_io::vfs::stamp(&watch.path);
+        if now != watch.stamp {
+            watch.stamp = now;
+            self.read_again(app);
         }
     }
 
@@ -83,6 +171,10 @@ impl Window {
         match app.run("machining.posts.save", json!({"name": editor.name.trim(), "source": editor.source})) {
             Ok(_) => {
                 self.selected = Some(editor.name.trim().to_owned());
+                if let Some(watch) = self.watch.as_mut().filter(|w| w.name == editor.name.trim()) {
+                    // What was just written here is not a change made outside.
+                    watch.stamp = solidcraft_io::vfs::stamp(&watch.path);
+                }
                 self.message = Some((tr!(app, "manufacture.posts.saved").to_owned(), false));
                 self.reload(app);
             }
@@ -95,6 +187,28 @@ impl Window {
 pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(mut window) = app.manufacture.posts_window.take() else { return };
     let asked = list_window(app, ctx, &window);
+    if let Some(command) = asked.editor_command.clone() {
+        app.preferences.post_editor = command;
+    }
+    if asked.external
+        && let Some(name) = window.selected.clone()
+    {
+        window.open_external(app, &name);
+    }
+    let from_editor = window.editor.as_mut().and_then(|e| (e.existing && std::mem::take(&mut e.want_external)).then(|| e.name.clone()));
+    if let Some(name) = from_editor {
+        window.open_external(app, &name);
+    }
+    if asked.reload {
+        let name = window.editor.as_ref().filter(|e| e.existing).map(|e| e.name.clone()).or_else(|| window.selected.clone());
+        if let Some(name) = name
+            && window.watch_file(app, &name).is_some()
+        {
+            window.read_again(app);
+        }
+    } else {
+        window.check_external(app, ctx);
+    }
     if asked.pick.is_some() {
         window.selected = asked.pick.clone();
         window.message = None;
@@ -104,7 +218,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         let first = app.manufacture.posts.first().and_then(|p| p["name"].as_str().map(str::to_owned));
         match first {
             Some(name) => window.open(app, &name, true),
-            None => window.editor = Some(Editor { name: String::new(), existing: false, source: String::new(), error: None }),
+            None => window.editor = Some(Editor { name: String::new(), existing: false, source: String::new(), error: None, want_external: false }),
         }
         if let Some(editor) = window.editor.as_mut() {
             editor.name = String::new();
@@ -164,6 +278,10 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
     );
     let (mut pick, mut edit_row) = (None, None);
     let (mut want_new, mut want_edit, mut want_duplicate, mut want_delete) = (false, false, false, false);
+    let desktop = !cfg!(target_arch = "wasm32");
+    let (external, reload) = (tr!(app, "manufacture.posts.external"), tr!(app, "manufacture.posts.reload"));
+    let mut editor_command = app.preferences.post_editor.clone();
+    let (mut want_external, mut want_reload) = (false, false);
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_manufacture_posts"), "settings", tr!(app, "cmd.ui_manufacture_posts"))
         .fields()
         .cards(2.6)
@@ -203,6 +321,10 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
                         }
                     });
                 });
+                if desktop {
+                    ui_kit::text_row(ui, tr!(app, "manufacture.posts.editor_command"), &mut editor_command, "");
+                    ui.weak(tr!(app, "manufacture.posts.editor_command_help"));
+                }
                 if let Some((message, error)) = message {
                     if *error {
                         ui.colored_label(t.error, message);
@@ -217,6 +339,10 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
                     want_edit = ui_kit::button(ui, edit, ui_kit::Button::Enabled(selected.is_some())).clicked();
                     want_duplicate = ui_kit::button(ui, duplicate, ui_kit::Button::Enabled(selected.is_some())).clicked();
                     want_delete = ui_kit::button(ui, delete, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    if desktop {
+                        want_external = ui_kit::button(ui, external, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                        want_reload = ui_kit::button(ui, reload, ui_kit::Button::Enabled(selected.is_some())).clicked();
+                    }
                 });
             },
         );
@@ -227,6 +353,9 @@ fn list_window(app: &SolveApp, ctx: &egui::Context, window: &Window) -> Asked {
         duplicate: want_duplicate,
         delete: want_delete,
         close: closed || action == ui_kit::Action::Cancel,
+        external: want_external,
+        reload: want_reload,
+        editor_command: (editor_command != app.preferences.post_editor).then_some(editor_command),
     }
 }
 
@@ -237,6 +366,8 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
     let title = if editor.existing { tr!(app, "manufacture.posts.change") } else { tr!(app, "manufacture.posts.add") };
     let at = ctx.content_rect().center() + egui::vec2(t.space_24 * 2.0, t.space_24 * 2.0);
     let (name, existing, source, error) = (&mut editor.name, editor.existing, &mut editor.source, &editor.error);
+    let want_external = &mut editor.want_external;
+    let desktop = !cfg!(target_arch = "wasm32");
     ui_kit::Window::new(egui::Id::unique("sc_manufacture_post_editor"), "settings", title).fields().placed(egui::Align2::CENTER_CENTER, at).show(
         ctx,
         true,
@@ -253,6 +384,64 @@ fn editor_window(app: &SolveApp, ctx: &egui::Context, window: &mut Window) -> (b
             if let Some(error) = error {
                 ui.colored_label(t.error, error);
             }
+            if existing && desktop {
+                *want_external = ui_kit::button(ui, tr!(app, "manufacture.posts.external"), Button::Enabled(true)).clicked();
+            }
         },
     )
+}
+
+/// The program and arguments that open `path` in the editor typed in the settings (the words of `editor`, then the
+/// file), or, with no editor set, in the system's default program for the file.
+fn external_argv(editor: &str, path: &str) -> Vec<String> {
+    let mut argv: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+    if argv.is_empty() {
+        argv = if cfg!(windows) {
+            vec!["rundll32".into(), "url.dll,FileProtocolHandler".into()]
+        } else if cfg!(target_os = "macos") {
+            vec!["open".into()]
+        } else {
+            vec!["xdg-open".into()]
+        };
+    }
+    argv.push(path.to_owned());
+    argv
+}
+
+/// Start the external editor on `path` without waiting for it; no shell is involved.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch_external(editor: &str, path: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let argv = external_argv(editor, path);
+    let (program, args) = argv.split_first().ok_or_else(|| "no program to start".to_owned())?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    // A thread waits for it to end, so it never stays defunct.
+    let _ = std::thread::Builder::new().name("post-editor-exit".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn launch_external(_: &str, _: &str) -> Result<(), String> {
+    Err("the web version has no external editor".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::external_argv;
+
+    #[test]
+    fn the_editor_command_gets_the_file_last_and_an_empty_one_the_system_opener() {
+        assert_eq!(external_argv("kate -n", "/p/haas.js"), ["kate", "-n", "/p/haas.js"]);
+        assert_eq!(external_argv("  code  ", "/p/a b.js"), ["code", "/p/a b.js"]);
+        let system = external_argv("", "/p/haas.js");
+        assert!(system.len() >= 2 && system.last().is_some_and(|f| f == "/p/haas.js"));
+    }
 }
