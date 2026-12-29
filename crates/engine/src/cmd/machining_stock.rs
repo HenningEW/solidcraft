@@ -104,7 +104,8 @@ pub(super) fn lift_over_air(path: Toolpath, raw: &RawMaterial, r: f64, retract: 
             out.push(if air.iter().all(|a| *a) { Move::Rapid { to } } else { m });
             continue;
         }
-        if len < 2.0 * step {
+        // Even a short feed wholly in the air (a link through a tube's bore) is a lift; only a point is left as it is.
+        if len < 1e-6 {
             out.push(m);
             continue;
         }

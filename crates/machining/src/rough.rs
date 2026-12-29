@@ -811,7 +811,9 @@ fn trim(
         if let Some(l) = last
             && i > l + 1
             && (l + 1..i).all(level)
-            && lengths[l + 1..i].iter().sum::<f64>() <= near
+            && (lengths[l + 1..i].iter().sum::<f64>() <= near
+                // A stretch that still takes some material (below the grain of a cut) is cut as the path has it.
+                || (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r)
         {
             keep[l + 1..i].fill(true);
         }
@@ -875,7 +877,9 @@ fn trim(
         let steps = (a.dist(b) / (0.25 * r)).ceil().clamp(1.0, 4000.0) as usize;
         (0..=steps).all(|k| {
             let q = a.lerp(b, k as f64 / steps as f64);
-            (k == 0 || k == steps || free(q)) && !seen.touches(q, 0.98 * r)
+            // The path itself starts and ends where it cuts: only what lies between must be clear of material.
+            let ends = q.dist(a).min(q.dist(b)) < 0.6 * r;
+            (k == 0 || k == steps || free(q)) && (ends || !seen.touches(q, 0.98 * r))
         })
     };
     let mut seen = stock.clone();
