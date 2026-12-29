@@ -1590,9 +1590,8 @@ impl<'a> Window<'a> {
                 // A window dragged taller than its content keeps its footer at the bottom: the
                 // height the footer took last frame is what the gap leaves free.
                 let footer_key = self.id.with("sc_window_footer_height");
-                if self.resizable
-                    && let Some(footer) = ui.ctx().data(|d| d.get_temp::<f32>(footer_key))
-                {
+                let user_sized = self.resizable && ui.ctx().data(|d| d.get_temp::<bool>(self.user_sized_key())).unwrap_or(false);
+                if user_sized && let Some(footer) = ui.ctx().data(|d| d.get_temp::<f32>(footer_key)) {
                     let gap = ui.available_height() - footer;
                     if gap.is_finite() && gap > 2.0 {
                         ui.add_space(gap);
@@ -1608,7 +1607,7 @@ impl<'a> Window<'a> {
                     stacked_height,
                     left,
                 );
-                if self.resizable {
+                if user_sized {
                     let height = ui.min_rect().bottom() - before;
                     ui.ctx().data_mut(|d| d.insert_temp(footer_key, height));
                 }
@@ -1722,6 +1721,25 @@ impl<'a> Window<'a> {
         ctx.data_mut(|d| d.insert_temp(id.with("folded"), false));
     }
 
+    fn user_sized_key(&self) -> egui::Id {
+        self.id.with("sc_window_user_sized")
+    }
+
+    /// Whether the person has pressed on this window's resize band: from then on it may be
+    /// narrowed, widened and heightened.
+    fn user_sized(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|d| d.get_temp::<bool>(self.user_sized_key())).unwrap_or(false)
+    }
+
+    fn pressed_on_edge(&self, ctx: &egui::Context) -> bool {
+        let (pressed, origin) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.press_origin()));
+        let (true, Some(origin), Some(state)) = (pressed, origin, egui::containers::AreaState::load(ctx, self.id)) else { return false };
+        let style = ctx.global_style();
+        let grab = style.interaction.resize_grab_radius_side.max(style.interaction.resize_grab_radius_corner);
+        let outer = state.rect();
+        outer.expand(grab).contains(origin) && !outer.shrink(grab).contains(origin)
+    }
+
     /// The same bounded card frame, either movable or an input-blocking modal.
     pub(super) fn surface(&self, ctx: &egui::Context, modal: bool, add: impl FnOnce(&mut Ui) -> (bool, super::Action)) -> (bool, super::Action) {
         let frame = if self.page_chrome {
@@ -1747,7 +1765,12 @@ impl<'a> Window<'a> {
         }
         // The opening width stays `inner_width`; a resizable card can be narrowed to three
         // quarters of it and widened up to the screen.
-        let (min_width, max_width) = if self.resizable {
+        // Until the person grabs an edge the card behaves exactly as a fixed one: the same width,
+        // the same layout, no gap above the footer.
+        if self.resizable && !self.user_sized(ctx) && self.pressed_on_edge(ctx) {
+            ctx.data_mut(|d| d.insert_temp(self.user_sized_key(), true));
+        }
+        let (min_width, max_width) = if self.resizable && self.user_sized(ctx) {
             (inner_width * 0.75, (dimension(ctx.content_rect().width()) - frame.total_margin().sum().x).max(inner_width))
         } else {
             (inner_width, inner_width)
