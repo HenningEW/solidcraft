@@ -65,6 +65,8 @@ const post = {
     dialect: "siemens",
     // Writes the raw part (the setup's stock box) as WORKPIECE after the work offset, for the control's simulation. Siemens dialect only.
     workpiece: true,
+    // Writes ;WAB after the lead-in and lead-out arcs of a compensation in the control (G41/G42). Siemens dialect only.
+    markLeadArcs: true,
     // ISO dialect only: G291 at the start and G290 at the end switch the control into and out of it.
     isoMode: true,
     // Line numbers: 0 for none, otherwise the step (N10, N20, ...).
@@ -325,7 +327,10 @@ function onArc(m) {
   } else {
     centre = ["I" + fmt(m.i), "J" + fmt(m.j)];
   }
-  blk.apply(null, [motion.format(m.ccw ? 3 : 2), axis.x.force(m.x), axis.y.force(m.y), axis.z.format(m.z)].concat(centre, [feed.format(m.feed)]));
+  // The lead-in and lead-out arcs of a compensation in the control are marked ;WAB (the control's check of the
+  // approach and departure arcs looks for it). Siemens dialect only.
+  const mark = m.leadArc && !iso && property("markLeadArcs") ? ";WAB" : "";
+  blk.apply(null, [motion.format(m.ccw ? 3 : 2), axis.x.force(m.x), axis.y.force(m.y), axis.z.format(m.z)].concat(centre, [feed.format(m.feed), mark]));
 }
 
 function onDwell(seconds) {

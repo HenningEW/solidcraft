@@ -78,7 +78,7 @@ pub mod workholding;
 pub use auto::{AutoData, AutoNote, MachineLimits, Typed, rough_data, rough_stepdown};
 pub use chain::{Chain, contour_chains};
 pub use chamfer::{ChamferPlan, chamfer, plan as chamfer_plan};
-pub use check::{verify, verify_linked};
+pub use check::{verify, verify_linked, verify_proven};
 pub use chipfeed::{ChipFeed, ChipFeeds, MOST_FASTER};
 pub use clear::{ClearParams, Cleared, Strategy, clear};
 pub use coolant::{Coolant, Coolants};

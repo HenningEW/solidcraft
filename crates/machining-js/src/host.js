@@ -465,6 +465,7 @@
       } else {
         mv.type = "arc"; mv.feed = m[4]; mv.cx = m[5]; mv.cy = m[6]; mv.ccw = m[7] === 1;
         mv.i = m[8]; mv.j = m[9]; mv.sweep = m[10]; mv.plane = "XY";
+        if (m[11] === 1) { mv.leadArc = "in"; } else if (m[11] === 2) { mv.leadArc = "out"; }
         need("onArc", "an arc");
         H.ev.onArc(mv);
       }
