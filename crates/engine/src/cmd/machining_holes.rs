@@ -710,8 +710,13 @@ mod tests {
         let err = s.execute("machining.op.thread", &json!({"setup": "Top", "name": "Big", "tool": 8, "seeds": hole})).unwrap_err().to_string();
         assert!(err.contains("does not fit"), "{err}");
     }
+    /// The tests that save machines work on the test run's one machine list: one at a time, or a
+    /// save of one (read, add, write) loses the machine another has just saved.
+    static MACHINE_LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn an_operation_asks_for_a_coolant_and_the_machine_it_runs_on_is_checked() {
+        let _list = MACHINE_LIST.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = block();
         run(
             &mut s,
@@ -767,6 +772,7 @@ mod tests {
     }
     #[test]
     fn a_tool_with_coolant_on_a_machine_without_is_milled_dry_with_a_warning_not_an_error() {
+        let _list = MACHINE_LIST.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = block();
         // An old library entry: `true`, no kind. Another with a named kind.
         run(

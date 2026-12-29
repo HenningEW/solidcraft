@@ -670,12 +670,13 @@ fn op_label(name: &str) -> String {
 /// The coolant a program uses for an operation that asks for `coolant`, and a warning when that is
 /// not what was asked: the setup's machine lacks it (see [`solidcraft_machining::Coolants::resolve`]).
 /// Never an error: the operation is milled with the next best kind or without. A setup without a
-/// machine, or one that is not in the list, gets what was asked.
+/// machine, or one that is neither in the design nor in the list, gets what was asked. The design's
+/// own copy of the machine counts first, as for every other part of the program.
 pub(super) fn resolve_coolant(setup: &CamSetup, what: &str, coolant: Coolant) -> (Coolant, Option<String>) {
     if coolant.is_off() {
         return (coolant, None);
     }
-    let Some(machine) = setup.machine.as_deref().and_then(super::machining_machines::find) else { return (coolant, None) };
+    let Some(machine) = super::machining_machines::for_setup(setup) else { return (coolant, None) };
     let used = machine.coolants.resolve(coolant);
     if used == coolant {
         return (coolant, None);
