@@ -4209,7 +4209,8 @@ mod tests {
         let posted = run(&mut s, "machining.post", json!({"setup": "Top", "post": "sinumerik-840d"}));
         let lines: Vec<&str> = posted["code"].as_str().unwrap().lines().collect();
         let marked: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].ends_with(";WAB")).collect();
-        assert_eq!(marked.len(), 4, "two pins, a lead-in and a lead-out each: {lines:?}");
+        // Two pins, two depth levels (5 mm steps from 15 down to 5), a lead-in and a lead-out each.
+        assert_eq!(marked.len(), 8, "{lines:?}");
         for i in marked {
             let after_on = (1..=2).any(|k| i >= k && lines[i - k].starts_with("G42"));
             let before_off = lines.get(i + 1).is_some_and(|l| *l == "G40");
