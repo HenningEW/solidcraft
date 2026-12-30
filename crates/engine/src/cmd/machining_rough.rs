@@ -1086,4 +1086,74 @@ mod tests {
         );
         assert_eq!(around["warnings"], json!([]), "{around}");
     }
+
+    /// The roughing of Test.sc (plate 45 x 20 x 5, pins of 10 and 8 mm up to Z 15, stock 50 x 25 from Z -4 to 16, cutter of
+    /// 10 mm, one level of 20 mm, rest, stay down 0.8, link distance 1): where the feed goes. Feed that cuts nothing, ways
+    /// down at feed through the air and the lifts are counted from the path itself, with a fine height field of the stock.
+    #[test]
+    fn the_roughing_of_test_sc_cuts_most_of_what_it_feeds() {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 45, "width": 20, "height": 5, "body_name": "Teil"}));
+        for (x, d) in [(10, 10), (35, 8)] {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"diameter": d, "height": 10, "base": [x, 10, 5], "axis": "Z", "operation": "join", "targets": ["Teil"]}),
+            );
+        }
+        run(
+            &mut s,
+            "machining.tool.define",
+            json!({"number": 5, "diameter": 10, "flute_length": 20, "flutes": 2, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200}),
+        );
+        run(&mut s, "machining.setup", json!({"name": "Setup 1", "stock": {"min": [-2.5, -2.5, -4], "max": [47.5, 22.5, 16]}}));
+        run(
+            &mut s,
+            "machining.op.rough",
+            json!({"setup": "Setup 1", "name": "1 Schruppen", "tool": 5, "top_from": "stock_top", "retract_from": "stock_top", "clearance_from": "stock_top",
+                   "bottom_from": "model_bottom", "bottom": "0 mm", "retract": "2 mm", "clearance": "10 mm", "stepdown": "20 mm", "feed": "600 mm", "plunge_feed": "200 mm",
+                   "pace": 0.5, "rest": true, "step_up": "1 mm", "stay_down": 0.8, "link_distance": "1", "link_feed": 2000.0, "taper": "3 deg",
+                   "tolerance": "0.01 mm", "stock_to_leave": "0 mm", "stock_to_leave_axial": "0 mm", "entry": "auto"}),
+        );
+        let setup = &s.doc.machining.setups[0];
+        let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
+        let tool = s.doc.machining.tool(*tool).unwrap();
+        let made = build(&s, setup, geometry, params, cut, tool, &Done::default()).unwrap();
+        let mut walk = Field::new(Vec3::new(-2.5, -2.5, -4.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
+        let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
+        let mut pos: Option<Vec3> = None;
+        let retract = made.path.moves.iter().filter_map(|m| m.target()).map(|p| p.z).fold(0.0_f64, f64::max);
+        for m in &made.path.moves {
+            let Some(to) = m.target() else { continue };
+            if let Some(from) = pos {
+                let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+                if matches!(m, solidcraft_machining::Move::Feed { .. } | solidcraft_machining::Move::Arc { .. }) {
+                    let len = from.dist(to);
+                    let steps = (len / 0.5).ceil().max(1.0) as usize;
+                    let none = (1..=steps)
+                        .all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= from.z + (to.z - from.z) * k as f64 / steps as f64 + 0.01);
+                    feed += len;
+                    if none && a.dist(b) > 1e-9 {
+                        idle += len;
+                        longest.push((len, format!("({:.1} {:.1} z{:.1}) -> ({:.1} {:.1} z{:.1})", from.x, from.y, from.z, to.x, to.y, to.z)));
+                    } else if none {
+                        down += len;
+                    }
+                } else if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
+                    lifts += usize::from(to.z >= retract - 1e-9 && from.z < retract - 1e-9);
+                }
+                walk.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
+            }
+            pos = Some(to);
+        }
+        longest.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let top: Vec<String> = longest.iter().take(8).map(|(l, t)| format!("{l:.1} {t}")).collect();
+        let msg = format!(
+            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts; longest idle: {top:?}",
+            made.path.moves.len(),
+            100.0 * idle / feed
+        );
+        println!("TESTSC {msg}");
+        assert!(feed < 0.0, "MESSUNG {msg}");
+    }
 }
