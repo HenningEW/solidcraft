@@ -269,7 +269,31 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                         let p = from.lerp(to, k as f64 / steps as f64);
                         model.highest(Vec2::new(p.x, p.y), reach) <= p.z + 1e-3
                     });
-                    out.push(if free { m } else { Move::Feed { to, feed: cut.feeds.cut } });
+                    if free {
+                        out.push(m);
+                    } else {
+                        // A hop or link that the guard's model cannot prove: a short lift instead, as high as what stands along
+                        // the way needs (else the retract height), and the way down from there.
+                        let mut top = f64::NEG_INFINITY;
+                        for k in 0..=steps {
+                            let p = from.lerp(to, k as f64 / steps as f64);
+                            top = top.max(model.highest(Vec2::new(p.x, p.y), tool.radius() + 0.1));
+                        }
+                        let high = if top.is_finite() { (top + 0.5).max(from.z).max(to.z).min(h.retract) } else { h.retract };
+                        if high > from.z + 1e-9 {
+                            out.push(Move::Rapid { to: Vec3::new(from.x, from.y, high) });
+                        }
+                        out.push(Move::Rapid { to: Vec3::new(to.x, to.y, high) });
+                        let stands = model.highest(at, reach);
+                        let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
+                        if stop < high - 1e-9 {
+                            cleared.push((to.x, to.y, stop));
+                            out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
+                        }
+                        if stop > to.z + 1e-9 {
+                            slow_down(&model, &mut out, Vec3::new(to.x, to.y, stop), to, cut.feeds.cut, slowest, tool.radius());
+                        }
+                    }
                     true
                 }
             }
@@ -962,8 +986,7 @@ fn trim(
     let stays_within = |d: f64, most: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= most && d / link <= (lift + d / rapid) * weight)));
     let stays = |d: f64| stays_within(d, reach);
     // The path's own way round (a loop) may be twice as long as a straight one before it is left out for a lift.
-    // Along a loop the way over cleared ground is bridged up to two cutter diameters (a lift would draw a curtain of verticals).
-    let holds = |d: f64| stays_within(d, (2.0 * reach).max(2.0 * r));
+    let holds = |d: f64| stays_within(d, 2.0 * reach);
     let mut keep = cuts.clone();
     let mut held = vec![false; n];
     // A short way between two cuts (see `stays`) stays as the path has it. Every other one is made when the path is written:
@@ -1088,8 +1111,7 @@ fn trim(
             });
             // Over clear ground but too far to stay down: up one millimetre, across at rapid, down again (a level rapid is a
             // lifted link, which `verify_linked` allows; the way was proved clear of material and part).
-            let hop = false
-                && !chord
+            let hop = !chord
                 && start.z + 1.0 < h.retract
                 && at.is_some_and(|p| {
                     let from = Vec2::new(p.x, p.y);
