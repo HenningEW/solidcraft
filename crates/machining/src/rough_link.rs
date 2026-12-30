@@ -43,7 +43,8 @@ pub(crate) fn find(seen: &Stock, free: &dyn Fn(Vec2) -> bool, a: Vec2, b: Vec2, 
         return Some(vec![b]);
     }
     let h = 0.5 * r;
-    let open = |p: Vec2| free(p) && !seen.touches(p, r + MARGIN);
+    // A little more room on the grid than on a way, so that the step from one node to the next is in sight as well.
+    let open = |p: Vec2| free(p) && !seen.touches(p, r + MARGIN + 0.25 * h);
     // The grid hangs on `a`: node (i, j) is a + (i, j) * h; the node nearest to `b` stands for `b`.
     let node = |c: (i64, i64)| a + Vec2::new(c.0 as f64 * h, c.1 as f64 * h);
     let goal = (((b.x - a.x) / h).round() as i64, ((b.y - a.y) / h).round() as i64);
@@ -98,7 +99,7 @@ pub(crate) fn find(seen: &Stock, free: &dyn Fn(Vec2) -> bool, a: Vec2, b: Vec2, 
     let mut way = Vec::new();
     let mut at = 0;
     while at + 1 < points.len() {
-        let next = (at + 1..points.len()).rev().find(|&k| in_sight(seen, free, points[at], points[k], r)).unwrap_or(at + 1);
+        let next = (at + 1..points.len()).rev().find(|&k| in_sight(seen, free, points[at], points[k], r))?;
         way.push(points[next]);
         at = next;
     }
