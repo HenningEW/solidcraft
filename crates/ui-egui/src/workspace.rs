@@ -2772,7 +2772,7 @@ mod tests {
     #[test]
     fn manufacture_ribbon_follows_the_order_of_the_work() {
         assert_eq!(MANUFACTURE_TABS, ["CAM MILLING", "CAM TURNING"]);
-        assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert_eq!(panels("CAM MILLING"), ["SETUP", "2D", "DRILLING", "MEASURE", "SIMULATION", "OUTPUT", "TOOLS"]);
     }
 
     /// No ribbon panel offers an agent-only command, even one whose spec names a ribbon place.

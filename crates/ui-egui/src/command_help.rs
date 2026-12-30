@@ -426,6 +426,7 @@ pub const DOCUMENTED: &[&str] = &[
     "ui.manufacture.op.contour",
     "ui.manufacture.op.drill",
     "ui.manufacture.op.face",
+    "ui.manufacture.op.measure",
     "ui.manufacture.op.pocket",
     "ui.manufacture.op.rough",
     "ui.manufacture.op.thread",

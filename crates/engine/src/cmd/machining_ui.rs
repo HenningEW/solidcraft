@@ -155,6 +155,15 @@ pub static COMMANDS: &[CommandSpec] = &[
     )
     .enabled(needs_setup),
     ui_button!(
+        "ui.manufacture.op.measure",
+        "Measure",
+        "CAM MILLING",
+        "MEASURE",
+        "measure",
+        "Open the measuring window in the app: a touch probe measures an edge, a surface, a bore or a boss; the result is only reported, sets a work offset or sets the offset of a tool. Headless callers use machining.op.measure"
+    )
+    .enabled(needs_setup),
+    ui_button!(
         "ui.manufacture.op.turn_face",
         "Turn Face",
         "CAM TURNING",

@@ -136,6 +136,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section { tab: MILLING_TAB, panel: "DRILLING", promoted: 2, ids: &["ui.manufacture.op.drill", "ui.manufacture.op.thread"] },
+    Section { tab: MILLING_TAB, panel: "MEASURE", promoted: 1, ids: &["ui.manufacture.op.measure"] },
     simulation_section(MILLING_TAB),
     output_section(MILLING_TAB),
     tools_section(MILLING_TAB),
@@ -1015,7 +1016,7 @@ mod tests {
         settings.setups.push(setup("Lathe", Some(("lathe", true))));
         settings.setups.push(setup("Plain", None));
         assert_eq!(panels(TURNING_TAB), ["SETUP", "TURNING", "HOLES", "SIMULATION", "OUTPUT", "TOOLS"]);
-        assert_eq!(panels(MILLING_TAB), ["SETUP", "2D", "DRILLING", "SIMULATION", "OUTPUT", "TOOLS"]);
+        assert_eq!(panels(MILLING_TAB), ["SETUP", "2D", "DRILLING", "MEASURE", "SIMULATION", "OUTPUT", "TOOLS"]);
         assert!(crate::find_command("ui.manufacture.op.turn_driven").is_none(), "driven tools are milling operations");
         assert!(!SECTIONS.iter().any(|s| s.ids.iter().any(|id| id.contains("driven"))), "no driven button in any tab");
         let mut session = crate::Session::default();
