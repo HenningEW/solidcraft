@@ -1,11 +1,12 @@
-//! The machine list commands: the machines a user owns, kept in one JSON file beside the tool
-//! library, outside every design. A setup names its machine; the machine names the post that
+//! The machine list commands: the machines a user owns, each in a JSON file of its own (`machines/<id>.json` in the
+//! settings folder, beside the tool library), outside every design. An older single file `machining-machines.json` is
+//! split into those files once and kept as a `.bak` copy. A setup names its machine; the machine names the post that
 //! writes its code and says what it can do (axes, travel, speeds, changer, coolant).
 
 use serde_json::{Value, json};
 use solidcraft_doc::machining::{CamSetup, DataSource};
 use solidcraft_machining::{
-    AxisDirection, Coolants, LatheCaps, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key,
+    AxisDirection, Coolants, LatheCaps, MAX_MACHINES, Machine, MachineLibrary, RotaryAxis, RotaryCaps, RotaryKind, Technologies, valid_key,
 };
 
 use super::CommandSpec;
@@ -22,20 +23,23 @@ const REFRESH: TypedContract<SetupRefreshParams> = TypedContract::new();
 
 const FILE: Library = Library { file: "machining-machines.json", what: "machine list" };
 
+/// The folder of the machines' files in the settings folder.
+const FOLDER: &str = "machines";
+
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.machines.list", "List Machines", crate::checked!("machining.machines.list", list_cmd))
         .icon("library")
         .noundo()
         .contract(&LIST)
         .output(output_schema_for::<MachinesResult>)
-        .params("path?: machine list file (.json; default machining-machines.json in the user's settings folder) → {path, machines}"),
+        .params("path?: one machine list file (.json) to work on instead of the machines folder (default: one file `machines/<id>.json` per machine in the user's settings folder) → {path, machines}"),
     CommandSpec::new("machining.machines.save", "Save Machine", crate::checked!("machining.machines.save", save_cmd))
         .icon("library")
         .noundo()
         .contract(&SAVE)
         .output(output_schema_for::<MachinesResult>)
         .params(
-            "path?; id? (letters, digits, -, _; made from the name when omitted); name; description?; post? (post file name from js_posts of `machining.list`); \
+            "path? (one list file instead of the machines folder); id? (letters, digits, -, _; made from the name when omitted; the file of the machine is `<id>.json`); name; description?; post? (post file name from js_posts of `machining.list`); \
              controller?; rotary_axes?: [A|B|C]; travel_x?, travel_y?, travel_z? (mm); max_spindle_rpm?; max_feed?, max_rapid? (mm/min); spindle_power? (kW); acceleration? (m/s²); lookahead? (lines the control reads ahead, 1-100000); block_rate? (lines per second, 1-100000); \
              tool_positions? (0 = manual change); coolants?: {water, water_through, air, air_through, high_pressure, high_pressure_through} (an operation can pick only what the machine has); technologies?: {milling, turning, cutting, printing} (default milling only); \
              lathe?: {driven_tools, c_axis, y_axis, sub_spindle, tailstock, constant_surface_speed: booleans; turrets? (0-16), stations_per_turret? (0-99); sub_spindle_max_rpm?, css_rpm_limit? (the speed limit under constant surface speed), driven_max_rpm? (highest speed of a driven tool; milling operations on a lathe are limited by it) (rev/min)} (what a turning machine can do; default none; a post reads it as program.machine.lathe); \
@@ -57,8 +61,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 ];
 
 fn list_cmd(_: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve("machining.machines.list", p)?;
-    reply(&path, &read("machining.machines.list", &path)?)
+    let store = resolve("machining.machines.list", p)?;
+    reply(&store, &read("machining.machines.list", &store)?)
 }
 
 /// A key from a machine's name: lower-case letters and digits, `-` between them.
@@ -78,8 +82,8 @@ fn slug(name: &str) -> String {
 fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.machines.save";
     let params: MachinesSaveParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    let path = resolve(cmd, p)?;
-    let mut list = read(cmd, &path)?;
+    let store = resolve(cmd, p)?;
+    let mut list = read(cmd, &store)?;
     let id = match params.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => id.to_string(),
         None => {
@@ -160,32 +164,56 @@ fn save_cmd(_: &mut Session, p: &Value) -> Result<Value> {
             machine.rotary_axes = machine.rotary.names().into_iter().map(str::to_string).collect();
         }
     }
+    // On a case-insensitive disk `A.json` and `a.json` are one file: two ids that differ only in case cannot both be kept.
+    if matches!(store, Store::Folder(_)) && list.machines.iter().any(|m| m.id != machine.id && m.id.eq_ignore_ascii_case(&machine.id)) {
+        return Err(bad(
+            cmd,
+            format!("a machine whose id differs from `{}` only in case exists; its file would be the same on some disks", machine.id),
+        ));
+    }
+    let saved = machine.clone();
     list.upsert(machine).map_err(|e| bad(cmd, e.to_string()))?;
-    write(cmd, &path, &list)?;
-    reply(&path, &list)
+    write(cmd, &store, &list, &saved)?;
+    reply(&store, &list)
 }
 
 fn remove_cmd(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "machining.machines.remove";
-    let path = resolve(cmd, p)?;
+    let store = resolve(cmd, p)?;
     let id = str_(p, "id").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad(cmd, "`id` is required"))?;
-    let mut list = read(cmd, &path)?;
+    let mut list = read(cmd, &store)?;
     if !list.remove(id) {
         return Err(bad(cmd, format!("no machine `{id}` in the list")));
     }
-    write(cmd, &path, &list)?;
-    reply(&path, &list)
+    match &store {
+        Store::File(path) => FILE.write(cmd, path, &list)?,
+        Store::Folder(dir) => {
+            let file = machine_file(dir, id);
+            as_text(cmd, &file)
+                .and_then(|f| solidcraft_io::vfs::remove(f).map_err(|e| bad(cmd, format!("cannot delete {}: {e}", file.display()))))?;
+        }
+    }
+    reply(&store, &list)
 }
 
-fn reply(path: &std::path::Path, list: &MachineLibrary) -> Result<Value> {
-    Ok(json!({"path": path.display().to_string(), "machines": list.machines}))
+fn reply(store: &Store, list: &MachineLibrary) -> Result<Value> {
+    Ok(json!({"path": store.path().display().to_string(), "machines": list.machines}))
 }
 
 /// The machine with `id` in the per-user list, if the list can be read and has it. Setups use it
 /// to find their machine's post.
 pub(super) fn find(id: &str) -> Option<Machine> {
-    let path = resolve("machining.post", &json!({})).ok()?;
-    read("machining.post", &path).ok()?.machine(id).cloned()
+    if !valid_key(id) {
+        return None;
+    }
+    match resolve("machining.post", &json!({})).ok()? {
+        Store::File(path) => read("machining.post", &Store::File(path)).ok()?.machine(id).cloned(),
+        Store::Folder(dir) => {
+            migrate("machining.post", &dir).ok()?;
+            let one = read_file("machining.post", &machine_file(&dir, id)).ok()?;
+            one.machine(id).cloned()
+        }
+    }
 }
 
 /// The machine a setup is worked out with: the design's own copy when it has one, else the list's
@@ -251,18 +279,120 @@ fn refresh_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"setup": params.setup, "machine": machine, "material": material}))
 }
 
-fn resolve(cmd: &str, p: &Value) -> Result<std::path::PathBuf> {
-    FILE.resolve(cmd, p)
+/// Where the machines are: one list file (a command's `path`), or the folder of one file per machine.
+enum Store {
+    File(std::path::PathBuf),
+    Folder(std::path::PathBuf),
 }
 
-fn read(cmd: &str, path: &std::path::Path) -> Result<MachineLibrary> {
+impl Store {
+    fn path(&self) -> &std::path::Path {
+        match self {
+            Store::File(p) | Store::Folder(p) => p,
+        }
+    }
+}
+
+fn resolve(cmd: &str, p: &Value) -> Result<Store> {
+    if str_(p, "path").map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return Ok(Store::File(FILE.resolve(cmd, p)?));
+    }
+    Ok(Store::Folder(FILE.directory(cmd, FOLDER)?))
+}
+
+fn as_text<'a>(cmd: &str, path: &'a std::path::Path) -> Result<&'a str> {
+    path.to_str().ok_or_else(|| bad(cmd, format!("the path {} is not valid text", path.display())))
+}
+
+fn machine_file(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+/// A machine's file: a machine list holding that one machine, so the older readers can still read it.
+fn read_file(cmd: &str, path: &std::path::Path) -> Result<MachineLibrary> {
     let content: MachineLibrary = FILE.read(cmd, path)?;
-    content.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    content.validate().map_err(|e| bad(cmd, format!("{}: {e}", path.display())))?;
     Ok(content)
 }
 
-fn write(cmd: &str, path: &std::path::Path, content: &MachineLibrary) -> Result<()> {
-    FILE.write(cmd, path, content)
+fn write_machine(cmd: &str, dir: &std::path::Path, machine: &Machine) -> Result<()> {
+    let mut one = MachineLibrary::default();
+    one.machines.push(machine.clone());
+    FILE.write(cmd, &machine_file(dir, &machine.id), &one)
+}
+
+fn read(cmd: &str, store: &Store) -> Result<MachineLibrary> {
+    match store {
+        Store::File(path) => read_file(cmd, path),
+        Store::Folder(dir) => {
+            migrate(cmd, dir)?;
+            read_folder(cmd, dir)
+        }
+    }
+}
+
+/// Every machine of the folder. Only `<id>.json` files are machines (a name with a dot before `.json`, such as a
+/// sync conflict copy, is not); a file whose machine has another id than its name is refused, never guessed at.
+fn read_folder(cmd: &str, dir: &std::path::Path) -> Result<MachineLibrary> {
+    let files = match solidcraft_io::vfs::files_in(as_text(cmd, dir)?, MAX_MACHINES + 64) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(bad(cmd, format!("cannot read the folder {}: {e}", dir.display()))),
+    };
+    let mut files: Vec<std::path::PathBuf> = files.into_iter().map(std::path::PathBuf::from).collect();
+    files.sort();
+    let mut list = MachineLibrary::default();
+    for file in files {
+        let stem = match (file.extension().and_then(|e| e.to_str()), file.file_stem().and_then(|s| s.to_str())) {
+            (Some(e), Some(stem)) if e.eq_ignore_ascii_case("json") && valid_key(stem) => stem.to_owned(),
+            _ => continue,
+        };
+        for machine in read_file(cmd, &file)?.machines {
+            if machine.id != stem {
+                return Err(bad(cmd, format!("{} holds the machine `{}`; the file of a machine is named after its id", file.display(), machine.id)));
+            }
+            list.upsert(machine).map_err(|e| bad(cmd, e.to_string()))?;
+        }
+    }
+    Ok(list)
+}
+
+/// Writes what a command changed: the machine's own file, or the whole list file.
+fn write(cmd: &str, store: &Store, list: &MachineLibrary, saved: &Machine) -> Result<()> {
+    match store {
+        Store::File(path) => FILE.write(cmd, path, list),
+        Store::Folder(dir) => write_machine(cmd, dir, saved),
+    }
+}
+
+/// The older single file `machining-machines.json` (beside the folder) becomes one file per machine: a machine that has its
+/// file already keeps it, the old file is copied to `machining-machines.json.bak` (a number is added when one exists; nothing
+/// is ever overwritten), and only when the copy reads back the same is the old file taken away.
+fn migrate(cmd: &str, dir: &std::path::Path) -> Result<()> {
+    let Some(parent) = dir.parent() else { return Ok(()) };
+    let old = parent.join(FILE.file);
+    let old_text = as_text(cmd, &old)?;
+    if !solidcraft_io::vfs::exists(old_text) {
+        return Ok(());
+    }
+    let list = read_file(cmd, &old)?;
+    solidcraft_io::vfs::create_dir_all(as_text(cmd, dir)?).map_err(|e| bad(cmd, format!("cannot make {}: {e}", dir.display())))?;
+    for machine in &list.machines {
+        if !solidcraft_io::vfs::exists(as_text(cmd, &machine_file(dir, &machine.id))?) {
+            write_machine(cmd, dir, machine)?;
+        }
+    }
+    let bytes = solidcraft_io::vfs::read(old_text, 8 * 1024 * 1024).map_err(|e| bad(cmd, format!("cannot read {}: {e}", old.display())))?;
+    let backup = (0..100)
+        .map(|n| parent.join(if n == 0 { format!("{}.bak", FILE.file) } else { format!("{}.bak{n}", FILE.file) }))
+        .find(|p| as_text(cmd, p).is_ok_and(|t| !solidcraft_io::vfs::exists(t)))
+        .ok_or_else(|| bad(cmd, format!("too many backups of {} beside it", old.display())))?;
+    let backup_text = as_text(cmd, &backup)?;
+    solidcraft_io::vfs::write(backup_text, &bytes).map_err(|e| bad(cmd, format!("cannot write {}: {e}", backup.display())))?;
+    if solidcraft_io::vfs::read(backup_text, 8 * 1024 * 1024).ok().as_deref() != Some(&bytes[..]) {
+        return Err(bad(cmd, format!("the copy {} does not match {}; the old file stays", backup.display(), old.display())));
+    }
+    solidcraft_io::vfs::remove(old_text).map_err(|e| bad(cmd, format!("cannot take away {}: {e}", old.display())))
 }
 
 #[cfg(test)]
@@ -518,5 +648,63 @@ mod tests {
         }
         let old: solidcraft_doc::machining::CamSettings = serde_json::from_value(old).unwrap();
         assert!(old.setups[0].machine_data.as_ref().is_some_and(|m| m.lathe.is_default()));
+    }
+
+    /// A machine has a file of its own, `machines/<id>.json`, in the settings folder. The older single file is split into those
+    /// once (a machine that has its file keeps it), and kept beside as `.bak`, a number added when one exists.
+    #[test]
+    fn every_machine_has_a_file_of_its_own_and_an_older_single_file_is_split_and_kept() {
+        let settings = std::env::temp_dir().join(format!("sc-machine-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&settings);
+        assert!(std::fs::create_dir_all(&settings).is_ok());
+        crate::plugin::user_storage::isolate_settings_dir(settings.clone());
+        let (old, folder) = (settings.join("machining-machines.json"), settings.join("machines"));
+        let first = r#"{"format":1,"machines":[{"id":"mill-a","name":"Mill A","acceleration":2},{"id":"router","name":"Router"}]}"#;
+        assert!(std::fs::write(&old, first).is_ok());
+        let mut s = Session::default();
+        let ids = |listed: &Value| {
+            listed["machines"].as_array().map(|a| a.iter().map(|m| m["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>())
+        };
+        let listed = run(&mut s, "machining.machines.list", json!({}));
+        assert_eq!(ids(&listed), Some(vec!["mill-a".to_owned(), "router".to_owned()]));
+        assert_eq!(listed["path"].as_str(), folder.to_str());
+        assert!(folder.join("mill-a.json").is_file() && folder.join("router.json").is_file());
+        assert!(!old.exists(), "the old file is taken away");
+        assert_eq!(std::fs::read_to_string(settings.join("machining-machines.json.bak")).ok().as_deref(), Some(first), "and kept as it was");
+        // A new machine: its own file, and the old file does not come back.
+        run(&mut s, "machining.machines.save", json!({"id": "laser", "name": "Laser", "technologies": {"cutting": true}}));
+        assert!(folder.join("laser.json").is_file() && !old.exists());
+        // A machine's file holds a machine list of that one machine.
+        let text = std::fs::read_to_string(folder.join("laser.json")).unwrap_or_default();
+        let one: MachineLibrary = serde_json::from_str(&text).unwrap_or_default();
+        assert_eq!(one.machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["laser"]);
+        // Two ids that differ only in case would be one file on some disks.
+        assert!(s.execute("machining.machines.save", &json!({"id": "Laser", "name": "x"})).is_err());
+        // What is not `<id>.json` is no machine (a sync conflict copy).
+        assert!(std::fs::write(folder.join("laser.sync-conflict-1.json"), "not json").is_ok());
+        assert_eq!(ids(&run(&mut s, "machining.machines.list", json!({}))), Some(vec!["laser".to_owned(), "mill-a".to_owned(), "router".to_owned()]));
+        // A file named for another machine than it holds is refused, not guessed at.
+        assert!(std::fs::write(folder.join("odd.json"), r#"{"format":1,"machines":[{"id":"other","name":"Other"}]}"#).is_ok());
+        assert!(s.execute("machining.machines.list", &json!({})).is_err());
+        assert!(std::fs::remove_file(folder.join("odd.json")).is_ok());
+        // Removing a machine takes its file away, and no other.
+        let left = run(&mut s, "machining.machines.remove", json!({"id": "router"}));
+        assert_eq!(ids(&left), Some(vec!["laser".to_owned(), "mill-a".to_owned()]));
+        assert!(!folder.join("router.json").exists() && folder.join("mill-a.json").is_file());
+        // An old file found again (an older version ran): the machines that have a file keep it, the file is kept as `.bak1`.
+        let again = r#"{"format":1,"machines":[{"id":"mill-a","name":"Changed"},{"id":"router","name":"Router back"}]}"#;
+        assert!(std::fs::write(&old, again).is_ok());
+        let listed = run(&mut s, "machining.machines.list", json!({}));
+        let name = |id: &str| {
+            listed["machines"].as_array().and_then(|a| a.iter().find(|m| m["id"] == id)).and_then(|m| m["name"].as_str().map(str::to_owned))
+        };
+        assert_eq!((name("mill-a").as_deref(), name("router").as_deref()), (Some("Mill A"), Some("Router back")));
+        assert_eq!(std::fs::read_to_string(settings.join("machining-machines.json.bak1")).ok().as_deref(), Some(again));
+        assert_eq!(
+            std::fs::read_to_string(settings.join("machining-machines.json.bak")).ok().as_deref(),
+            Some(first),
+            "the first copy is never overwritten"
+        );
+        let _ = std::fs::remove_dir_all(&settings);
     }
 }

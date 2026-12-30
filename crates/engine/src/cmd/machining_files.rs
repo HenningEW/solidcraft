@@ -37,6 +37,14 @@ impl Library {
         }
     }
 
+    /// A folder of the per-user settings (`machines`): where a library that keeps one file per entry has them.
+    pub fn directory(&self, cmd: &str, name: &str) -> Result<PathBuf> {
+        let dir = crate::plugin::user_storage::settings_dir()
+            .ok_or_else(|| bad(cmd, format!("there is no settings folder for the {}; pass `path`", self.what)))?;
+        refuse_users_folder(cmd, &dir)?;
+        Ok(dir.join(name))
+    }
+
     /// The file's content, or the starting one when there is no file yet. The caller validates it.
     pub fn read<T: DeserializeOwned + Default>(&self, cmd: &str, path: &Path) -> Result<T> {
         // A file bigger than any sensible library is refused before it is read.
@@ -92,6 +100,10 @@ impl Library {
         self.none(cmd)
     }
 
+    pub fn directory(&self, cmd: &str, _: &str) -> Result<PathBuf> {
+        self.none(cmd)
+    }
+
     pub fn read<T: DeserializeOwned + Default>(&self, cmd: &str, _: &Path) -> Result<T> {
         self.none(cmd)
     }
@@ -122,6 +134,7 @@ mod tests {
             .expect("saved in the test's own folder");
         let users = std::fs::read_to_string(real.join("machining-machines.json")).unwrap_or_default();
         assert!(!users.contains("guard-test-machine"), "the user's machine list was written");
+        assert!(!real.join("machines").join("guard-test-machine.json").exists(), "a machine file was written in the user's folder");
     }
 
     /// Writers of one file at the same moment each have a temporary file of their own: none fails because another moved it.

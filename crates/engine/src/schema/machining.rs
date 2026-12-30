@@ -115,8 +115,8 @@ pub struct PostsListResult {
     pub posts: Vec<PostEntry>,
 }
 
-/// Where the machine list file is: `path`, else `machining-machines.json` in the user's settings
-/// folder.
+/// Where the machines are: `path` (one list file), else one file `machines/<id>.json` per machine in the
+/// user's settings folder.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MachinesListParams {
