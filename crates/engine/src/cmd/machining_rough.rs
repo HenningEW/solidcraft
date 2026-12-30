@@ -1127,6 +1127,9 @@ mod tests {
         let (lo, hi) = stock_local(setup, &frame).unwrap();
         let mut walk = Field::new(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 5.0).unwrap();
         let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
+        let mut small_tool = tool.clone();
+        small_tool.diameter -= 0.2;
+        let mut small_walk = walk.clone();
         let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
         let retract = made.path.moves.iter().filter_map(|m| m.target()).map(|p| p.z).fold(0.0_f64, f64::max);
@@ -1163,6 +1166,9 @@ mod tests {
                     lifts += usize::from(to.z >= retract - 1e-9 && from.z < retract - 1e-9);
                 }
                 walk.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
+                small_walk
+                    .run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, &small_tool)
+                    .unwrap();
             }
             pos = Some(to);
         }
