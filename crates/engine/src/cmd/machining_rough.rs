@@ -1208,6 +1208,7 @@ mod tests {
         small_tool.diameter -= 0.2;
         let mut small_walk = walk.clone();
         let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+        let (mut idle_a, mut idle_b) = (0.0_f64, 0.0_f64);
         let mut idle_by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
         for m in &made.path.moves {
@@ -1231,6 +1232,11 @@ mod tests {
                         e.0 += 1;
                         e.1 += len;
                         idle += len;
+                        if len <= 1.5 {
+                            idle_a += len;
+                        } else {
+                            idle_b += len;
+                        }
                         longest.push((len, format!("({:.1} {:.1} z{:.1}) -> ({:.1} {:.1} z{:.1})", from.x, from.y, from.z, to.x, to.y, to.z)));
                     } else if none {
                         down += len;
@@ -1282,6 +1288,14 @@ mod tests {
             hash(&path0),
             made.path.moves.len(),
             100.0 * idle / feed
+        );
+        msg += &format!(
+            "\nSPLIT (a) transitions <= 1 stepover {idle_a:.0} mm ({:.1} %), (b) detours {idle_b:.0} mm ({:.1} %) + down in air {down:.0} mm ({:.1} %) = (b) {:.1} %, sum {:.1} %",
+            100.0 * idle_a / feed,
+            100.0 * idle_b / feed,
+            100.0 * down / feed,
+            100.0 * (idle_b + down) / feed,
+            100.0 * (idle + down) / feed
         );
         for (k, (n, l)) in &descents {
             msg += &format!("\n  DESC {k}: {n} x, {l:.0} mm");

@@ -19,12 +19,12 @@ pub(crate) const MARGIN: f64 = 0.1;
 const MOST_CELLS: usize = 20_000;
 
 /// Whether the straight way from `a` to `b` is clear: the cutter of radius `r` is free of material and inside `free` on every sample.
-#[allow(dead_code)]
 pub(crate) fn in_sight(seen: &Stock, free: &dyn Fn(Vec2) -> bool, a: Vec2, b: Vec2, r: f64) -> bool {
     let steps = (a.dist(b) / (0.1 * r)).ceil().clamp(1.0, 8000.0) as usize;
     (0..=steps).all(|k| {
         let q = a.lerp(b, k as f64 / steps as f64);
-        free(q) && !seen.touches(q, r + MARGIN)
+        // Where the cutter stands it may touch material (it has just cut there), and the end is where it will cut.
+        free(q) && (k == 0 || !seen.touches(q, if k == steps { 0.995 * r } else { r + MARGIN }))
     })
 }
 
@@ -34,7 +34,6 @@ fn total(a: Vec2, way: &[Vec2]) -> f64 {
 
 /// The shortest safe way from `a` to `b` through cleared ground, as the corners to go through (`b` last, `a` left out), or `None`
 /// when there is none no longer than `longest`.
-#[allow(dead_code)]
 pub(crate) fn find(seen: &Stock, free: &dyn Fn(Vec2) -> bool, a: Vec2, b: Vec2, r: f64, longest: f64) -> Option<Vec<Vec2>> {
     if a.dist(b) > longest {
         return None;

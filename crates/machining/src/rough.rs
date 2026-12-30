@@ -16,6 +16,7 @@ use crate::ops::{fit_arcs, outside_ring, prepare_stock};
 use crate::params::{AdaptiveParams, Cut, Heights, mills};
 use crate::path::{MAX_MOVES, Move, Toolpath, arc_sweep};
 use crate::piece::Piece;
+use crate::rough_link;
 use crate::tool::Tool;
 use crate::{CamError, Result, invalid};
 use cad_geom::det::DetMath;
@@ -940,6 +941,9 @@ fn split(path: &Toolpath, must: &[bool], r: f64) -> (Toolpath, Vec<bool>) {
     (Toolpath { moves: out }, keep)
 }
 
+/// Longest way round through cleared ground that is searched for instead of a lift (mm).
+const DETOUR: f64 = 30.0;
+
 /// The moves that cut, with a little air before and after. Between two of them the cutter never follows the loops that
 /// cut nothing: it goes straight at depth where the ground is clear and the way is short (see `link_distance` and the
 /// weighing of `stay_down`), and otherwise lifts, crosses at rapid and goes down again. `None` when nothing cuts.
@@ -1136,8 +1140,21 @@ fn trim(
                     let from = Vec2::new(p.x, p.y);
                     (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6 && from.dist(to) > near && clear_way(&seen, from, to)
                 });
+            // Not straight, but there is a way through cleared ground: up one millimetre, along the way at rapid, down again.
+            let detour = if !chord && !hop && start.z + 1.0 < h.retract {
+                at.filter(|p| (p.z - z).abs() < 1e-6 && (start.z - z).abs() < 1e-6)
+                    .and_then(|p| rough_link::find(&seen, free, Vec2::new(p.x, p.y), to, r, DETOUR))
+            } else {
+                None
+            };
             if chord {
                 out.push(Move::Feed { to: start, feed: link });
+            } else if let (Some(way), Some(p)) = (detour, at) {
+                out.push(Move::Rapid { to: Vec3::new(p.x, p.y, z + 1.0) });
+                for w in way {
+                    out.push(Move::Rapid { to: Vec3::new(w.x, w.y, z + 1.0) });
+                }
+                out.push(Move::Feed { to: start, feed: cut.feeds.plunge });
             } else if hop {
                 if let Some(p) = at {
                     out.push(Move::Rapid { to: Vec3::new(p.x, p.y, z + 1.0) });
