@@ -37,7 +37,8 @@
     "manufacture.measure.geometry": "Geometry",
     "manufacture.measure.wear": "Wear",
     "manufacture.measure.note": "The probe's calibration is made on the machine and goes into the measuring. What the control does with the result is written by the post.",
-    "manufacture.measure.needs_number": "{what} needs a number"
+    "manufacture.measure.needs_number": "{what} needs a number",
+    "Measure with Probe": "Measure with Probe"
   },
   "de": {
     "MEASURE": "MESSEN",
@@ -77,7 +78,8 @@
     "manufacture.measure.geometry": "Geometrie",
     "manufacture.measure.wear": "Verschleiß",
     "manufacture.measure.note": "Die Kalibrierung des Tasters passiert an der Maschine und fließt in das Messen ein. Was die Steuerung mit dem Ergebnis macht, schreibt der Post.",
-    "manufacture.measure.needs_number": "{what} braucht eine Zahl"
+    "manufacture.measure.needs_number": "{what} braucht eine Zahl",
+    "Measure with Probe": "Mit Taster messen"
   },
   "ar": {
     "MEASURE": "قياس",
@@ -117,7 +119,8 @@
     "manufacture.measure.geometry": "هندسة",
     "manufacture.measure.wear": "تآكل",
     "manufacture.measure.note": "تتم معايرة المجس على الآلة وتدخل في القياس. ما تفعله وحدة التحكم بالنتيجة يكتبه المعالج اللاحق.",
-    "manufacture.measure.needs_number": "{what} يحتاج إلى رقم"
+    "manufacture.measure.needs_number": "{what} يحتاج إلى رقم",
+    "Measure with Probe": "القياس بالمجس"
   },
   "he": {
     "MEASURE": "מדידה",
@@ -157,7 +160,8 @@
     "manufacture.measure.geometry": "גיאומטריה",
     "manufacture.measure.wear": "שחיקה",
     "manufacture.measure.note": "כיול המגשש נעשה במכונה ונכנס למדידה. מה שהבקר עושה עם התוצאה נכתב בפוסט.",
-    "manufacture.measure.needs_number": "{what} דורש מספר"
+    "manufacture.measure.needs_number": "{what} דורש מספר",
+    "Measure with Probe": "מדידה עם מגשש"
   },
   "ja": {
     "MEASURE": "測定",
@@ -197,7 +201,8 @@
     "manufacture.measure.geometry": "形状",
     "manufacture.measure.wear": "摩耗",
     "manufacture.measure.note": "プローブの校正は機械上で行い、測定に反映されます。結果を制御装置でどう扱うかはポストが書き出します。",
-    "manufacture.measure.needs_number": "{what}には数値が必要です"
+    "manufacture.measure.needs_number": "{what}には数値が必要です",
+    "Measure with Probe": "プローブで測定"
   },
   "ko": {
     "MEASURE": "측정",
@@ -237,7 +242,8 @@
     "manufacture.measure.geometry": "형상",
     "manufacture.measure.wear": "마모",
     "manufacture.measure.note": "프로브 보정은 기계에서 하며 측정에 반영됩니다. 제어기가 결과를 어떻게 처리할지는 포스트가 작성합니다.",
-    "manufacture.measure.needs_number": "{what}에는 숫자가 필요합니다"
+    "manufacture.measure.needs_number": "{what}에는 숫자가 필요합니다",
+    "Measure with Probe": "프로브로 측정"
   },
   "vi": {
     "MEASURE": "ĐO",
@@ -277,7 +283,8 @@
     "manufacture.measure.geometry": "Hình học",
     "manufacture.measure.wear": "Mài mòn",
     "manufacture.measure.note": "Việc hiệu chuẩn đầu dò làm trên máy và được đưa vào phép đo. Bộ điều khiển xử lý kết quả thế nào do post ghi.",
-    "manufacture.measure.needs_number": "{what} cần một số"
+    "manufacture.measure.needs_number": "{what} cần một số",
+    "Measure with Probe": "Đo bằng đầu dò"
   },
   "zh": {
     "MEASURE": "测量",
@@ -317,6 +324,7 @@
     "manufacture.measure.geometry": "几何",
     "manufacture.measure.wear": "磨损",
     "manufacture.measure.note": "测头的校准在机床上进行并计入测量。控制器如何处理结果由后处理写出。",
-    "manufacture.measure.needs_number": "{what} 需要一个数字"
+    "manufacture.measure.needs_number": "{what} 需要一个数字",
+    "Measure with Probe": "用测头测量"
   }
 }
