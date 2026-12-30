@@ -1121,7 +1121,6 @@ mod tests {
         );
         // The program written from it reads back within the tolerance (every way the planner goes must be written as it is).
         let posted = s.execute("machining.post", &json!({"setup": "Setup 1"}));
-        println!("post: {posted:?}");
         let setup0 = &s.doc.machining.setups[0];
         let solidcraft_doc::machining::CamOperation::Rough { geometry: g0, params: p0, cut: c0, tool: t0, .. } = &setup0.operations[0] else {
             panic!("not roughing")
@@ -1153,6 +1152,8 @@ mod tests {
                 (readback(&text, &program, &post).unwrap().within(), text)
             };
             let all = path0.moves.len();
+            let again = (0..3).map(|_| build(&s, setup0, g0, p0, c0, tool0, &Done::default()).unwrap().path.moves.len()).collect::<Vec<_>>();
+            assert!(again.iter().all(|&n| n == all), "the path is not the same on every build: {all} moves, then {again:?}");
             if !ok(all).0 {
                 // Where the written feed moves differ from the planned ones: the n-th feed of each, by its end point.
                 let (_, text) = ok(all);
@@ -1184,6 +1185,7 @@ mod tests {
                 }
                 panic!("{msg}");
             }
+            assert!(posted.is_ok(), "post: {posted:?}");
         }
         let setup = &s.doc.machining.setups[0];
         let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
@@ -1198,7 +1200,6 @@ mod tests {
         let mut small_walk = walk.clone();
         let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
-        let retract = made.path.moves.iter().filter_map(|m| m.target()).map(|p| p.z).fold(0.0_f64, f64::max);
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
             if let Some(from) = pos {
