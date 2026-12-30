@@ -1090,6 +1090,40 @@ mod tests {
     /// The roughing of Test.sc (plate 45 x 20 x 5, pins of 10 and 8 mm up to Z 15, stock 50 x 25 from Z -4 to 16, cutter of
     /// 10 mm, one level of 20 mm, rest, stay down 0.8, link distance 1): where the feed goes. Feed that cuts nothing, ways
     /// down at feed through the air and the lifts are counted from the path itself, with a fine height field of the stock.
+    /// The same test in fresh processes: what the planner makes of the model differs from process to process.
+    #[test]
+    fn the_roughing_of_test_sc_in_fresh_processes() {
+        if std::env::var_os("CS_CHILD").is_some() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let mut report = String::new();
+        for run in 0..14 {
+            let out = std::process::Command::new(&exe)
+                .env("CS_CHILD", "1")
+                .args([
+                    "cmd::machining_rough::tests::the_roughing_of_test_sc_feeds_little_over_air_and_no_rapid_goes_through_material",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            report += &format!("\nRUN {run}: {}", if out.status.success() { "ok" } else { "FAILED" });
+            for l in text.lines().filter(|l| {
+                l.starts_with("VARIANT")
+                    || l.contains("first bad prefix")
+                    || l.starts_with("  plan")
+                    || l.starts_with("  code")
+                    || l.contains("planned feeds")
+                    || l.contains("post:")
+            }) {
+                report += &format!("\n  {}", l.chars().take(150).collect::<String>());
+            }
+        }
+        panic!("{report}");
+    }
+
     #[test]
     fn the_roughing_of_test_sc_feeds_little_over_air_and_no_rapid_goes_through_material() {
         let mut s = Session::default();
@@ -1283,6 +1317,8 @@ mod tests {
         // Measured (planner with hops, the guard as a safety net): 8716 mm of feed (16763 with vertical feed ways down and no
         // hops), 917 mm (10.5 %) cutting nothing sideways (short links over cleared ground), 167 mm (1.9 %) down in the air
         // (the last 0.2 mm of every way down), 495 lifts. Limits are those values with a small buffer.
+        eprintln!("VARIANT {}", msg.lines().next().unwrap_or_default());
+        eprintln!("VARIANT {}", msg.lines().nth(1).unwrap_or_default());
         assert!(feed <= 9_500.0 && idle <= 0.12 * feed && down <= 0.03 * feed, "{msg}");
     }
 }
