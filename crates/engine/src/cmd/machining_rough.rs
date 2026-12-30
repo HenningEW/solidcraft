@@ -1251,8 +1251,16 @@ mod tests {
         }
         longest.sort_by(|a, b| b.0.total_cmp(&a.0));
         let top: Vec<String> = longest.iter().take(8).map(|(l, t)| format!("{l:.1} {t}")).collect();
+        let hash = |p: &solidcraft_machining::Toolpath| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{:?}", p.moves).hash(&mut h);
+            h.finish()
+        };
         let mut msg = format!(
-            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts",
+            "hash {:x} / first build {:x}\n{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts",
+            hash(&made.path),
+            hash(&path0),
             made.path.moves.len(),
             100.0 * idle / feed
         );
