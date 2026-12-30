@@ -1145,6 +1145,7 @@ mod tests {
                     cycles: Vec::new(),
                     lathe: None,
                     orientation: None,
+                    measure: None,
                 }],
                 work_offset: None,
                 stock: None,
