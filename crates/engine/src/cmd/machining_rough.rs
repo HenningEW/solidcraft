@@ -1154,18 +1154,35 @@ mod tests {
             };
             let all = path0.moves.len();
             if !ok(all).0 {
-                let (mut lo, mut hi) = (1, all);
-                while lo + 1 < hi {
-                    let mid = (lo + hi) / 2;
-                    if ok(mid).0 {
-                        lo = mid;
-                    } else {
-                        hi = mid;
+                // Where the written feed moves differ from the planned ones: the n-th feed of each, by its end point.
+                let (_, text) = ok(all);
+                let written = solidcraft_machining::parse(&text).unwrap();
+                let feeds = |moves: &[solidcraft_machining::Move]| -> Vec<(usize, solidcraft_machining::Move)> {
+                    moves
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, m)| matches!(m, solidcraft_machining::Move::Feed { .. } | solidcraft_machining::Move::Arc { .. }))
+                        .collect()
+                };
+                let (pf, wf) = (feeds(&path0.moves), feeds(&written));
+                let mut msg = format!("{} planned feeds, {} written", pf.len(), wf.len());
+                let compact = |m: &solidcraft_machining::Move| match m {
+                    solidcraft_machining::Move::Rapid { to } => format!("R {:.3} {:.3} {:.3}", to.x, to.y, to.z),
+                    solidcraft_machining::Move::Feed { to, .. } => format!("F {:.3} {:.3} {:.3}", to.x, to.y, to.z),
+                    _ => "other".to_owned(),
+                };
+                for (k, ((pi, p), (_, w))) in pf.iter().zip(&wf).enumerate() {
+                    let (pt, wt) = (p.target().unwrap(), w.target().unwrap());
+                    if pt.dist(wt) > 0.01 {
+                        msg += &format!("\nfeed {k} differs: planned {} written {}", compact(p), compact(w));
+                        for m in &path0.moves[pi.saturating_sub(4)..(pi + 2).min(all)] {
+                            msg += &format!("\n  plan {}", compact(m));
+                        }
+                        break;
                     }
                 }
-                let (_, text) = ok(hi);
-                let tail: Vec<&str> = text.lines().rev().take(8).collect();
-                panic!("readback fails from move {hi}: {:?}\n{tail:?}", &path0.moves[hi.saturating_sub(6)..hi]);
+                panic!("{msg}");
             }
         }
         let setup = &s.doc.machining.setups[0];
