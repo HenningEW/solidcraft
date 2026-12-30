@@ -1119,6 +1119,9 @@ mod tests {
                    "pace": 0.5, "rest": true, "step_up": "1 mm", "stay_down": 0.8, "link_distance": "1", "link_feed": 2000.0, "taper": "3 deg",
                    "tolerance": "0.01 mm", "stock_to_leave": "0 mm", "stock_to_leave_axial": "0 mm", "entry": "auto"}),
         );
+        // The program written from it reads back within the tolerance (every way the planner goes must be written as it is).
+        let posted = s.execute("machining.post", &json!({"setup": "Setup 1"}));
+        assert!(posted.is_ok(), "post: {posted:?}");
         let setup = &s.doc.machining.setups[0];
         let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
         let tool = s.doc.machining.tool(*tool).unwrap();
