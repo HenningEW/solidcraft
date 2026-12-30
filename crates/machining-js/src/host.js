@@ -250,6 +250,7 @@
       technologies: post.technologies === undefined ? null : post.technologies,
       feedDecimals: post.feedDecimals === undefined ? null : post.feedDecimals,
       angleWords: post.angleWords === undefined ? null : post.angleWords,
+      readBack: post.readBack === undefined ? null : post.readBack,
       events: events,
     });
   }

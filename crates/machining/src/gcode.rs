@@ -363,21 +363,8 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     Ok(w.out)
 }
 
-/// A Siemens `WORKPIECE(...)` line (the raw part for the control's simulation, after an optional `N` number): no motion, nothing to read.
-fn is_workpiece(line: &str) -> bool {
-    let line = line.trim_start();
-    let line = match line.strip_prefix(['N', 'n']) {
-        Some(rest) => rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start(),
-        None => line,
-    };
-    line.get(..10).is_some_and(|head| head.eq_ignore_ascii_case("WORKPIECE("))
-}
-
 /// The words of one line: `(letter, value)`.
 pub(crate) fn words(line: &str, n: usize) -> Result<Vec<(char, f64)>> {
-    if is_workpiece(line) {
-        return Ok(Vec::new());
-    }
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {

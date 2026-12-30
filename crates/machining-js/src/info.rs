@@ -35,6 +35,18 @@ pub struct PostInfo {
     pub orientation_event: bool,
     /// The angles appear in the code as axis words (`A90`), so the read-back can check them (`angleWords`, default true).
     pub angle_words: bool,
+    /// `readBack.skip`: starts of lines of the post's own language that carry no motion; the read-back leaves them unread.
+    pub read_skip: Vec<String>,
+    /// `readBack.compOffset`: the offset number the post writes after G41/G42 depends on one of its properties.
+    pub read_comp: Option<CompOffsetRule>,
+}
+
+/// `readBack.compOffset`: `{ property, values }`. When the property (as the run sets it, else its default) has one of the
+/// `values`, the post writes that offset number after G41/G42 whatever the tool; with any other value it writes the tool's number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompOffsetRule {
+    pub property: String,
+    pub values: Vec<(String, u32)>,
 }
 
 fn bad<T>(why: impl Into<String>) -> Result<T, CamError> {
@@ -161,6 +173,53 @@ impl PostInfo {
             Some(Value::Bool(b)) => *b,
             Some(_) => return bad("`angleWords` must be true or false"),
         };
+        // How the written program is to be read back: what the post's language writes that is no motion, and which offset number it writes.
+        let (mut read_skip, mut read_comp) = (Vec::new(), None);
+        match get("readBack") {
+            None => {}
+            Some(Value::Object(r)) => {
+                if let Some(unknown) = r.keys().find(|k| !["skip", "compOffset"].contains(&k.as_str())) {
+                    return bad(format!("`readBack` has no `{unknown}` (it has `skip` and `compOffset`)"));
+                }
+                match r.get("skip") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Array(list)) => {
+                        if list.len() > 16 {
+                            return bad("`readBack.skip` lists at most 16 line starts");
+                        }
+                        for s in list {
+                            read_skip.push(text(s, "readBack.skip", 32)?);
+                        }
+                        if read_skip.iter().any(|s| s.trim().is_empty() || s.trim() != s) {
+                            return bad("`readBack.skip` entries must not be empty or start or end with a space");
+                        }
+                    }
+                    Some(_) => return bad("`readBack.skip` must be a list of text"),
+                }
+                match r.get("compOffset") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Object(c)) => {
+                        let property = match c.get("property") {
+                            Some(v) => text(v, "readBack.compOffset.property", 64)?,
+                            None => return bad("`readBack.compOffset` needs `property`"),
+                        };
+                        let Some(Value::Object(values)) = c.get("values") else {
+                            return bad("`readBack.compOffset` needs `values`, an object of offset numbers");
+                        };
+                        if values.len() > 16 {
+                            return bad("`readBack.compOffset.values` has at most 16 entries");
+                        }
+                        let mut list = Vec::new();
+                        for (k, v) in values {
+                            list.push((k.clone(), whole(v, "readBack.compOffset.values", 0, 99)? as u32));
+                        }
+                        read_comp = Some(CompOffsetRule { property, values: list });
+                    }
+                    Some(_) => return bad("`readBack.compOffset` must be { property, values }"),
+                }
+            }
+            Some(_) => return bad("`readBack` must be an object"),
+        }
         Ok(PostInfo {
             name,
             description,
@@ -175,6 +234,8 @@ impl PostInfo {
             feed_decimals,
             orientation_event,
             angle_words,
+            read_skip,
+            read_comp,
         })
     }
 }

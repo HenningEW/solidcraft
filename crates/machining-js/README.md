@@ -86,6 +86,22 @@ turning: the shipped LinuxCNC and Haas posts retract (`G53 G0 Z0`, property `rot
 `G0 A…` with the angle as an axis word. Axis words let SolidCraft's read-back check every angle (`angleWords: true` in the post, the default);
 a post that writes the angle another way sets `angleWords: false`, and the read-back then checks the moves only.
 
+### Telling the read-back how the post writes
+
+SolidCraft's read-back reads the written code back and holds it to the planned toolpaths; it reads plain G-code (`G0` to `G3`, `X Y Z I J F`,
+`G4`, `G40`/`G41`/`G42`). What a control's own language adds is declared by the post, never known to the host:
+
+```js
+post.readBack = {
+  // Lines of the control's language that carry no motion (start of the line after an optional N number, not case sensitive).
+  skip: ["WORKPIECE("],
+  // The offset number written after G41/G42 depends on a property: with `dMode` "one" it is always D1, otherwise the tool's number.
+  compOffset: { property: "dMode", values: { one: 1 } },
+};
+```
+
+A post without `readBack` is read as plain G-code with the tool's number after G41/G42.
+
 A post without `onOrientation` refuses a program with a tilted operation, and so does a machine without rotary axes
 (`program.machine.rotary`: `{ positioned, fourth, simultaneous, tcp, axes: [{ name, direction: {x, y, z}, kind, endless, min, max, offset }] }` (`tcp`: the control keeps the tool tip while the axes turn, so a post may write tip coordinates); `program.machine.rotaryAxes` lists the names).
 The program does not reset the angles after its last operation; a post that needs to can read `o.reset` of the last tilted operation or write it in `onProgramEnd`.

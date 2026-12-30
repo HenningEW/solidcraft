@@ -2210,3 +2210,44 @@ fn a_driven_tool_changes_its_own_speed_and_never_starts_the_main_spindle() {
     let e = JsPost::load_with(&source, small()).unwrap().encode(&comp).unwrap_err().to_string();
     assert!(e.contains("compensation"), "{e}");
 }
+
+#[test]
+fn a_post_declares_how_its_program_is_read_back() {
+    let post = bundled("sinumerik-840d");
+    // The default (`dMode` "one") writes D1; the post's own `readBack` says so, the host knows nothing of the property.
+    let read = post.readback_post();
+    assert_eq!((read.skip_lines.clone(), read.comp_offset), (vec!["WORKPIECE(".to_string()], Some(1)));
+    let mut tool_mode = Map::new();
+    tool_mode.insert("dMode".into(), json!("tool"));
+    assert_eq!(post.readback_post_with(&tool_mode).comp_offset, None);
+    // A post without `readBack` leaves everything as read by the plain reader.
+    let plain = bundled("linuxcnc").readback_post();
+    assert!(plain.skip_lines.is_empty() && plain.comp_offset.is_none());
+    // A declaration of the wrong shape is refused when the post loads.
+    for (from, to) in [
+        ("skip: [\"WORKPIECE(\"]", "skip: [3]"),
+        ("skip: [\"WORKPIECE(\"]", "skip: \"WORKPIECE(\""),
+        ("values: { one: 1 }", "values: { one: \"D1\" }"),
+        ("property: \"dMode\"", "prop: \"dMode\""),
+    ] {
+        let source = bundled_source("sinumerik-840d");
+        assert!(source.contains(from), "{from}");
+        assert!(JsPost::load(&source.replace(from, to)).is_err(), "{from} -> {to}");
+    }
+}
+
+#[test]
+fn lines_a_post_declares_as_no_motion_are_not_read_back() {
+    let post = bundled("sinumerik-840d");
+    let program = Program {
+        operations: vec![op("o", tool(1, 6.0), false, Toolpath { moves: vec![Move::Rapid { to: Vec3::new(1.0, 2.0, 3.0) }] })],
+        ..Default::default()
+    };
+    let text = "G21\nN10 WORKPIECE(,,\"\",\"BOX\",112,0,-5,-5,0,0,50,25)\nworkpiece(,,\"\",\"CYLINDER\",112,20,0,0,30,30,20)\nG0 X1 Y2 Z3\n";
+    let read = post.readback_post();
+    assert!(readback(text, &program, &read).is_ok());
+    // Without the declaration the same text is not G-code the reader knows.
+    let mut none = read.clone();
+    none.skip_lines.clear();
+    assert!(readback(text, &program, &none).is_err());
+}

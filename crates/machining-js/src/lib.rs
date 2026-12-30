@@ -256,10 +256,11 @@ impl JsPost {
                 .unwrap_or(true);
             post.lathe = Some(LathePost { diameter, feed_decimals: self.info.feed_decimals, ..LathePost::fanuc() });
         }
-        // A post whose property `dMode` is "one" writes D1 after G41/G42 for every tool.
-        let d_mode = properties.get("dMode").or_else(|| self.info.properties.get("dMode")).and_then(Value::as_str);
-        if d_mode == Some("one") {
-            post.comp_offset = Some(1);
+        // What the post declares for the read-back (`readBack`): lines that carry no motion, and the offset number after G41/G42.
+        post.skip_lines = self.info.read_skip.clone();
+        if let Some(rule) = &self.info.read_comp {
+            let set = properties.get(&rule.property).or_else(|| self.info.properties.get(&rule.property)).and_then(Value::as_str);
+            post.comp_offset = set.and_then(|s| rule.values.iter().find(|(k, _)| k == s)).map(|(_, n)| *n);
         }
         if self.info.orientation_event {
             post.rotary = Some(RotaryPost { angle_words: self.info.angle_words, ..RotaryPost::rs274() });

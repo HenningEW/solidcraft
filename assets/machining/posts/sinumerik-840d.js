@@ -58,6 +58,9 @@ const post = {
   extension: "mpf",
   units: "mm",
   decimals: 3,
+  // How the read-back check reads this post's program: WORKPIECE lines carry no motion, and with dMode "one" every
+  // G41/G42 is followed by D1 whatever the tool.
+  readBack: { skip: ["WORKPIECE("], compOffset: { property: "dMode", values: { one: 1 } } },
   lineNumbers: null,                   // N numbers are written here (lineNumberStep), not by the host
   comment: { open: "; ", close: "" },  // the Siemens style; the ISO dialect writes ( ) itself
   properties: {
