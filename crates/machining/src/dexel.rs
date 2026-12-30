@@ -192,8 +192,7 @@ impl ToolShape {
         }
         let total = tool.overall_length.unwrap_or(flutes_top);
         if total > flutes_top + 1e-9 {
-            // A touch probe's stylus is 1 mm thinner than its ball, whatever the shank diameter says.
-            let shank = if tool.kind == ToolKind::Probe { (tool.diameter - 1.0).max(0.1) * 0.5 } else { tool.shank_diameter.map_or(r, |d| d * 0.5) };
+            let shank = tool.shank_diameter.map_or(r, |d| d * 0.5);
             let mut at = flutes_top;
             if let (Some(nd), Some(nl)) = (tool.neck_diameter, tool.neck_length)
                 && nl > at

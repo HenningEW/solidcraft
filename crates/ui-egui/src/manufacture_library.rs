@@ -752,7 +752,7 @@ impl Draft {
         let optional = [
             ("flutes", &self.flutes, "manufacture.library.flutes", !kind.turn),
             ("overall_length", &self.overall_length, "manufacture.library.overall_length", true),
-            ("shank_diameter", &self.shank_diameter, "manufacture.library.shank_diameter", kind.id != "probe"),
+            ("shank_diameter", &self.shank_diameter, "manufacture.library.shank_diameter", true),
             ("overhang", &self.overhang, "manufacture.library.overhang", true),
             ("turret", &self.turret, "manufacture.library.turret", true),
             ("station", &self.station, "manufacture.library.station", true),
@@ -1252,7 +1252,7 @@ fn preview(app: &SolveApp, ui: &mut egui::Ui, d: &Draft) {
         diameter: number(&d.diameter).unwrap_or(0.0),
         flute_length: number(&d.flute_length).unwrap_or(0.0),
         overall_length: number(&d.overall_length),
-        shank_diameter: if kind.id == "probe" { number(&d.diameter).map(|b| (b - 1.0).max(0.1)) } else { number(&d.shank_diameter) },
+        shank_diameter: number(&d.shank_diameter),
         corner_radius: kind.corner_radius.then(|| number(&d.corner_radius)).flatten(),
         tip_angle: kind.tip_angle.and_then(|_| number(&d.tip_angle)),
         tip_diameter: kind.tip_diameter.then(|| number(&d.tip_diameter)).flatten(),
@@ -1296,9 +1296,7 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
         ui_kit::text_row(ui, tr!(app, "manufacture.library.flute_length"), &mut d.flute_length, "mm");
     }
     ui_kit::text_row(ui, tr!(app, "manufacture.library.overall_length"), &mut d.overall_length, "mm");
-    if kind.id != "probe" {
-        ui_kit::text_row(ui, tr!(app, "manufacture.library.shank_diameter"), &mut d.shank_diameter, "mm");
-    }
+    ui_kit::text_row(ui, tr!(app, "manufacture.library.shank_diameter"), &mut d.shank_diameter, "mm");
     ui_kit::text_row(ui, tr!(app, "manufacture.library.overhang"), &mut d.overhang, "mm");
     if kind.turn {
         turning_rows(app, ui, d, kind);
