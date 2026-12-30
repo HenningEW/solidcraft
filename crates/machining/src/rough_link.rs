@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use cad_values::Vec2;
+use solidcraft_geom::prelude::*;
 
 use crate::load::Stock;
 
