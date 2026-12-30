@@ -607,7 +607,7 @@ pub struct LibrarySaveToolParams {
     /// The tool number, 1 to 9999. It names the tool in the library and in the machine's changer.
     pub number: u32,
     /// `flat_endmill` (default), `ball_endmill`, `bull_endmill`, `chamfer_mill`, `face_mill`, `drill`, `spot_drill`, `tap`, `thread_mill`,
-    /// or for the lathe `turning_tool`, `grooving_tool`, `parting_tool` or `thread_turning_tool`.
+    /// `probe` (a touch probe: measures, never cuts), or for the lathe `turning_tool`, `grooving_tool`, `parting_tool` or `thread_turning_tool`.
     #[serde(default)]
     pub kind: Option<String>,
     /// Cutting diameter (mm). Required, except for a turning tool, where it defaults to its shank size.

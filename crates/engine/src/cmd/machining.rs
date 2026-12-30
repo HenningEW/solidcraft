@@ -38,7 +38,7 @@ const THREAD_CONTRACT: TypedContract<ThreadOpParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("machining.tool.define", "Define Tool", tool_cmd).icon("hole").params(
-        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap|thread_mill|turning_tool|grooving_tool|parting_tool|thread_turning_tool (default flat_endmill); \
+        "number (1…9999); kind?: flat_endmill|ball_endmill|bull_endmill|chamfer_mill|face_mill|drill|spot_drill|tap|thread_mill|probe|turning_tool|grooving_tool|parting_tool|thread_turning_tool (default flat_endmill); \
          diameter (mm); flute_length (mm); description?; flutes?; spindle_rpm?; feed?; plunge_feed?; stepdown?; stepover?; \
          cutting_speed? (m/min); feed_per_tooth? (mm); hmax? (mm, the thickest chip: the maker's fz for a full slot); entry_speed? (m/min), entry_feed_per_tooth? (mm), entry_angle? (deg): for going down into full material; coolant?; overall_length?; shank_diameter?; corner_radius?; tip_angle? (deg); \
          tip_diameter?; pitch? (mm); thread_teeth?, neck_diameter? (mm), neck_length? (mm, reach): for a thread mill; overhang? (mm, how far it reaches out of the holder, default its flute length), tool_material? (carbide|hss, default carbide: for the bend limit of roughing); \
@@ -185,11 +185,12 @@ pub(crate) fn tool_from_params(cmd: &str, p: &Value) -> Result<Tool> {
         "grooving_tool" => ToolKind::GroovingTool,
         "parting_tool" => ToolKind::PartingTool,
         "thread_turning_tool" => ToolKind::ThreadTurningTool,
+        "probe" => ToolKind::Probe,
         other => {
             return Err(bad(
                 cmd,
                 format!(
-                    "unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap, thread_mill, turning_tool, grooving_tool, parting_tool, thread_turning_tool)"
+                    "unknown tool kind `{other}` (flat_endmill, ball_endmill, bull_endmill, chamfer_mill, face_mill, drill, spot_drill, tap, thread_mill, turning_tool, grooving_tool, parting_tool, thread_turning_tool, probe)"
                 ),
             ));
         }

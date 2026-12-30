@@ -36,6 +36,11 @@ pub enum ToolKind {
     PartingTool,
     /// A turning tool that cuts a thread (`Tool::pitch`, `TurningData::thread_profile`).
     ThreadTurningTool,
+    /// A touch probe with a ball stylus: it measures, it never cuts. `Tool::diameter` is the ball's
+    /// diameter, `Tool::flute_length` the stylus length from the ball's tip, `Tool::shank_diameter`
+    /// the stylus shaft. Its calibration is kept in `offset_x` (the ball's radius against its
+    /// nominal one) and `offset_z` (the length against the nominal one).
+    Probe,
 }
 
 impl ToolKind {
@@ -60,6 +65,7 @@ impl ToolKind {
             ToolKind::GroovingTool => "grooving tool",
             ToolKind::PartingTool => "parting tool",
             ToolKind::ThreadTurningTool => "thread turning tool",
+            ToolKind::Probe => "touch probe",
         }
     }
 

@@ -1,0 +1,34 @@
+{
+  "en": {
+    "manufacture.probe": "Touch probe",
+    "manufacture.library.probe_hint": "Measures only: a ball stylus (ball diameter, stylus length, shaft). Its calibration goes into the X and Z offsets. Not for milling operations."
+  },
+  "de": {
+    "manufacture.probe": "Messtaster",
+    "manufacture.library.probe_hint": "Misst nur: Kugeltaster (Kugeldurchmesser, Taststiftlänge, Schaft). Die Kalibrierung steht in den X- und Z-Korrekturen. Nicht für Fräsoperationen."
+  },
+  "ar": {
+    "manufacture.probe": "مجس لمسي",
+    "manufacture.library.probe_hint": "للقياس فقط: مجس بكرة (قطر الكرة، طول القلم، الساق). تُدخل المعايرة في إزاحتي X وZ. لا يُستخدم في عمليات التفريز."
+  },
+  "he": {
+    "manufacture.probe": "מגשש מגע",
+    "manufacture.library.probe_hint": "למדידה בלבד: מגשש כדורי (קוטר כדור, אורך מגשש, שוק). הכיול נכנס להיסטי X ו-Z. לא לפעולות כרסום."
+  },
+  "ja": {
+    "manufacture.probe": "タッチプローブ",
+    "manufacture.library.probe_hint": "測定専用：ボール式スタイラス（ボール径、スタイラス長、シャフト）。校正値はX・Zオフセットに入れます。フライス加工には使えません。"
+  },
+  "ko": {
+    "manufacture.probe": "터치 프로브",
+    "manufacture.library.probe_hint": "측정 전용: 볼 스타일러스(볼 지름, 스타일러스 길이, 샤프트). 보정값은 X·Z 오프셋에 입력합니다. 밀링 작업에는 쓸 수 없습니다."
+  },
+  "vi": {
+    "manufacture.probe": "Đầu dò chạm",
+    "manufacture.library.probe_hint": "Chỉ để đo: đầu dò bi (đường kính bi, chiều dài cần dò, thân). Hiệu chuẩn nhập vào độ lệch X và Z. Không dùng cho nguyên công phay."
+  },
+  "zh": {
+    "manufacture.probe": "测头",
+    "manufacture.library.probe_hint": "仅用于测量：球形测针（球径、测针长度、杆部）。校准值填入 X 和 Z 偏置。不能用于铣削工序。"
+  }
+}

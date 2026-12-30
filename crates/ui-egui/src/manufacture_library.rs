@@ -184,6 +184,17 @@ const KINDS: &[Kind] = &[
         thread: false,
         turn: true,
     },
+    Kind {
+        id: "probe",
+        label: "manufacture.probe",
+        corner_radius: false,
+        tip_angle: None,
+        tip_diameter: false,
+        pitch: false,
+        ball: true,
+        thread: false,
+        turn: false,
+    },
 ];
 
 /// The keys of a tool as `machining.tool.define` takes them: what a library tool is copied with.
@@ -1289,6 +1300,11 @@ fn tool_page(app: &SolveApp, ui: &mut egui::Ui, d: &mut Draft, kinds: &[&str]) {
     ui_kit::text_row(ui, tr!(app, "manufacture.library.overhang"), &mut d.overhang, "mm");
     if kind.turn {
         turning_rows(app, ui, d, kind);
+        place_rows(app, ui, d);
+        return;
+    }
+    if kind.id == "probe" {
+        ui_kit::caption(ui, tr!(app, "manufacture.probe"), tr!(app, "manufacture.library.probe_hint"));
         place_rows(app, ui, d);
         return;
     }

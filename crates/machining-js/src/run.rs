@@ -93,6 +93,7 @@ fn kind(k: ToolKind) -> &'static str {
         ToolKind::GroovingTool => "grooving_tool",
         ToolKind::PartingTool => "parting_tool",
         ToolKind::ThreadTurningTool => "thread_turning_tool",
+        ToolKind::Probe => "probe",
     }
 }
 

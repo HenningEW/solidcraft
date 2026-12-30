@@ -161,7 +161,7 @@ impl ToolShape {
             ToolKind::FlatEndmill | ToolKind::FaceMill | ToolKind::Tap | ToolKind::ThreadMill => {
                 pts.extend([(r, 0.0), (r, flutes_top)]);
             }
-            ToolKind::BallEndmill => {
+            ToolKind::BallEndmill | ToolKind::Probe => {
                 flutes_top = flutes_top.max(r);
                 corner_arc(&mut pts, 0.0, r);
                 pts.push((r, flutes_top));
@@ -1850,5 +1850,23 @@ mod tests {
         d.cut_segment(&flat(1.0), [8.0, 6.0, 3.0], [9.0, 6.0, 3.0]);
         assert_ne!(before, d.region_signature(0..40, 0..ny));
         assert_eq!(far, d.region_signature(60..nx, 0..ny));
+    }
+
+    #[test]
+    fn a_touch_probe_is_a_ball_on_a_stylus_that_cannot_cut_or_drill() {
+        let mut probe = Tool::new(9, ToolKind::Probe, 4.0, 30.0);
+        probe.shank_diameter = Some(3.0);
+        probe.overall_length = Some(50.0);
+        probe.validate().unwrap();
+        // The ball is round: its tip is at height 0 and it is as wide as its diameter at the radius above.
+        let shape = ToolShape::of(&probe).unwrap();
+        assert!((shape.rmax - 2.0).abs() < 1e-9);
+        assert!((shape.height - 50.0).abs() < 1e-9);
+        assert!(crate::params::mills(&probe).is_err());
+        assert!(crate::drill::check_tool(&probe, crate::CycleKind::Drill).is_err());
+        let json = serde_json::to_string(&probe).unwrap();
+        assert!(json.contains("\"kind\":\"probe\""));
+        let back: Tool = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, probe);
     }
 }

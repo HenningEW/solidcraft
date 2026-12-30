@@ -45,8 +45,8 @@ impl Done {
     /// Takes away everything the operations before have cut: what stands is what is still to be removed.
     fn cut(&self, field: &mut Field) -> Found<()> {
         for (path, tool, _) in &self.paths {
-            // The shape of a tap or a thread mill is no cut to count.
-            if !matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill) {
+            // The shape of a tap, a thread mill or a probe is no cut to count.
+            if !matches!(tool.kind, ToolKind::Tap | ToolKind::ThreadMill | ToolKind::Probe) {
                 field.run(path, tool).map_err(|e| e.to_string())?;
             }
         }

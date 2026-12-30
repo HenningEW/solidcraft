@@ -24,7 +24,7 @@ impl Profile {
     pub fn of_kind(kind: &str) -> Profile {
         match kind {
             "bull_endmill" => Profile::Bull,
-            "ball_endmill" => Profile::Ball,
+            "ball_endmill" | "probe" => Profile::Ball,
             "chamfer_mill" | "drill" | "spot_drill" => Profile::Cone,
             "tap" => Profile::Tap,
             _ => Profile::Flat,
