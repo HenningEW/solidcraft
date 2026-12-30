@@ -55,6 +55,7 @@ mod program;
 pub mod progress;
 mod readback;
 mod rough;
+mod rough_link;
 pub mod section_feed;
 pub mod silhouette;
 mod skeleton;

@@ -71,10 +71,18 @@ pub fn verify_proven(path: &Toolpath, h: &Heights, lifted: bool, proven: &[(f64,
                     }
                     cut_here = None;
                 } else if to.z < h.retract - TOL
+                    // Up is never into material.
+                    && to.z < from.z - 1e-9
                     && !cut_here.is_some_and(|z| to.z > z + 1e-9)
                     && !proven.iter().any(|p| (p.0 - to.x).abs() < 1e-9 && (p.1 - to.y).abs() < 1e-9 && to.z >= p.2 - 1e-9)
                 {
-                    return fail(i, "a rapid goes down into material that has not been cut");
+                    return fail(
+                        i,
+                        &format!(
+                            "a rapid goes down into material that has not been cut (x {:.3} y {:.3} z {:.3} to {:.3})",
+                            to.x, to.y, from.z, to.z
+                        ),
+                    );
                 }
             }
             Move::ArcXz { .. } | Move::Thread { .. } => return fail(i, "a turning path is not a milling path: it is checked by its own planner"),

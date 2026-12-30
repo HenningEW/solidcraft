@@ -580,7 +580,10 @@ mod tests {
     use crate::cmd::machining::stock_local;
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
-        s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+        s.execute(id, &p).unwrap_or_else(|e| {
+            let _ = std::fs::write("/tmp/cs_error_testsc.txt", format!("{e}"));
+            panic!("{id} {p}: {e}")
+        })
     }
 
     thread_local! {
@@ -1204,10 +1207,15 @@ mod tests {
         let (lo, hi) = stock_local(setup, &frame).unwrap();
         let mut walk = Field::new(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 5.0).unwrap();
         let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
+        // A second, finer picture of the stock on the grid of an independent check (0.1 mm, nodes on the stock's corner): the planner's
+        // own picture has cells of 0.125 mm and sees ridges of one cell differently.
+        let mut fine = Field::new(Vec3::new(lo[0] - 0.05, lo[1] - 0.05, lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 4.0).unwrap();
         let mut small_tool = tool.clone();
         small_tool.diameter -= 0.2;
         let mut small_walk = walk.clone();
         let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+        let (mut idle_a, mut idle_b) = (0.0_f64, 0.0_f64);
+        let mut idle_by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
@@ -1220,7 +1228,21 @@ mod tests {
                         .all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= from.z + (to.z - from.z) * k as f64 / steps as f64 + 0.01);
                     feed += len;
                     if none && a.dist(b) > 1e-9 {
+                        let fe = match m {
+                            solidcraft_machining::Move::Feed { feed, .. } => *feed,
+                            _ => 0.0,
+                        };
+                        let bucket = [1.0, 2.0, 3.4, 7.0, f64::INFINITY].iter().position(|&l| len <= l).unwrap_or(4);
+                        let e =
+                            idle_by.entry(format!("feed {fe:.0} len<= {} z{:.0}", ["1", "2", "3.4", "7", "more"][bucket], to.z)).or_insert((0, 0.0));
+                        e.0 += 1;
+                        e.1 += len;
                         idle += len;
+                        if len <= 1.5 {
+                            idle_a += len;
+                        } else {
+                            idle_b += len;
+                        }
                         longest.push((len, format!("({:.1} {:.1} z{:.1}) -> ({:.1} {:.1} z{:.1})", from.x, from.y, from.z, to.x, to.y, to.z)));
                     } else if none {
                         down += len;
@@ -1249,9 +1271,11 @@ mod tests {
                         let t = k as f64 / steps as f64;
                         let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
                         assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                        assert!(fine.highest(q, 4.95) <= z + 1e-3, "rapid through material (fine picture) at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
                 walk.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
+                fine.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
                 small_walk
                     .run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, &small_tool)
                     .unwrap();
@@ -1273,17 +1297,26 @@ mod tests {
             made.path.moves.len(),
             100.0 * idle / feed
         );
+        msg += &format!(
+            "\nSPLIT (a) transitions <= 1 stepover {idle_a:.0} mm ({:.1} %), (b) detours {idle_b:.0} mm ({:.1} %) + down in air {down:.0} mm ({:.1} %) = (b) {:.1} %, sum {:.1} %",
+            100.0 * idle_a / feed,
+            100.0 * idle_b / feed,
+            100.0 * down / feed,
+            100.0 * (idle_b + down) / feed,
+            100.0 * (idle + down) / feed
+        );
         for (k, (n, l)) in &descents {
             msg += &format!("\n  DESC {k}: {n} x, {l:.0} mm");
         }
-        for t in &top {
-            msg += &format!("\n  IDLE {t}");
+        for (k, (n, l)) in &idle_by {
+            msg += &format!("\n  NOCUT {k}: {n} x, {l:.0} mm");
         }
         println!("TESTSC {msg}");
-        // Measured since the loops of the stock edge start in a fixed place (before, they started where a hash put them and the
-        // plan differed from process to process, 8700 to 9900 mm): 9841 mm of feed, 1646 mm (16.7 %) cutting nothing sideways (short
-        // links over cleared ground), 230 mm (2.3 %) down in the air (the last 0.2 mm of every way down), 787 lifts. Limits are those
-        // values with a small buffer; they are to come down with the planner.
-        assert!(feed <= 10_300.0 && idle <= 0.18 * feed && down <= 0.03 * feed, "{msg}");
+        let _ = std::fs::write("/tmp/cs_table_testsc.txt", &msg);
+        // Measured (fixed plan; detours through cleared ground instead of lifts; the guard judges on two pictures of the stock):
+        // 10088 mm of feed, (a) transitions of at most one stepover 1584 mm (15.7 %), (b) detours 62 mm (0.6 %), 476 mm (4.7 %) down in
+        // the air, 575 lifts (787 before). The independent rapid check runs on the planner's picture and on a finer one (0.1 mm).
+        // Limits are those values with a small buffer; they are to come down with the planner.
+        assert!(feed <= 10_600.0 && idle <= 0.18 * feed && down <= 0.055 * feed, "{msg}");
     }
 }
