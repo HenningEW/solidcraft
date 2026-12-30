@@ -71,6 +71,8 @@ pub fn verify_proven(path: &Toolpath, h: &Heights, lifted: bool, proven: &[(f64,
                     }
                     cut_here = None;
                 } else if to.z < h.retract - TOL
+                    // Up is never into material.
+                    && to.z < from.z - 1e-9
                     && !cut_here.is_some_and(|z| to.z > z + 1e-9)
                     && !proven.iter().any(|p| (p.0 - to.x).abs() < 1e-9 && (p.1 - to.y).abs() < 1e-9 && to.z >= p.2 - 1e-9)
                 {
