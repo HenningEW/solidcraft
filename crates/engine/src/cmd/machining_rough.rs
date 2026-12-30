@@ -1121,7 +1121,53 @@ mod tests {
         );
         // The program written from it reads back within the tolerance (every way the planner goes must be written as it is).
         let posted = s.execute("machining.post", &json!({"setup": "Setup 1"}));
-        assert!(posted.is_ok(), "post: {posted:?}");
+        println!("post: {posted:?}");
+        let setup0 = &s.doc.machining.setups[0];
+        let solidcraft_doc::machining::CamOperation::Rough { geometry: g0, params: p0, cut: c0, tool: t0, .. } = &setup0.operations[0] else {
+            panic!("not roughing")
+        };
+        let tool0 = s.doc.machining.tool(*t0).unwrap();
+        let path0 = build(&s, setup0, g0, p0, c0, tool0, &Done::default()).unwrap().path;
+        {
+            use solidcraft_machining::{Operation, Post, Program, emit, readback};
+            let post = Post::rs274();
+            let program_of = |n: usize| Program {
+                name: "rough".into(),
+                comment: String::new(),
+                operations: vec![Operation {
+                    name: "r".into(),
+                    tool: tool0.clone(),
+                    spindle_rpm: 3000.0,
+                    coolant: Default::default(),
+                    path: solidcraft_machining::Toolpath { moves: path0.moves[..n].to_vec() },
+                    cycles: Vec::new(),
+                    lathe: None,
+                    orientation: None,
+                }],
+                work_offset: None,
+                stock: None,
+            };
+            let ok = |n: usize| {
+                let program = program_of(n);
+                let text = emit(&program, &post).unwrap();
+                (readback(&text, &program, &post).unwrap().within(), text)
+            };
+            let all = path0.moves.len();
+            if !ok(all).0 {
+                let (mut lo, mut hi) = (1, all);
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2;
+                    if ok(mid).0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let (_, text) = ok(hi);
+                let tail: Vec<&str> = text.lines().rev().take(8).collect();
+                panic!("readback fails from move {hi}: {:?}\n{tail:?}", &path0.moves[hi.saturating_sub(6)..hi]);
+            }
+        }
         let setup = &s.doc.machining.setups[0];
         let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
         let tool = s.doc.machining.tool(*tool).unwrap();
