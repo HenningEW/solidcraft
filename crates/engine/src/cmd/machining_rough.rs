@@ -1091,7 +1091,7 @@ mod tests {
     /// 10 mm, one level of 20 mm, rest, stay down 0.8, link distance 1): where the feed goes. Feed that cuts nothing, ways
     /// down at feed through the air and the lifts are counted from the path itself, with a fine height field of the stock.
     #[test]
-    fn the_roughing_of_test_sc_cuts_most_of_what_it_feeds() {
+    fn the_roughing_of_test_sc_feeds_little_over_air_and_no_rapid_goes_through_material() {
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"corner": [0, 0, 0], "length": 45, "width": 20, "height": 5, "body_name": "Teil"}));
         for (x, d) in [(10, 10), (35, 8)] {
@@ -1187,6 +1187,9 @@ mod tests {
             msg += &format!("\n  IDLE {t}");
         }
         println!("TESTSC {msg}");
-        assert!(feed < 0.0, "MESSUNG {msg}");
+        // Measured with the guard: 10014 mm of feed (before it: 16763), 1597 mm (15.9 %) cutting nothing sideways (short links
+        // of up to 3.4 mm between pieces, as `link_distance` 1 and `stay_down` 0.8 say), 838 mm down in the air (the last
+        // millimetre of every way down at the plunge feed). Limits are those values with a small buffer.
+        assert!(feed <= 11_000.0 && idle <= 0.17 * feed && down <= 0.09 * feed, "{msg}");
     }
 }
