@@ -286,6 +286,18 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                 }
                 true
             }
+            Move::Feed { feed, .. }
+                if vertical && down && from.z - to.z <= 1.0 + 1e-9 && feed <= slowest * 1.001 && model.highest(at, reach) <= to.z + 0.01 =>
+            {
+                // The last millimetre of a way down over ground that is clear to the depth: rapid to 0.2 mm over it.
+                let stop = (to.z + 0.2).min(from.z);
+                if stop < from.z - 1e-9 {
+                    cleared.push((to.x, to.y, stop));
+                    out.push(Move::Rapid { to: Vec3::new(to.x, to.y, stop) });
+                }
+                out.push(Move::Feed { to, feed });
+                true
+            }
             Move::Feed { feed, .. } if down => {
                 slow_down(&model, &mut out, from, to, feed, slowest, tool.radius());
                 true
@@ -950,7 +962,8 @@ fn trim(
     let stays_within = |d: f64, most: f64| d <= near || (stay > 0.0 && (stay >= 1.0 || (d <= most && d / link <= (lift + d / rapid) * weight)));
     let stays = |d: f64| stays_within(d, reach);
     // The path's own way round (a loop) may be twice as long as a straight one before it is left out for a lift.
-    let holds = |d: f64| stays_within(d, 2.0 * reach);
+    // Along a loop the way over cleared ground is bridged up to two cutter diameters (a lift would draw a curtain of verticals).
+    let holds = |d: f64| stays_within(d, (2.0 * reach).max(2.0 * r));
     let mut keep = cuts.clone();
     let mut held = vec![false; n];
     // A short way between two cuts (see `stays`) stays as the path has it. Every other one is made when the path is written:

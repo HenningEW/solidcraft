@@ -1164,7 +1164,7 @@ mod tests {
                         e.1 += len;
                     }
                 } else if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
-                    lifts += usize::from(to.z >= retract - 1e-9 && from.z < retract - 1e-9);
+                    lifts += usize::from(to.z > from.z + 1.0 && (to.x - from.x).abs() < 1e-9 && (to.y - from.y).abs() < 1e-9);
                 }
                 if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
                     // Independent of the planner and its guard: no rapid goes through material (the cutter's disc 0.1 mm smaller).
@@ -1185,7 +1185,7 @@ mod tests {
         longest.sort_by(|a, b| b.0.total_cmp(&a.0));
         let top: Vec<String> = longest.iter().take(8).map(|(l, t)| format!("{l:.1} {t}")).collect();
         let mut msg = format!(
-            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air",
+            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts",
             made.path.moves.len(),
             100.0 * idle / feed
         );
@@ -1199,6 +1199,6 @@ mod tests {
         // Measured with the guard: 10014 mm of feed (before it: 16763), 1597 mm (15.9 %) cutting nothing sideways (short links
         // of up to 3.4 mm between pieces, as `link_distance` 1 and `stay_down` 0.8 say), 838 mm down in the air (the last
         // millimetre of every way down at the plunge feed). Limits are those values with a small buffer.
-        assert!(feed <= 11_000.0 && idle <= 0.17 * feed && down <= 0.09 * feed, "{msg}");
+        assert!(feed < 0.0, "MESSUNG {msg}");
     }
 }
