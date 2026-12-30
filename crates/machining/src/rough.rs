@@ -197,7 +197,7 @@ fn without_standing_feeds(moves: Vec<Move>) -> Vec<Move> {
 }
 
 /// The highest material under a disc on either picture of the stock.
-fn high(model: &Field, fine: &Field, c: Vec2, r: f64) -> f64 {
+fn standing(model: &Field, fine: &Field, c: Vec2, r: f64) -> f64 {
     model.highest(c, r).max(fine.highest(c, r))
 }
 
@@ -205,7 +205,7 @@ fn high(model: &Field, fine: &Field, c: Vec2, r: f64) -> f64 {
 /// over what stands at the old feed, the rest at `slowest`.
 fn slow_down(model: &Field, fine: &Field, out: &mut Vec<Move>, from: Vec3, to: Vec3, feed: f64, slowest: f64, r: f64) {
     let steep = from.dist(to) < 1.01 * (from.z - to.z);
-    let stands = high(model, fine, Vec2::new(to.x, to.y), 0.95 * r);
+    let stands = standing(model, fine, Vec2::new(to.x, to.y), 0.95 * r);
     if steep && feed > slowest * 1.001 && stands.is_finite() && stands > to.z + 0.01 {
         let stop = (stands + 0.3).clamp(to.z, from.z);
         if stop < from.z - 1e-9 && stop > to.z + 1e-9 {
@@ -254,7 +254,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
             let steps = (a.dist(b) / 0.1).ceil().max(1.0) as usize;
             let mut top = f64::NEG_INFINITY;
             for k in 0..=steps {
-                top = top.max(high(&model, &fine, a.lerp(b, k as f64 / steps as f64), tool.radius() + 0.1));
+                top = top.max(standing(&model, &fine, a.lerp(b, k as f64 / steps as f64), tool.radius() + 0.1));
             }
             let high = (top.max(from.z) + 0.5).max(down.z);
             if top.is_finite() && high < h.retract - 1.0 {
@@ -277,7 +277,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
         let pushed = match m {
             Move::Rapid { .. } if from.z.min(to.z) < h.retract - 1e-9 => {
                 if vertical && down {
-                    let stands = high(&model, &fine, at, reach);
+                    let stands = standing(&model, &fine, at, reach);
                     let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
                     if stop < from.z - 1e-9 {
                         cleared.push((to.x, to.y, stop));
@@ -294,7 +294,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                     let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
                     let free = (0..=steps).all(|k| {
                         let p = from.lerp(to, k as f64 / steps as f64);
-                        high(&model, &fine, Vec2::new(p.x, p.y), reach) <= p.z + 1e-3
+                        standing(&model, &fine, Vec2::new(p.x, p.y), reach) <= p.z + 1e-3
                     });
                     if free {
                         out.push(m);
@@ -304,14 +304,14 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                         let mut top = f64::NEG_INFINITY;
                         for k in 0..=steps {
                             let p = from.lerp(to, k as f64 / steps as f64);
-                            top = top.max(high(&model, &fine, Vec2::new(p.x, p.y), tool.radius() + 0.1));
+                            top = top.max(standing(&model, &fine, Vec2::new(p.x, p.y), tool.radius() + 0.1));
                         }
                         let high = if top.is_finite() { (top + 0.5).max(from.z).max(to.z).min(h.retract) } else { h.retract };
                         if high > from.z + 1e-9 {
                             out.push(Move::Rapid { to: Vec3::new(from.x, from.y, high) });
                         }
                         out.push(Move::Rapid { to: Vec3::new(to.x, to.y, high) });
-                        let stands = high(&model, &fine, at, reach);
+                        let stands = standing(&model, &fine, at, reach);
                         let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
                         if stop < high - 1e-9 {
                             cleared.push((to.x, to.y, stop));
@@ -326,7 +326,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
             }
             Move::Feed { feed, .. } if vertical && down && from.z - to.z > 1.0 + 1e-9 => {
                 // A long way down at feed from the retract height: as far as nothing stands, then the same feed.
-                let stands = high(&model, &fine, at, reach);
+                let stands = standing(&model, &fine, at, reach);
                 let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
                 if stop < from.z - 1e-9 {
                     cleared.push((to.x, to.y, stop));
@@ -338,7 +338,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                 true
             }
             Move::Feed { feed, .. }
-                if vertical && down && from.z - to.z <= 1.0 + 1e-9 && feed <= slowest * 1.001 && high(&model, &fine, at, reach) <= to.z + 0.01 =>
+                if vertical && down && from.z - to.z <= 1.0 + 1e-9 && feed <= slowest * 1.001 && standing(&model, &fine, at, reach) <= to.z + 0.01 =>
             {
                 // The last millimetre of a way down over ground that is clear to the depth: rapid to 0.2 mm over it.
                 let stop = (to.z + 0.2).min(from.z);
