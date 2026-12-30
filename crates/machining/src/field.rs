@@ -112,6 +112,21 @@ impl Field {
         Ok(Field { min: Vec2::new(min.x, min.y), cell, nx, ny, top: vec![max.z as f32; nx * ny] })
     }
 
+    /// The same material seen on another grid: cells of `cell` mm, the corner `shift` mm further out. Two pictures of one stock
+    /// disagree about ridges of one cell; what must be safe is judged on both.
+    pub(crate) fn regridded(&self, cell: f64, shift: f64) -> Field {
+        let min = Vec2::new(self.min.x - shift, self.min.y - shift);
+        let nx = ((self.nx as f64 * self.cell + shift) / cell).ceil().max(1.0) as usize;
+        let ny = ((self.ny as f64 * self.cell + shift) / cell).ceil().max(1.0) as usize;
+        let mut top = Vec::with_capacity(nx * ny);
+        for j in 0..ny {
+            for i in 0..nx {
+                top.push(self.height(Vec2::new(min.x + (i as f64 + 0.5) * cell, min.y + (j as f64 + 0.5) * cell)) as f32);
+            }
+        }
+        Field { min, cell, nx, ny, top }
+    }
+
     /// How high the material stands at `p`: below everything outside the stock.
     pub fn height(&self, p: Vec2) -> f64 {
         let (x, y) = ((p.x - self.min.x) / self.cell, (p.y - self.min.y) / self.cell);
