@@ -204,7 +204,40 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
     let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
     let mut cleared = Vec::new();
     let mut pos: Option<Vec3> = None;
-    for m in path.moves {
+    let moves = path.moves;
+    let mut i = 0;
+    while i < moves.len() {
+        let m = moves[i];
+        i += 1;
+        // A lift (up to the retract height, across, down again) goes only as high as what stands along the way needs, plus half
+        // a millimetre: the rise at the place the cutter is, the way across and the way down at the next piece's start.
+        if let (Some(from), Move::Rapid { to }) = (pos, m)
+            && let (Some(Move::Rapid { to: over }), Some(Move::Feed { to: down, .. })) = (moves.get(i).copied(), moves.get(i + 1).copied())
+            && (from.x - to.x).abs() < 1e-9
+            && (from.y - to.y).abs() < 1e-9
+            && from.z < h.retract - 1e-9
+            && to.z >= h.retract - 1e-9
+            && (over.z - to.z).abs() < 1e-9
+            && (over.x - down.x).abs() < 1e-9
+            && (over.y - down.y).abs() < 1e-9
+            && over.z >= h.retract - 1e-9
+            && down.z < over.z - 1.0
+        {
+            let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(over.x, over.y));
+            let steps = (a.dist(b) / 0.1).ceil().max(1.0) as usize;
+            let mut top = f64::NEG_INFINITY;
+            for k in 0..=steps {
+                top = top.max(model.highest(a.lerp(b, k as f64 / steps as f64), tool.radius() + 0.1));
+            }
+            let high = (top.max(from.z) + 0.5).max(down.z);
+            if top.is_finite() && high < h.retract - 1.0 {
+                out.push(Move::Rapid { to: Vec3::new(from.x, from.y, high) });
+                out.push(Move::Rapid { to: Vec3::new(over.x, over.y, high) });
+                pos = Some(Vec3::new(over.x, over.y, high));
+                i += 1;
+                continue;
+            }
+        }
         let (Some(from), Some(to)) = (pos, m.target()) else {
             out.push(m);
             pos = m.target().or(pos);
@@ -240,7 +273,7 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
                     true
                 }
             }
-            Move::Feed { feed, .. } if vertical && down && from.z - to.z > 1.0 + 1e-9 && from.z >= h.retract - 1e-9 => {
+            Move::Feed { feed, .. } if vertical && down && from.z - to.z > 1.0 + 1e-9 => {
                 // A long way down at feed from the retract height: as far as nothing stands, then the same feed.
                 let stands = model.highest(at, reach);
                 let stop = if stands.is_finite() { (stands + 0.5).max(to.z) } else { to.z };
