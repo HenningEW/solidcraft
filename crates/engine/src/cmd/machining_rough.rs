@@ -580,7 +580,10 @@ mod tests {
     use crate::cmd::machining::stock_local;
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
-        s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+        s.execute(id, &p).unwrap_or_else(|e| {
+            let _ = std::fs::write("/tmp/cs_error_testsc.txt", format!("{e}"));
+            panic!("{id} {p}: {e}")
+        })
     }
 
     thread_local! {
@@ -1204,6 +1207,9 @@ mod tests {
         let (lo, hi) = stock_local(setup, &frame).unwrap();
         let mut walk = Field::new(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 5.0).unwrap();
         let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
+        // A second, finer picture of the stock on the grid of an independent check (0.1 mm, nodes on the stock's corner): the planner's
+        // own picture has cells of 0.125 mm and sees ridges of one cell differently.
+        let mut fine = Field::new(Vec3::new(lo[0] - 0.05, lo[1] - 0.05, lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 4.0).unwrap();
         let mut small_tool = tool.clone();
         small_tool.diameter -= 0.2;
         let mut small_walk = walk.clone();
@@ -1265,9 +1271,11 @@ mod tests {
                         let t = k as f64 / steps as f64;
                         let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
                         assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                        assert!(fine.highest(q, 4.95) <= z + 1e-3, "rapid through material (fine picture) at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
                 walk.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
+                fine.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();
                 small_walk
                     .run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, &small_tool)
                     .unwrap();
