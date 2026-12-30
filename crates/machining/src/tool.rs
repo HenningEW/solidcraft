@@ -38,7 +38,7 @@ pub enum ToolKind {
     ThreadTurningTool,
     /// A touch probe with a ball stylus: it measures, it never cuts. `Tool::diameter` is the ball's
     /// diameter, `Tool::flute_length` the stylus length from the ball's tip, `Tool::shank_diameter`
-    /// the stylus shaft. Its calibration is kept in `offset_x` (the ball's radius against its
+    /// the stylus shaft (not stored: drawn 1 mm thinner than the ball). Its calibration is kept in `offset_x` (the ball's radius against its
     /// nominal one) and `offset_z` (the length against the nominal one).
     Probe,
 }
