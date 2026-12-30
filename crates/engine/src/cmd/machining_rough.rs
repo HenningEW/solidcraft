@@ -1149,10 +1149,11 @@ mod tests {
                     } else if none {
                         down += len;
                         let key = format!(
-                            "z{:.1}->z{:.1} stands {:.1} feed {:.0}",
+                            "z{:.1}->z{:.1} stands {:.1} small {:.1} feed {:.0}",
                             from.z,
                             to.z,
                             walk.highest(b, 4.95),
+                            small_walk.highest(b, 4.95),
                             match m {
                                 solidcraft_machining::Move::Feed { feed, .. } => *feed,
                                 _ => 0.0,
