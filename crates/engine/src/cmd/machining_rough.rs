@@ -1168,11 +1168,17 @@ mod tests {
         }
         longest.sort_by(|a, b| b.0.total_cmp(&a.0));
         let top: Vec<String> = longest.iter().take(8).map(|(l, t)| format!("{l:.1} {t}")).collect();
-        let msg = format!(
-            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts; longest idle: {top:?}; descents {descents:?}",
+        let mut msg = format!(
+            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air",
             made.path.moves.len(),
             100.0 * idle / feed
         );
+        for (k, (n, l)) in &descents {
+            msg += &format!("\n  DESC {k}: {n} x, {l:.0} mm");
+        }
+        for t in &top {
+            msg += &format!("\n  IDLE {t}");
+        }
         println!("TESTSC {msg}");
         assert!(feed < 0.0, "MESSUNG {msg}");
     }
