@@ -1294,6 +1294,6 @@ mod tests {
         // plan differed from process to process, 8700 to 9900 mm): 9841 mm of feed, 1646 mm (16.7 %) cutting nothing sideways (short
         // links over cleared ground), 230 mm (2.3 %) down in the air (the last 0.2 mm of every way down), 787 lifts. Limits are those
         // values with a small buffer; they are to come down with the planner.
-        assert!(feed <= 10_300.0 && idle <= 0.18 * feed && down <= 0.03 * feed, "{msg}");
+        assert!(feed <= 10_300.0 && idle <= 0.18 * feed && down <= 0.03 * feed && std::env::var_os("CS_TABLE").is_none(), "{msg}");
     }
 }
