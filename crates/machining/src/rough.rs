@@ -1834,6 +1834,49 @@ mod tests {
         assert!(!made.path.moves.is_empty());
         crate::check::verify_proven(&made.path, &heights, true, &made.cleared).unwrap();
         assert_eq!(made.dives, 0, "no way down into material faster than the entry allows");
+        // What is planned is written as it is: the code reads back within the tolerance (the first prefix that does not shows
+        // where).
+        {
+            use crate::program::{Operation, Program};
+            use crate::{post::Post, readback::readback};
+            let post = Post::rs274();
+            let program_of = |n: usize| Program {
+                name: "rough".into(),
+                comment: String::new(),
+                operations: vec![Operation {
+                    name: "r".into(),
+                    tool: mill(10.0),
+                    spindle_rpm: 3000.0,
+                    coolant: Default::default(),
+                    path: Toolpath { moves: made.path.moves[..n].to_vec() },
+                    cycles: Vec::new(),
+                    lathe: None,
+                    orientation: None,
+                }],
+                work_offset: None,
+                stock: None,
+            };
+            let ok = |n: usize| {
+                let program = program_of(n);
+                let text = crate::gcode::emit(&program, &post).unwrap();
+                (readback(&text, &program, &post).unwrap().within(), text)
+            };
+            let all = made.path.moves.len();
+            if !ok(all).0 {
+                let (mut lo, mut hi) = (1, all);
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2;
+                    if ok(mid).0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let (_, text) = ok(hi);
+                let tail: Vec<&str> = text.lines().rev().take(8).collect();
+                panic!("readback fails from move {hi}: {:?}\n{tail:?}", &made.path.moves[hi.saturating_sub(6)..hi]);
+            }
+        }
         // Share of the feed that cuts nothing: no material above the move's depth within the cutter (radius 4.98).
         let solid = || Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
         let (mut walk, mut pos) = (solid(), None::<Vec3>);
