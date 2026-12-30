@@ -1104,9 +1104,13 @@ mod tests {
         run(
             &mut s,
             "machining.tool.define",
-            json!({"number": 5, "diameter": 10, "flute_length": 25, "flutes": 3, "presets": [{"name": "Aluminium", "material": "aluminium", "cutting_speed": 400, "feed_per_tooth": 0.12, "stepdown": 20, "stepover": 1.5}]}),
+            json!({"number": 5, "diameter": 10, "flute_length": 25, "flutes": 3, "overall_length": 73, "overhang": 35, "presets": [{"name": "Aluminium", "material": "aluminium", "cutting_speed": 400, "feed_per_tooth": 0.12, "stepdown": 20, "stepover": 1.5}]}),
         );
-        run(&mut s, "machining.setup", json!({"name": "Setup 1", "work_origin": [22.5, 10, 16], "stock": {"min": [-2.5, -2.5, -4], "max": [47.5, 22.5, 16]}, "material": "Aluminium"}));
+        run(
+            &mut s,
+            "machining.setup",
+            json!({"name": "Setup 1", "work_origin": [22.5, 10, 16], "stock": {"min": [-2.5, -2.5, -4], "max": [47.5, 22.5, 16]}, "material": "Aluminium", "hardness": 150}),
+        );
         run(
             &mut s,
             "machining.op.rough",
@@ -1119,7 +1123,9 @@ mod tests {
         let solidcraft_doc::machining::CamOperation::Rough { geometry, params, cut, tool, .. } = &setup.operations[0] else { panic!("not roughing") };
         let tool = s.doc.machining.tool(*tool).unwrap();
         let made = build(&s, setup, geometry, params, cut, tool, &Done::default()).unwrap();
-        let mut walk = Field::new(Vec3::new(-2.5, -2.5, -4.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
+        let frame = work_frame(setup).unwrap();
+        let (lo, hi) = stock_local(setup, &frame).unwrap();
+        let mut walk = Field::new(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 5.0).unwrap();
         let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
         let mut pos: Option<Vec3> = None;
         let retract = made.path.moves.iter().filter_map(|m| m.target()).map(|p| p.z).fold(0.0_f64, f64::max);
