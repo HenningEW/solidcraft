@@ -1104,9 +1104,9 @@ mod tests {
         run(
             &mut s,
             "machining.tool.define",
-            json!({"number": 5, "diameter": 10, "flute_length": 20, "flutes": 2, "spindle_rpm": 8000, "feed": 600, "plunge_feed": 200}),
+            json!({"number": 5, "diameter": 10, "flute_length": 25, "flutes": 3, "presets": [{"name": "Aluminium", "material": "aluminium", "cutting_speed": 400, "feed_per_tooth": 0.12, "stepdown": 20, "stepover": 1.5}]}),
         );
-        run(&mut s, "machining.setup", json!({"name": "Setup 1", "stock": {"min": [-2.5, -2.5, -4], "max": [47.5, 22.5, 16]}}));
+        run(&mut s, "machining.setup", json!({"name": "Setup 1", "work_origin": [22.5, 10, 16], "stock": {"min": [-2.5, -2.5, -4], "max": [47.5, 22.5, 16]}, "material": "Aluminium"}));
         run(
             &mut s,
             "machining.op.rough",
