@@ -1108,7 +1108,7 @@ mod tests {
                 ])
                 .output()
                 .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             report += &format!("\nRUN {run}: {}", if out.status.success() { "ok" } else { "FAILED" });
             for l in text.lines().filter(|l| {
                 l.starts_with("VARIANT")

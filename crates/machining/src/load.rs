@@ -191,13 +191,14 @@ impl Stock {
     /// The edge of the uncut material as a shape (outer loops counter-clockwise, holes clockwise), the staircase of
     /// the cells straightened to within `tol`; `None` where nothing stands.
     pub(crate) fn shape(&self, tol: f64) -> Result<Option<Shape>> {
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
         let n = self.nx + 1;
         let node = |i: usize, j: usize| j * n + i;
         let full =
             |i: i64, j: i64| i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny && self.full[j as usize * self.nx + i as usize];
         // Directed edges with the material on the left.
-        let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
+        // Ordered: the loops start where the node numbers say, not where a hash happens to put them (the same model, the same plan).
+        let mut next: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for j in 0..self.ny {
             for i in 0..self.nx {
                 if !self.full[j * self.nx + i] {
