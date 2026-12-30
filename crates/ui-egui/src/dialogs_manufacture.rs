@@ -660,7 +660,7 @@ fn tools_for(app: &SolveApp, kind: OpKind) -> Vec<ToolChoice> {
         OpKind::Face => tools.sort_by_key(|t| of(t) != "face_mill"),
         // Drills first, then what can drill with a warning or centre-drill.
         OpKind::Drill => {
-            tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "face_mill"));
+            tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "face_mill" | "probe"));
             tools.sort_by_key(|t| match of(t).as_str() {
                 "drill" => 0,
                 "spot_drill" => 1,
@@ -675,7 +675,7 @@ fn tools_for(app: &SolveApp, kind: OpKind) -> Vec<ToolChoice> {
             tools.retain(|t| matches!(of(t).as_str(), "chamfer_mill" | "spot_drill"));
             tools.sort_by_key(|t| of(t) != "chamfer_mill");
         }
-        _ => tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "drill" | "spot_drill" | "chamfer_mill")),
+        _ => tools.retain(|t| !matches!(of(t).as_str(), "tap" | "thread_mill" | "drill" | "spot_drill" | "chamfer_mill" | "probe")),
     }
     tools
 }

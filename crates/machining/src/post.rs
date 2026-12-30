@@ -106,6 +106,11 @@ pub struct Post {
     /// selects the cutting edge D1. `None`: the tool's number, as planned. The read-back compares with this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comp_offset: Option<u32>,
+    /// Lines of the written program the read-back leaves unread: each entry is the start of such a line (after an optional
+    /// `N` number, not case sensitive). The post declares them (`readBack.skip`): statements of its control's language that
+    /// carry no G-code words, and so no motion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_lines: Vec<String>,
     /// How a lathe is written: `Some` for a post that writes turning programs (their operations
     /// carry [`crate::LatheSpindle`]), `None` for a milling post, which refuses them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,6 +352,7 @@ impl Post {
             dwell: default_dwell(),
             cutter_compensation: true,
             comp_offset: None,
+            skip_lines: Vec::new(),
             lathe: None,
             rotary: None,
         }

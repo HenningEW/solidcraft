@@ -782,6 +782,8 @@ crate::dialog_descriptor::dialog_descriptors! {
             ManufactureSetup(Box<crate::dialogs_manufacture_setup::Setup>),
             /// A turning operation of the Manufacture workspace (`dialogs_manufacture_turn`).
             ManufactureTurn(Box<crate::dialogs_manufacture_turn::Turn>),
+            /// The measuring operation of the Manufacture workspace (`dialogs_manufacture_measure`).
+            ManufactureMeasure(Box<crate::dialogs_manufacture_measure::Measure>),
             /// Make the G-code of a setup (`manufacture_output`).
             ManufacturePost(Box<crate::manufacture_output::Output>),
             /// Tab and Slot (`dialogs_tab_slot`).
@@ -2119,6 +2121,7 @@ impl Dialog {
                     .or_else(|| crate::dialogs_dogbone::start(app, id))
                     .or_else(|| crate::dialogs_manufacture::start(app, id))
                     .or_else(|| crate::dialogs_manufacture_turn::start(app, id))
+                    .or_else(|| crate::dialogs_manufacture_measure::start(app, id))
                     .or_else(|| crate::dialogs_tab_slot::start(app, id))
                     .or_else(|| crate::dialogs_cell_grid::start(app, id))
                     .or_else(|| crate::dialogs_living_hinge::start(app, id))
@@ -5444,6 +5447,7 @@ fn title(k: &Kind) -> &'static str {
         Kind::Manufacture(c) => crate::dialogs_manufacture::title(c),
         Kind::ManufactureSetup(c) => crate::dialogs_manufacture_setup::title(c),
         Kind::ManufactureTurn(c) => crate::dialogs_manufacture_turn::title(c),
+        Kind::ManufactureMeasure(c) => crate::dialogs_manufacture_measure::title(c),
         Kind::ManufacturePost(_) => "cmd.ui_manufacture_post",
         Kind::TabSlot(_) => "ui.tab_slot_title",
         Kind::CellGrid(_) => "ui.cell_grid_title",
@@ -8829,7 +8833,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             | Kind::Plastic(crate::dialogs_plastic::Pl::Rules { .. })
             | Kind::Sheet(crate::dialogs_sheet::Sm::Rules { .. })
     );
-    let operation = matches!(d.kind, Kind::Manufacture(_) | Kind::ManufactureTurn(_));
+    let operation = matches!(d.kind, Kind::Manufacture(_) | Kind::ManufactureTurn(_) | Kind::ManufactureMeasure(_));
     let fixed_width = (manager && !chart_rule) || operation;
     let grow_key = egui::Id::unique(("sc_dialog_label_grow", raw_title));
     let label_grow = ctx.data(|data| data.get_temp::<f32>(grow_key)).unwrap_or(0.0).min((vp.width() - t.space_24 - card_width(&d)).max(0.0));
@@ -13639,6 +13643,7 @@ fn feature_commands(app: &SolveApp, d: &Dialog, preview: bool) -> Result<Vec<(St
         Kind::Manufacture(k) => return crate::dialogs_manufacture::commands(app, k, &d.inputs),
         Kind::ManufactureSetup(k) => return crate::dialogs_manufacture_setup::commands(app, k, &d.inputs),
         Kind::ManufactureTurn(k) => return crate::dialogs_manufacture_turn::commands(app, k, &d.inputs),
+        Kind::ManufactureMeasure(k) => return crate::dialogs_manufacture_measure::commands(app, k, &d.inputs),
         Kind::TabSlot(k) => return crate::dialogs_tab_slot::commands(app, k, &d.inputs, &d.extra),
         Kind::CellGrid(k) => return crate::dialogs_cell_grid::commands(app, k, &d.inputs, &d.extra),
         Kind::LivingHinge(k) => return crate::dialogs_living_hinge::commands(app, k, &d.inputs, &d.extra),

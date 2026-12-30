@@ -35,6 +35,10 @@ pub struct Operation {
     /// path of a tilted operation is in the tilted plane's coordinates (see [`Orientation`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<Orientation>,
+    /// A measuring operation (the tool is a touch probe): what is measured. `path` is what the probe travels; a post writes the
+    /// measuring cycle of its control from this and not the moves, and the operation has no spindle speed or coolant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<crate::MeasureParams>,
 }
 
 /// How the path of an operation is written for the control: as X, Y, Z (with the rotary axes of a tilted plane), or

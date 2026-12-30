@@ -93,6 +93,7 @@ fn kind(k: ToolKind) -> &'static str {
         ToolKind::GroovingTool => "grooving_tool",
         ToolKind::PartingTool => "parting_tool",
         ToolKind::ThreadTurningTool => "thread_turning_tool",
+        ToolKind::Probe => "probe",
     }
 }
 
@@ -221,7 +222,8 @@ fn operation_json(
     per: f64,
 ) -> Result<String, CamError> {
     op.tool.validate()?;
-    if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
+    // A touch probe does not turn: only the other operations need a spindle speed.
+    if op.measure.is_none() && (!(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6)) {
         return Err(CamError::Invalid(format!("operation `{}`: the spindle speed must be above 0", op.name)));
     }
     let finite = |to: Vec3| to.x.is_finite() && to.y.is_finite() && to.z.is_finite();
@@ -327,6 +329,11 @@ fn operation_json(
     if let (Some(t), Some(map)) = (tilt, value.as_object_mut()) {
         map.insert("tilt".into(), t);
     }
+    // A measuring operation: the machine-neutral task for the post's `onMeasure` (lengths in the post's units).
+    if let (Some(task), Some(map)) = (&op.measure, value.as_object_mut()) {
+        task.validate()?;
+        map.insert("measure".into(), measure_json(task, per));
+    }
     // A turning operation: how its spindle runs. Cutting speed in m/min, and in the post's units (feet per minute for inch).
     if let (Some(l), Some(map)) = (&op.lathe, value.as_object_mut()) {
         let mut lathe = json!({"rpmLimit": l.rpm_limit});
@@ -343,6 +350,20 @@ fn operation_json(
         map.insert("lathe".into(), without_nulls(lathe));
     }
     serde_json::to_string(&value).map_err(|e| CamError::Invalid(e.to_string()))
+}
+
+/// The task of a measuring operation for the post's `onMeasure`: `kind` (`edge_x`, `edge_y`, `edge_z`, `circle`), the nominal point `x`, `y`, `z`,
+/// `start` (where the probing move starts), `fromPositive`, `diameter`, `inside`, `travel`, `feed`, `clearance`, `tolerance` and the
+/// `target` (`what`: `report`, `origin` with `offset` 1 to 6, or `tool_offset` with `tool`, `value` `length` or `radius`, `wear`).
+fn measure_json(m: &solidcraft_machining::MeasureParams, per: f64) -> Value {
+    let s = m.start();
+    let target = serde_json::to_value(m.target).unwrap_or(Value::Null);
+    json!({
+        "kind": m.kind.key(), "x": m.position[0] / per, "y": m.position[1] / per, "z": m.position[2] / per,
+        "start": {"x": s.x / per, "y": s.y / per, "z": s.z / per}, "fromPositive": m.from_positive,
+        "diameter": m.diameter / per, "inside": m.inside, "travel": m.travel / per, "feed": m.feed / per,
+        "clearance": m.clearance / per, "tolerance": m.tolerance / per, "target": target,
+    })
 }
 
 /// A tilted work plane for the post's `onOrientation`: `changes` (the axes that turn, each `{ axis, degrees, direction, kind }`),

@@ -97,6 +97,24 @@ fn tilts_match(program: &Program, post: &Post, marks: &[AngleMark]) -> bool {
     true
 }
 
+/// `text` with the lines that start with one of `skip` (after an optional `N` number, not case sensitive) emptied.
+fn blank_skipped(text: &str, skip: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let head = line.trim_start();
+        let head = match head.strip_prefix(['N', 'n']) {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start(),
+            _ => head,
+        };
+        let skipped = skip.iter().any(|s| head.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
+        if !skipped {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The largest distance between a written and a planned cutting move that `post`'s precision
 /// accounts for (mm): half the last written digit on each of the three axes, for an arc's end
 /// and its centre (whose rounding can change the radius by both); the chord error of arcs
@@ -109,6 +127,14 @@ pub fn allowed_deviation(post: &Post) -> f64 {
 /// Reads `text` (written by [`crate::emit`] from `program` through `post`) back and measures how
 /// far its cutting moves are from the program's toolpaths.
 pub fn readback(text: &str, program: &Program, post: &Post) -> Result<Readback> {
+    // What the post declares as not motion (`Post::skip_lines`) is left unread; the line numbers of the rest stay as they are.
+    let blanked;
+    let text = if post.skip_lines.is_empty() {
+        text
+    } else {
+        blanked = blank_skipped(text, &post.skip_lines);
+        blanked.as_str()
+    };
     // The readers here take the program as one technology: milling's or the lathe's. A program that changes between them is read by
     // none of them (it is not checked, and says so), never by the wrong one.
     if program.mixed() {

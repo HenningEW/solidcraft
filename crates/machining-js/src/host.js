@@ -31,7 +31,7 @@
 
   var EVENTS = [
     "onProgramStart", "onOperationStart", "onToolChange", "onSpindle", "onCoolant",
-    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onOrientation", "onSpindleReverse", "onCycle", "onDrivenStart", "onDrivenEnd", "onDrivenSpeed", "onTechnology", "onOperationEnd", "onProgramEnd",
+    "onRapid", "onLinear", "onArc", "onTurnArc", "onThread", "onSpindleCss", "onDwell", "onCompensation", "onOrientation", "onSpindleReverse", "onCycle", "onMeasure", "onDrivenStart", "onDrivenEnd", "onDrivenSpeed", "onTechnology", "onOperationEnd", "onProgramEnd",
   ];
 
   // ---- determinism: a post must give the same text every time -------------------------------
@@ -250,6 +250,7 @@
       technologies: post.technologies === undefined ? null : post.technologies,
       feedDecimals: post.feedDecimals === undefined ? null : post.feedDecimals,
       angleWords: post.angleWords === undefined ? null : post.angleWords,
+      readBack: post.readBack === undefined ? null : post.readBack,
       events: events,
     });
   }
@@ -332,6 +333,19 @@
       H.tool = op.tool.number;
       H.rpm = null;
       H.css = null;
+    }
+    if (op.measure) {
+      // A measuring operation (a touch probe): no spindle speed and no coolant. The post writes the measuring cycle of its control from the
+      // machine-neutral task `op.measure`; `moves` is the path the probe travels, for a post that writes single blocks instead. The spindle
+      // state is unknown afterwards, so the next operation sets it again.
+      need("onMeasure", "a measuring operation (touch probe)");
+      H.rpm = null;
+      H.css = null;
+      H.driven = null;
+      H.ev.onMeasure(op.measure, op, moves);
+      call("onOperationEnd", op);
+      H.marks.push([firstLine, H.lines.length]);
+      return;
     }
     var driven = op.lathe && op.lathe.driven ? op.lathe.driven : null;
     H.driven = driven;

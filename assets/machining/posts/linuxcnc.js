@@ -120,6 +120,37 @@ function onProgramStart(program) {
   block("G" + (53 + program.workOffset));
 }
 
+// A measuring operation (touch probe) with LinuxCNC's probing: G38.2 moves until the probe triggers (an error when it does not), the contact
+// position is the machine's. SolidCraft hands over only the machine-neutral task `m`. For a work offset result the post sets
+// the offset with G10 L20 so that the touched edge is at the nominal place: the centre of the ball stands one ball radius from the edge, the
+// radius is half the tool's diameter plus its calibration `offsetX` (the machine's own calibration, from the tool). Bores, bosses and
+// tool offsets are refused (no cycle for them in this post).
+function onMeasure(m, op) {
+  closeCycle();
+  if (m.kind === "circle") error("this post probes edges and surfaces only: a bore or boss is not written");
+  if (m.target.what === "tool_offset") error("this post writes no tool offset from a measurement: use a work offset or a report");
+  comment("measuring: " + m.kind + " at X" + fmt(m.x) + " Y" + fmt(m.y) + " Z" + fmt(m.z) + ", result " + m.target.what);
+  block("G0", "Z" + fmt(m.clearance));
+  block("G0", "X" + fmt(m.start.x), "Y" + fmt(m.start.y));
+  block("G0", "Z" + fmt(m.start.z));
+  const end = m.kind === "edge_x" ? "X" + fmt(m.x - (m.fromPositive ? m.travel : -m.travel))
+    : m.kind === "edge_y" ? "Y" + fmt(m.y - (m.fromPositive ? m.travel : -m.travel))
+    : "Z" + fmt(m.z - m.travel);
+  block("G38.2", end, "F" + fmt(m.feed, { decimals: 1 }));
+  if (m.target.what === "origin") {
+    const r = op.tool.diameter / 2 + (op.tool.offsetX || 0);
+    const side = m.fromPositive ? 1 : -1;
+    const word = m.kind === "edge_x" ? "X" + fmt(m.x + side * r) : m.kind === "edge_y" ? "Y" + fmt(m.y + side * r) : "Z" + fmt(m.z);
+    block("G10", "L20", "P" + m.target.offset, word);
+  }
+  block("G0", "Z" + fmt(m.clearance));
+  motion.reset();
+  axis.x.reset();
+  axis.y.reset();
+  axis.z.reset();
+  feed.reset();
+}
+
 function onOperationStart(op) {
   comment(op.name + ": T" + op.tool.number + " D" + fmt(op.tool.diameter) + " " + op.tool.kindLabel);
 }

@@ -143,6 +143,36 @@ function onProgramStart(program) {
   if (smoothness > 0) block("G187", "P" + smoothness);
 }
 
+// A measuring operation (touch probe) as Haas probing macros (the style of the Renishaw macros that Haas controls run). SolidCraft hands over
+// only the machine-neutral task `m`; the macro numbers and their letters are this post's.
+// !!! UNCHECKED, WRITTEN FROM MEMORY, no Haas or Renishaw manual was at hand: G65 P9811 (one surface; X, Y or Z is the nominal value),
+// G65 P9814 (bore, D the nominal diameter, Z the depth), S the work offset to set (54 to 59), Q the largest deviation. A boss and a tool
+// offset are refused here. G65 P9810 (protected positioning) is written before the macro. The probe calibration is the control's.
+function onMeasure(m) {
+  closeCycle();
+  if (m.kind === "circle" && !m.inside) error("this post writes the measuring of a bore only (a boss is not written: unchecked)");
+  if (m.target.what === "tool_offset") error("this post writes no tool offset from a measurement (unchecked): use a work offset or a report");
+  comment("measuring: " + m.kind + " at X" + fmt(m.x) + " Y" + fmt(m.y) + " Z" + fmt(m.z) + ", result " + m.target.what);
+  block("G0", "Z" + fmt(m.clearance));
+  block("G0", "X" + fmt(m.start.x), "Y" + fmt(m.start.y));
+  block("G0", "Z" + fmt(m.start.z));
+  const s = m.target.what === "origin" ? "S" + (53 + m.target.offset) : "";
+  const q = m.tolerance > 0 ? "Q" + fmt(m.tolerance) : "";
+  const f = "F" + fmt(m.feed, { decimals: 1 });
+  if (m.kind === "circle") {
+    block("G65", "P9814", "D" + fmt(m.diameter), "Z" + fmt(m.z), s, q, f);
+  } else {
+    const word = m.kind === "edge_x" ? "X" + fmt(m.x) : m.kind === "edge_y" ? "Y" + fmt(m.y) : "Z" + fmt(m.z);
+    block("G65", "P9811", word, s, q, f);
+  }
+  block("G0", "Z" + fmt(m.clearance));
+  motion.reset();
+  axis.x.reset();
+  axis.y.reset();
+  axis.z.reset();
+  feed.reset();
+}
+
 function onOperationStart(op) {
   comment(op.name + ": T" + op.tool.number + " D" + fmt(op.tool.diameter) + " " + op.tool.kindLabel);
 }

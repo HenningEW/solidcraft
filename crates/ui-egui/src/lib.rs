@@ -109,6 +109,7 @@ mod dialogs_manufacture_orient;
 mod dialogs_manufacture_rough;
 pub mod dialogs_manufacture_setup;
 mod dialogs_manufacture_thread;
+mod dialogs_manufacture_measure;
 mod dialogs_manufacture_turn;
 pub mod dialogs_midsurface;
 pub mod dialogs_motion;

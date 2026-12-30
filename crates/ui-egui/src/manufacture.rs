@@ -375,7 +375,10 @@ pub(crate) fn edit_operation(app: &mut SolveApp, setup: &str, name: &str) {
     let _ = crate::manufacture_materials::refresh(app);
     // A lathe operation has its own window; it is never loaded into the milling one.
     let turning = app.session.doc.machining.setup(setup).and_then(|s| s.operations.iter().find(|o| o.name() == name)).is_some_and(|o| o.is_turning());
-    let opened = if turning {
+    let measuring = app.session.doc.machining.setup(setup).and_then(|s| s.operations.iter().find(|o| o.name() == name)).is_some_and(|o| matches!(o, solidcraft_engine::doc::machining::CamOperation::Measure { .. }));
+    let opened = if measuring {
+        crate::dialogs_manufacture_measure::for_operation(app, Some(setup), name)
+    } else if turning {
         crate::dialogs_manufacture_turn::for_operation(app, Some(setup), name)
     } else {
         crate::dialogs_manufacture::for_operation_in(app, Some(setup), name)

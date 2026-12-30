@@ -317,6 +317,7 @@ pub(crate) fn mills(tool: &crate::tool::Tool) -> Result<()> {
     use crate::tool::ToolKind;
     match tool.kind {
         kind if kind.mills_sideways() => Ok(()),
+        ToolKind::Probe => invalid("a touch probe cannot mill: it measures only"),
         ToolKind::ChamferMill => invalid("a chamfer mill cannot do a 2D milling operation: its cutting diameter changes with the depth"),
         kind => invalid(format!("a {} cannot mill: it cuts only at its point", kind.label())),
     }
