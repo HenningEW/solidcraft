@@ -1155,7 +1155,9 @@ mod tests {
                                 _ => 0.0,
                             }
                         );
-                        *descents.entry(key).or_insert((0, 0.0)) += (1, len);
+                        let e = descents.entry(key).or_insert((0, 0.0));
+                        e.0 += 1;
+                        e.1 += len;
                     }
                 } else if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
                     lifts += usize::from(to.z >= retract - 1e-9 && from.z < retract - 1e-9);
