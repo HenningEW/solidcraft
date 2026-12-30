@@ -1313,10 +1313,10 @@ mod tests {
         }
         println!("TESTSC {msg}");
         let _ = std::fs::write("/tmp/cs_table_testsc.txt", &msg);
-        // Measured since the loops of the stock edge start in a fixed place (before, they started where a hash put them and the
-        // plan differed from process to process, 8700 to 9900 mm): 9841 mm of feed, 1646 mm (16.7 %) cutting nothing sideways (short
-        // links over cleared ground), 230 mm (2.3 %) down in the air (the last 0.2 mm of every way down), 787 lifts. Limits are those
-        // values with a small buffer; they are to come down with the planner.
-        assert!(feed <= 10_300.0 && idle <= 0.18 * feed && down <= 0.03 * feed, "{msg}");
+        // Measured (fixed plan; detours through cleared ground instead of lifts; the guard judges on two pictures of the stock):
+        // 10088 mm of feed, (a) transitions of at most one stepover 1584 mm (15.7 %), (b) detours 62 mm (0.6 %), 476 mm (4.7 %) down in
+        // the air, 575 lifts (787 before). The independent rapid check runs on the planner's picture and on a finer one (0.1 mm).
+        // Limits are those values with a small buffer; they are to come down with the planner.
+        assert!(feed <= 10_600.0 && idle <= 0.18 * feed && down <= 0.055 * feed, "{msg}");
     }
 }
