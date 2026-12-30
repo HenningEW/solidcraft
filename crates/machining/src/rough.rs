@@ -166,7 +166,7 @@ pub fn rough(
     if !out.path.moves.is_empty() {
         // Links over clear ground go as a level rapid a millimetre above the depth (proved clear when they are written).
         let (path, cleared) = guard(std::mem::take(&mut out.path), before.clone(), tool, &heights, cut, slowest)?;
-        out.path = path;
+        out.path = Toolpath { moves: without_standing_feeds(path.moves) };
         out.cleared = cleared;
         // What is left of ways straight down into material faster than the entry allows, counted on the final path.
         let mut again = before;
@@ -174,6 +174,25 @@ pub fn rough(
         crate::check::verify_proven(&out.path, &heights, true, &out.cleared)?;
     }
     Ok(out)
+}
+
+/// A feed that goes nowhere (shorter than a post writes: 0.0001 mm) is no move: a post leaves its block out, and the read-back would
+/// find a cut it cannot see in the code.
+fn without_standing_feeds(moves: Vec<Move>) -> Vec<Move> {
+    let mut out = Vec::with_capacity(moves.len());
+    let mut at: Option<Vec3> = None;
+    for m in moves {
+        if let (Move::Feed { to, .. }, Some(from)) = (m, at)
+            && from.dist(to) < 1e-4
+        {
+            continue;
+        }
+        if let Some(to) = m.target() {
+            at = Some(to);
+        }
+        out.push(m);
+    }
+    out
 }
 
 /// A way down at `feed` that meets material goes through the material at the entry's feed: down to half a millimetre
@@ -1834,6 +1853,14 @@ mod tests {
         assert!(!made.path.moves.is_empty());
         crate::check::verify_proven(&made.path, &heights, true, &made.cleared).unwrap();
         assert_eq!(made.dives, 0, "no way down into material faster than the entry allows");
+        // No feed that goes nowhere: a post would not write it, and the read-back would find a cut missing from the code.
+        let mut last: Option<Vec3> = None;
+        for m in &made.path.moves {
+            if let (Move::Feed { to, .. }, Some(from)) = (m, last) {
+                assert!(from.dist(*to) >= 1e-4, "a feed that goes nowhere at {to:?}");
+            }
+            last = m.target().or(last);
+        }
         // What is planned is written as it is: the code reads back within the tolerance (the first prefix that does not shows
         // where).
         {
