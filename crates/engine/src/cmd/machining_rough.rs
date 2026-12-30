@@ -1208,6 +1208,7 @@ mod tests {
         small_tool.diameter -= 0.2;
         let mut small_walk = walk.clone();
         let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+        let mut idle_by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
         for m in &made.path.moves {
             let Some(to) = m.target() else { continue };
@@ -1220,6 +1221,15 @@ mod tests {
                         .all(|k| walk.highest(a.lerp(b, k as f64 / steps as f64), 4.98) <= from.z + (to.z - from.z) * k as f64 / steps as f64 + 0.01);
                     feed += len;
                     if none && a.dist(b) > 1e-9 {
+                        let fe = match m {
+                            solidcraft_machining::Move::Feed { feed, .. } => *feed,
+                            _ => 0.0,
+                        };
+                        let bucket = [1.0, 2.0, 3.4, 7.0, f64::INFINITY].iter().position(|&l| len <= l).unwrap_or(4);
+                        let e =
+                            idle_by.entry(format!("feed {fe:.0} len<= {} z{:.0}", ["1", "2", "3.4", "7", "more"][bucket], to.z)).or_insert((0, 0.0));
+                        e.0 += 1;
+                        e.1 += len;
                         idle += len;
                         longest.push((len, format!("({:.1} {:.1} z{:.1}) -> ({:.1} {:.1} z{:.1})", from.x, from.y, from.z, to.x, to.y, to.z)));
                     } else if none {
@@ -1276,8 +1286,8 @@ mod tests {
         for (k, (n, l)) in &descents {
             msg += &format!("\n  DESC {k}: {n} x, {l:.0} mm");
         }
-        for t in &top {
-            msg += &format!("\n  IDLE {t}");
+        for (k, (n, l)) in &idle_by {
+            msg += &format!("\n  NOCUT {k}: {n} x, {l:.0} mm");
         }
         println!("TESTSC {msg}");
         // Measured since the loops of the stock edge start in a fixed place (before, they started where a hash put them and the
