@@ -1173,15 +1173,24 @@ mod tests {
                     solidcraft_machining::Move::Feed { to, .. } => format!("F {:.3} {:.3} {:.3}", to.x, to.y, to.z),
                     _ => "other".to_owned(),
                 };
-                for (k, ((pi, p), (_, w))) in pf.iter().zip(&wf).enumerate() {
-                    let (pt, wt) = (p.target().unwrap(), w.target().unwrap());
-                    if pt.dist(wt) > 0.01 {
-                        msg += &format!("\nfeed {k} differs: planned {} written {}", compact(p), compact(w));
-                        for m in &path0.moves[pi.saturating_sub(4)..(pi + 2).min(all)] {
-                            msg += &format!("\n  plan {}", compact(m));
-                        }
-                        break;
+                // The first prefix of the program that no longer reads back (the end of a cut-off program is not the point).
+                let (mut lo, mut hi) = (1, all);
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2;
+                    if ok(mid).0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
                     }
+                }
+                msg += &format!("\nfirst bad prefix: {hi} of {all} moves");
+                for m in &path0.moves[hi.saturating_sub(7)..hi] {
+                    msg += &format!("\n  plan {}", compact(m));
+                }
+                let (_, text) = ok(hi);
+                let lines: Vec<&str> = text.lines().collect();
+                for l in &lines[lines.len().saturating_sub(14)..] {
+                    msg += &format!("\n  code {l}");
                 }
                 panic!("{msg}");
             }
