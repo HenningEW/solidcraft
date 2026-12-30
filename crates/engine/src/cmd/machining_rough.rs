@@ -1196,9 +1196,9 @@ mod tests {
             msg += &format!("\n  IDLE {t}");
         }
         println!("TESTSC {msg}");
-        // Measured with the guard: 10014 mm of feed (before it: 16763), 1597 mm (15.9 %) cutting nothing sideways (short links
-        // of up to 3.4 mm between pieces, as `link_distance` 1 and `stay_down` 0.8 say), 838 mm down in the air (the last
-        // millimetre of every way down at the plunge feed). Limits are those values with a small buffer.
-        assert!(feed < 0.0, "MESSUNG {msg}");
+        // Measured (planner with hops, the guard as a safety net): 8716 mm of feed (16763 with vertical feed ways down and no
+        // hops), 917 mm (10.5 %) cutting nothing sideways (short links over cleared ground), 167 mm (1.9 %) down in the air
+        // (the last 0.2 mm of every way down), 495 lifts. Limits are those values with a small buffer.
+        assert!(feed <= 9_500.0 && idle <= 0.12 * feed && down <= 0.03 * feed, "{msg}");
     }
 }
