@@ -54,6 +54,7 @@ fn op(name: &str, tool: Tool, coolant: bool, path: Toolpath) -> Operation {
         cycles: Vec::new(),
         lathe: None,
         orientation: None,
+        measure: None,
     }
 }
 
@@ -1007,6 +1008,7 @@ fn turning_program() -> Program {
                 cycles: Vec::new(),
                 lathe: Some(LatheSpindle::css(200.0, Some(3000.0))),
                 orientation: None,
+                measure: None,
             },
             Operation {
                 name: "Gewinde".into(),
@@ -1017,6 +1019,7 @@ fn turning_program() -> Program {
                 cycles: Vec::new(),
                 lathe: Some(LatheSpindle::fixed()),
                 orientation: None,
+                measure: None,
             },
         ],
     }
@@ -1194,6 +1197,7 @@ fn driven_program(plan: &solidcraft_machining::turn_driven::DrivenPlan, tool: &T
             cycles: Vec::new(),
             lathe: Some(LatheSpindle::driven(plan.work)),
             orientation: None,
+            measure: None,
         }],
     }
 }
@@ -2050,6 +2054,7 @@ fn mill_turn_mill() -> Program {
         cycles: Vec::new(),
         lathe: Some(LatheSpindle::fixed()),
         orientation: None,
+        measure: None,
     };
     Program {
         name: "Mixed".into(),

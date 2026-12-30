@@ -1326,6 +1326,7 @@ fn stepped_program() -> Program {
                 cycles: Vec::new(),
                 lathe: Some(LatheSpindle::css(200.0, Some(3000.0))),
                 orientation: None,
+                measure: None,
             },
             Operation {
                 name: "Gewinde".into(),
@@ -1336,6 +1337,7 @@ fn stepped_program() -> Program {
                 cycles: Vec::new(),
                 lathe: Some(LatheSpindle::fixed()),
                 orientation: None,
+                measure: None,
             },
         ],
         work_offset: Some(1),

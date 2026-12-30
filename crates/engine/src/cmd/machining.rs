@@ -1530,6 +1530,7 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             cycles: built.cycles,
             lathe: built.lathe,
             orientation: built.orientation,
+            measure: built.measure,
         });
     }
     let (code, readback_post, post_name) = match &post {
@@ -1541,9 +1542,13 @@ fn post_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let code = code.map_err(|e| bad(cmd, e.to_string()))?;
     // A program that changes between milling and turning is read by no reader (each knows one technology): said, not passed off as checked.
-    let unchecked = program
-        .mixed()
-        .then(|| "the program changes between milling and turning: the written code was not read back against the toolpaths".to_owned());
+    let unchecked = if program.operations.iter().any(|op| op.measure.is_some()) {
+        Some("the program has measuring operations: their cycles are the control's and are not read back against the toolpaths".to_owned())
+    } else {
+        program
+            .mixed()
+            .then(|| "the program changes between milling and turning: the written code was not read back against the toolpaths".to_owned())
+    };
     let rb = match &unchecked {
         Some(_) => None,
         None => Some(readback(&code.text, &program, &readback_post).map_err(|e| bad(cmd, e.to_string()))?),
@@ -2220,6 +2225,8 @@ pub(super) fn op_spindle(op: &CamOperation, tool: &Tool) -> f64 {
         | CamOperation::Thread { spindle_rpm, .. } => *spindle_rpm,
         // Worked out with its path ([`Built::rpm`]).
         CamOperation::Rough { .. } => None,
+        // A touch probe does not turn.
+        CamOperation::Measure { .. } => None,
         // Constant surface speed on a lathe: the post writes the cutting speed.
         CamOperation::TurnFace { .. }
         | CamOperation::TurnRough { .. }
@@ -2281,13 +2288,15 @@ pub(super) struct Built {
     /// A milling operation of a lathe with driven tools: the path as shown (X, Y, Z of the setup; `path` is the driven tool's), and what to tell about it.
     shown: Option<solidcraft_machining::Toolpath>,
     mill_turn: Option<Value>,
+    /// A measuring operation's task (its path is what the probe travels; the post writes the measuring cycle).
+    measure: Option<solidcraft_machining::MeasureParams>,
 }
 
 impl Built {
     /// Remembers the path for the operations after it.
     fn keep(&self, s: &Session, op: &CamOperation, done: &mut Done) {
         // The dexel simulation of milling knows nothing of a lathe's path.
-        if op.is_turning() || self.lathe.is_some() {
+        if op.is_turning() || self.lathe.is_some() || self.measure.is_some() {
             return;
         }
         // The path of a tilted operation is in another plane than the field the later operations cut.
@@ -2362,6 +2371,15 @@ pub(super) fn build_path(s: &Session, setup: &CamSetup, op: &CamOperation, done:
 }
 
 fn build_cuts(s: &Session, setup: &CamSetup, op: &CamOperation, done: &Done) -> std::result::Result<Built, String> {
+    if let CamOperation::Measure { params, tool, .. } = op {
+        let probe = s.doc.machining.tool(*tool).ok_or_else(|| format!("there is no tool {tool}"))?;
+        if probe.kind != ToolKind::Probe {
+            return Err(format!("tool {tool} is a {}: a measuring operation needs a touch probe", probe.kind.label()));
+        }
+        let path = params.path().map_err(|e| e.to_string())?;
+        // No spindle speed: a probe does not turn.
+        return Ok(Built { path, rpm: Some(0.0), measure: Some(*params), ..Built::default() });
+    }
     if let CamOperation::TurnDriven { .. } = op {
         let made = super::machining_turn_driven::build(s, setup, op)?;
         let turn = Some(super::machining_turn_driven::info_json(&made.info));
@@ -3255,6 +3273,9 @@ fn setup_json(s: &Session, setup: &CamSetup) -> Value {
             }),
             CamOperation::TurnDriven { name, tool, params, coolant } => json!({
                 "type": "turn_driven", "name": name, "tool": tool, "params": params, "coolant": coolant,
+            }),
+            CamOperation::Measure { name, tool, params } => json!({
+                "type": "measure", "name": name, "tool": tool, "params": params,
             }),
         }).collect::<Vec<_>>(),
     })

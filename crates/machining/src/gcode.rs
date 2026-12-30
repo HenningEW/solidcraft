@@ -240,6 +240,12 @@ pub fn emit(program: &Program, post: &Post) -> Result<String> {
     let mut previous: Option<Orientation> = None;
     for op in &program.operations {
         op.tool.validate()?;
+        if op.measure.is_some() {
+            return Err(CamError::Unsupported(format!(
+                "operation `{}` measures with a touch probe: a declarative post has no measuring cycles, use a JavaScript post (`onMeasure`)",
+                plain(&op.name)
+            )));
+        }
         if !(op.spindle_rpm > 0.0) || !(op.spindle_rpm <= 1.0e6) {
             return invalid(format!("operation `{}`: the spindle speed must be above 0", plain(&op.name)));
         }

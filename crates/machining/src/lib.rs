@@ -39,6 +39,7 @@ mod link;
 mod load;
 mod machine;
 mod material;
+mod measure;
 pub mod mill_turn;
 mod offset;
 mod ops;
@@ -99,6 +100,7 @@ pub use machine::{
     RotaryCaps, RotaryKind, Technologies, valid_axis_name, valid_key,
 };
 pub use material::{CuttingRange, MATERIALS_FORMAT, MAX_MATERIALS, Material, MaterialGroup, MaterialLibrary, Start, valid_material_id};
+pub use measure::{MeasureKind, MeasureParams, MeasureTarget, ToolValue};
 pub use offset::offset_regions;
 pub use ops::{Planned, adaptive, adaptive_outside, contour, contour_notes, pocket, pocket_outside};
 pub use params::{

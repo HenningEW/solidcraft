@@ -1695,6 +1695,9 @@ pub enum CamOperation {
         #[serde(default, skip_serializing_if = "solidcraft_machining::Coolant::is_off")]
         coolant: solidcraft_machining::Coolant,
     },
+    /// Measuring with a touch probe (the tool is a probe): what is measured and where the result goes. Machine neutral: the post writes the
+    /// measuring cycle of the control. It has no spindle speed, coolant, cut data or geometry of its own; every number is a plain millimetre value.
+    Measure { name: String, tool: u32, params: solidcraft_machining::MeasureParams },
     /// Facing on a lathe: passes square to the axis down to the end face of the part.
     TurnFace {
         name: String,
@@ -1785,7 +1788,8 @@ impl CamOperation {
             | CamOperation::TurnPart { name, .. }
             | CamOperation::TurnDrill { name, .. }
             | CamOperation::TurnThread { name, .. }
-            | CamOperation::TurnDriven { name, .. } => name,
+            | CamOperation::TurnDriven { name, .. }
+            | CamOperation::Measure { name, .. } => name,
         }
     }
 
@@ -1806,7 +1810,8 @@ impl CamOperation {
             | CamOperation::TurnPart { tool, .. }
             | CamOperation::TurnDrill { tool, .. }
             | CamOperation::TurnThread { tool, .. }
-            | CamOperation::TurnDriven { tool, .. } => *tool,
+            | CamOperation::TurnDriven { tool, .. }
+            | CamOperation::Measure { tool, .. } => *tool,
         }
     }
 
@@ -1852,6 +1857,7 @@ impl CamOperation {
             | CamOperation::TurnDrill { coolant, .. }
             | CamOperation::TurnThread { coolant, .. }
             | CamOperation::TurnDriven { coolant, .. } => *coolant,
+            CamOperation::Measure { .. } => solidcraft_machining::Coolant::Off,
         }
     }
 
@@ -1910,6 +1916,7 @@ impl CamOperation {
             CamOperation::TurnDrill { params, .. } => return params.validate(),
             CamOperation::TurnThread { params, .. } => return params.validate(),
             CamOperation::TurnDriven { params, .. } => return params.validate(),
+            CamOperation::Measure { params, .. } => return params.validate().map_err(|e| DocError::Invalid(e.to_string())),
             _ => {}
         }
         let (Some(geometry), Some(cut)) = (self.geometry(), self.cut()) else { return Ok(()) };
@@ -1933,7 +1940,8 @@ impl CamOperation {
             | CamOperation::TurnPart { .. }
             | CamOperation::TurnDrill { .. }
             | CamOperation::TurnThread { .. }
-            | CamOperation::TurnDriven { .. } => {}
+            | CamOperation::TurnDriven { .. }
+            | CamOperation::Measure { .. } => {}
             CamOperation::Contour { params, spindle_rpm, .. } => {
                 check_expr(&params.stock_to_leave, "stock_to_leave")?;
                 check_expr(&params.stock_to_leave_axial, "stock_to_leave_axial")?;

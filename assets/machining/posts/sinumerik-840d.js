@@ -97,6 +97,8 @@ const post = {
     coolantThroughOff: "M9",
     coolantAirOn: "",
     coolantAirOff: "M9",
+    // Measuring operations (touch probe): true writes the Siemens measuring cycles, false single blocks and M0.
+    measureCycles: true,
     // Cancel the tool offset before the retract to the change position (see assumption 5).
     cancelToolOffset: true,
     // Tapping as single moves without synchronisation (assumption 8): refused unless true.
@@ -383,6 +385,50 @@ function onOrientation(o) {
   });
   writeTilt(angles, o);
   if (currentTool) selectEdge(currentTool);
+  resetModal();
+}
+
+// A measuring operation (touch probe), written as the Siemens measuring cycles. SolidCraft hands over only the machine-neutral task
+// `m` (kind edge_x|edge_y|edge_z|circle, nominal x y z, start, fromPositive, diameter, inside, travel, feed, clearance, tolerance, target);
+// everything below is this post's: the cycle names, the parameter order and the numbers for the result.
+//
+// !!! UNCHECKED !!! The names CYCLE978 (single point: an edge or a surface) and CYCLE977 (bore or boss) are the Siemens measuring cycles; the
+// PARAMETER LIST BELOW IS OUR OWN, not the manual's (no measuring cycle manual was at hand; the local manuals document only MEAS/MEAW).
+// The control runs its own cycles with the probe calibration of the machine, so nothing of the calibration is calculated here.
+//   CYCLE978(axis, nominal, side, travel, feed, tolerance, target, number, wear)
+//     axis 1 X, 2 Y, 3 Z; side +1 the probe comes from the positive side, -1 from the negative; target 0 report, 1 work offset, 2 tool length,
+//     3 tool radius; number the work offset (1 to 6) or the tool; wear 0 geometry, 1 wear.
+//   CYCLE977(bore, centreX, centreY, diameter, depth, travel, feed, tolerance, target, number, wear)   bore 1 bore, 0 boss
+// Property `measureCycles`: false writes the probing moves as single blocks with a comment and M0 (the operator reads the position).
+function measureTarget(t) {
+  if (t.what === "origin") return [1, t.offset, 0];
+  if (t.what === "tool_offset") return [t.value === "radius" ? 3 : 2, t.tool, t.wear ? 1 : 0];
+  return [0, 0, 0];
+}
+
+function onMeasure(m, op, moves) {
+  if (iso) error("measuring cycles are written in the Siemens dialect only");
+  note("measuring: " + m.kind + " at X" + fmt(m.x) + " Y" + fmt(m.y) + " Z" + fmt(m.z) + ", travel " + fmt(m.travel) + ", feed " + fmt(m.feed));
+  note("result: " + m.target.what + (m.tolerance > 0 ? ", tolerance " + fmt(m.tolerance) : ""));
+  blk("G0", "Z" + fmt(m.clearance));
+  blk("G0", "X" + fmt(m.start.x), "Y" + fmt(m.start.y));
+  blk("G0", "Z" + fmt(m.start.z));
+  const t = measureTarget(m.target);
+  const num = function (v) { return fmt(v); };
+  if (!property("measureCycles")) {
+    note("measuring cycles are off: probing move as a single block, read the position and stop");
+    moves.forEach(function (mv) {
+      if (mv[0] === 1) blk("G1", "X" + num(mv[1]), "Y" + num(mv[2]), "Z" + num(mv[3]), "F" + num(mv[4]));
+    });
+    blk("M0");
+  } else if (m.kind === "circle") {
+    blk("CYCLE977(" + [m.inside ? 1 : 0, m.x, m.y, m.diameter, m.z, m.travel, m.feed, m.tolerance, t[0], t[1], t[2]].map(num).join(",") + ")");
+  } else {
+    const axisNo = m.kind === "edge_x" ? 1 : m.kind === "edge_y" ? 2 : 3;
+    const nominal = axisNo === 1 ? m.x : axisNo === 2 ? m.y : m.z;
+    blk("CYCLE978(" + [axisNo, nominal, m.fromPositive ? 1 : -1, m.travel, m.feed, m.tolerance, t[0], t[1], t[2]].map(num).join(",") + ")");
+  }
+  blk("G0", "Z" + fmt(m.clearance));
   resetModal();
 }
 

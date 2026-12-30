@@ -252,6 +252,7 @@ fn program_of(plan: &DrivenPlan, tool: &Tool) -> Program {
             cycles: Vec::new(),
             lathe: Some(LatheSpindle::driven(plan.work)),
             orientation: None,
+            measure: None,
         }],
         work_offset: None,
         stock: None,

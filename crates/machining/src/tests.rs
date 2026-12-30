@@ -448,6 +448,7 @@ fn drill_program() -> Program {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
         }],
     }
 }
@@ -535,6 +536,7 @@ fn written_program_reads_back_as_the_same_path() {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
         }],
     };
     for arcs in [true, false] {
@@ -579,6 +581,7 @@ fn every_post_writes_within_its_own_precision() {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
         }],
     };
     let mut inch = Post::rs274();
@@ -622,6 +625,7 @@ fn every_post_writes_within_its_own_precision() {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
             ..program.operations[0].clone()
         }],
     };
@@ -651,6 +655,7 @@ fn arc_too_short_to_write_is_never_a_full_circle() {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
         }],
     };
     let text = emit(&program, &Post::rs274()).unwrap();
@@ -755,6 +760,7 @@ fn hostile_values_are_errors_never_panics() {
                 cycles: Vec::new(),
                 lathe: None,
                 orientation: None,
+                measure: None,
             }],
         };
         let _ = emit(&program, &Post::rs274());
@@ -1586,6 +1592,7 @@ fn control_compensation_programs_the_part_contour_between_g41_and_g40() {
             cycles: Vec::new(),
             lathe: None,
             orientation: None,
+            measure: None,
         }],
         work_offset: None,
         stock: None,
@@ -2083,7 +2090,17 @@ fn plain_op(name: &str, z: f64, orientation: Option<crate::Orientation>) -> Oper
             Move::Rapid { to: Vec3::new(25.0, 6.0, 10.0) },
         ],
     };
-    Operation { name: name.into(), tool: tool(6.0), spindle_rpm: 8000.0, coolant: Coolant::Off, path, cycles: Vec::new(), lathe: None, orientation }
+    Operation {
+        name: name.into(),
+        tool: tool(6.0),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Off,
+        path,
+        cycles: Vec::new(),
+        lathe: None,
+        orientation,
+        measure: None,
+    }
 }
 
 fn tilted_program() -> Program {

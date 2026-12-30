@@ -898,6 +898,10 @@ impl Dexels {
     /// caller splits arcs of a tilted plane into chords first). A zero or non-finite axis skips every move.
     pub fn apply_path_axis(&mut self, path: &Toolpath, tool: &Tool, axis: [f64; 3]) -> SimReport {
         let mut report = SimReport::default();
+        // A touch probe feels the part and takes nothing away: its path is shown, never cut.
+        if tool.kind == ToolKind::Probe {
+            return report;
+        }
         let Ok(shape) = ToolShape::of(tool) else {
             report.skipped_moves = path.moves.len();
             return report;
