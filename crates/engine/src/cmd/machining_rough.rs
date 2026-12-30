@@ -1167,12 +1167,12 @@ mod tests {
                     lifts += usize::from(to.z > from.z + 1.0 && (to.x - from.x).abs() < 1e-9 && (to.y - from.y).abs() < 1e-9);
                 }
                 if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
-                    // Independent of the planner and its guard: no rapid goes through material (the cutter's disc 0.1 mm smaller).
+                    // Independent of the planner and its guard: no rapid goes through material (the cutter's disc 0.05 mm smaller).
                     let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
                     for k in 0..=steps {
                         let t = k as f64 / steps as f64;
                         let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
-                        assert!(walk.highest(q, 4.9) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                        assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
                 walk.run(&solidcraft_machining::Toolpath { moves: vec![solidcraft_machining::Move::Rapid { to: from }, *m] }, tool).unwrap();

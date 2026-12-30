@@ -193,14 +193,14 @@ fn slow_down(model: &Field, out: &mut Vec<Move>, from: Vec3, to: Vec3, feed: f64
 }
 
 /// The last word on every rapid below the retract height, with a material model of its own: the stock as it was before the
-/// operation, cut with a cutter 0.05 mm smaller (a cell is gone only where the cutter safely covered it, so ridges between
-/// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter (its disc 0.1 mm smaller: slivers at the very edge of a cut are no material), plus
+/// operation, cut with the exact cutter (a cell is gone only where the cutter safely covered it, so ridges between
+/// the loops stand). A rapid straight down goes down as far as nothing stands under the cutter (its disc 0.02 mm smaller), plus
 /// half a millimetre over what stands; the rest goes at the cutting feed. A rapid across below the retract height that
 /// meets material goes at the cutting feed. Returns the path and the ways down that stay rapid (x, y, z).
 fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, slowest: f64) -> Result<(Toolpath, Vec<(f64, f64, f64)>)> {
     let mut small = tool.clone();
-    small.diameter = (tool.diameter - 0.05).max(0.1);
-    let reach = tool.radius() - 0.1;
+    small.diameter = tool.diameter;
+    let reach = tool.radius() - 0.02;
     let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
     let mut cleared = Vec::new();
     let mut pos: Option<Vec3> = None;
@@ -1764,12 +1764,12 @@ mod tests {
                     run = 0.0;
                 }
                 if matches!(m, Move::Rapid { .. }) {
-                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.1 mm).
+                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.05 mm).
                     let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
                     for k in 0..=steps {
                         let t = k as f64 / steps as f64;
                         let (q, z) = (Vec2::new(from.x, from.y).lerp(Vec2::new(to.x, to.y), t), from.z + (to.z - from.z) * t);
-                        assert!(walk.highest(q, 4.9) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                        assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
                 walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
@@ -1846,12 +1846,12 @@ mod tests {
                     lifts += usize::from(to.z >= heights.retract - 1e-9 && from.z < heights.retract - 1e-9);
                 }
                 if matches!(m, Move::Rapid { .. }) {
-                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.1 mm).
+                    // Independent of the planner: no rapid goes through material or part (the cutter's disc shrunk by 0.05 mm).
                     let steps = (from.dist(to) / 0.1).ceil().max(1.0) as usize;
                     for k in 0..=steps {
                         let t = k as f64 / steps as f64;
                         let (q, z) = (a.lerp(b, t), from.z + (to.z - from.z) * t);
-                        assert!(walk.highest(q, 4.9) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
+                        assert!(walk.highest(q, 4.95) <= z + 1e-3, "rapid through material at {q:?} z {z}: {from:?} -> {to:?}");
                     }
                 }
                 walk.run(&Toolpath { moves: vec![Move::Rapid { to: from }, *m] }, &mill(10.0)).unwrap();
