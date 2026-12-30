@@ -1127,6 +1127,7 @@ mod tests {
         let (lo, hi) = stock_local(setup, &frame).unwrap();
         let mut walk = Field::new(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]), 5.0).unwrap();
         let (mut feed, mut idle, mut down, mut lifts, mut longest) = (0.0_f64, 0.0_f64, 0.0_f64, 0usize, Vec::<(f64, String)>::new());
+        let mut descents: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         let mut pos: Option<Vec3> = None;
         let retract = made.path.moves.iter().filter_map(|m| m.target()).map(|p| p.z).fold(0.0_f64, f64::max);
         for m in &made.path.moves {
@@ -1144,6 +1145,17 @@ mod tests {
                         longest.push((len, format!("({:.1} {:.1} z{:.1}) -> ({:.1} {:.1} z{:.1})", from.x, from.y, from.z, to.x, to.y, to.z)));
                     } else if none {
                         down += len;
+                        let key = format!(
+                            "z{:.1}->z{:.1} stands {:.1} feed {:.0}",
+                            from.z,
+                            to.z,
+                            walk.highest(b, 4.95),
+                            match m {
+                                solidcraft_machining::Move::Feed { feed, .. } => *feed,
+                                _ => 0.0,
+                            }
+                        );
+                        *descents.entry(key).or_insert((0, 0.0)) += (1, len);
                     }
                 } else if matches!(m, solidcraft_machining::Move::Rapid { .. }) {
                     lifts += usize::from(to.z >= retract - 1e-9 && from.z < retract - 1e-9);
@@ -1155,7 +1167,7 @@ mod tests {
         longest.sort_by(|a, b| b.0.total_cmp(&a.0));
         let top: Vec<String> = longest.iter().take(8).map(|(l, t)| format!("{l:.1} {t}")).collect();
         let msg = format!(
-            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts; longest idle: {top:?}",
+            "{} moves, {feed:.0} mm of feed, {idle:.0} mm ({:.1} %) cutting nothing sideways, {down:.0} mm down in the air, {lifts} lifts; longest idle: {top:?}; descents {descents:?}",
             made.path.moves.len(),
             100.0 * idle / feed
         );
