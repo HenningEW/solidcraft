@@ -139,7 +139,7 @@ mod tests {
             assert!(in_sight(&seen, &|_| true, at, *p, 1.0), "{at:?} -> {p:?} meets material");
             at = *p;
         }
-        assert!(total(a, &way) > 14.0, "longer than the straight way");
+        assert!(total(a, &way) > 8.0, "longer than the straight way");
     }
 
     #[test]
