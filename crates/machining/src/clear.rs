@@ -57,6 +57,9 @@ pub struct ClearParams {
     /// Roughing: finish one area through all its depths before the next, instead of level by level.
     #[serde(default)]
     pub area_by_area: bool,
+    /// The spindle's power limits the engagement (see `rough_data`): corners are cut with a feed that keeps the power.
+    #[serde(default)]
+    pub power_bound: bool,
 }
 
 impl Default for ClearParams {
@@ -76,6 +79,7 @@ impl Default for ClearParams {
             stay_down: 0.3,
             link_distance: None,
             area_by_area: false,
+            power_bound: false,
         }
     }
 }
@@ -171,7 +175,7 @@ pub(crate) fn check_params(params: &ClearParams) -> Result<()> {
 pub(crate) fn pocket(region: &Region2, tool: &Tool, params: &ClearParams, entry: &Entry, cut: &Cut) -> Result<(Strategy, Toolpath, LoadReport)> {
     let r = tool.radius();
     let angle = params.angle();
-    let limits = Limits { max_feed: params.max_feed, acceleration: params.acceleration };
+    let limits = Limits { max_feed: params.max_feed, acceleration: params.acceleration, power_bound: params.power_bound };
     let link = params.max_feed.unwrap_or(3.0 * cut.feeds.cut).max(cut.feeds.cut.min(params.max_feed.unwrap_or(f64::INFINITY)));
     let shape = Shape::from_regions(std::slice::from_ref(region), params.tolerance)?;
     let levels = cut.levels()?;

@@ -234,6 +234,8 @@ fn guard(path: Toolpath, mut model: Field, tool: &Tool, h: &Heights, cut: &Cut, 
     let mut fine = model.regridded(0.1, 0.05);
     let mut small = tool.clone();
     small.diameter = tool.diameter;
+    // A way down looks at what stands within the whole cutter and a little more (a ridge of one cell between two passes,
+    // which the two pictures may each see or miss, counts).
     let reach = tool.radius() - 0.02;
     let mut out: Vec<Move> = Vec::with_capacity(path.moves.len());
     let mut cleared = Vec::new();
@@ -559,7 +561,7 @@ fn missed(region: &Region2, field: &Field, z: f64, tool: &Tool, params: &ClearPa
 }
 
 fn limits(params: &ClearParams) -> Limits {
-    Limits { max_feed: params.max_feed, acceleration: params.acceleration }
+    Limits { max_feed: params.max_feed, acceleration: params.acceleration, power_bound: params.power_bound }
 }
 
 /// One closed area: its stock to leave is already off the walls.
@@ -761,6 +763,8 @@ fn finish(
     }
     set_feeds(&mut path, &angles, cut.feeds.cut, (params.chip(), params.thickest()), params.angle() * 1.2, link, &limits(params));
     join(&mut path);
+    // Chords on a curve become arcs (a part of the tolerance off the circle at most).
+    crate::arcfit::fit_arcs(&mut path, 0.3 * params.tolerance, 2.0 * params.tolerance, &limits(params));
     report.minutes = minutes(&path, params.rapid.unwrap_or(5000.0));
     Ok(Some((path, report)))
 }

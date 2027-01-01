@@ -284,6 +284,9 @@ pub(crate) struct Limits {
     pub max_feed: Option<f64>,
     /// Acceleration of the axes (mm/s²).
     pub acceleration: Option<f64>,
+    /// The spindle's power limits the engagement: where the cutter stands deeper in the material than planned, the feed
+    /// is lowered for the power (the cut's width times the feed), not only for the force.
+    pub power_bound: bool,
 }
 
 impl Limits {
@@ -432,7 +435,7 @@ pub(crate) fn set_feeds(
     for (m, angle) in path.moves.iter_mut().zip(angles) {
         let target = m.target();
         if let Some(angle) = angle {
-            let wanted = if *angle < FREE { link } else { (feed * chip * feed_factor(*angle, thickest) * overload(*angle, planned)).min(link) };
+            let wanted = if *angle < FREE { link } else { (feed * chip * feed_factor(*angle, thickest) * held(*angle, planned, limits)).min(link) };
             match m {
                 Move::Feed { feed, .. } => *feed = round_feed(limits.cap(wanted)),
                 Move::Arc { feed, center, .. } => {
@@ -443,6 +446,17 @@ pub(crate) fn set_feeds(
             }
         }
         pos = target.or(pos);
+    }
+}
+
+/// [`overload`], and where power bounds the cut also the factor that keeps the power: the cut's width (1 - cos) times the
+/// feed stays what was planned.
+fn held(angle: f64, planned: f64, limits: &Limits) -> f64 {
+    let force = overload(angle, planned);
+    if limits.power_bound && angle > planned && planned > 0.0 {
+        force.min((1.0 - planned.det_cos()) / (1.0 - angle.min(PI).det_cos()).max(1e-9))
+    } else {
+        force
     }
 }
 

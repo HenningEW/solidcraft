@@ -255,6 +255,7 @@ pub(super) fn build(
         stay_down: p.stay_down.unwrap_or(0.8),
         link_distance: p.link_distance.as_ref().map(|e| eval_len(s, e, "link_distance")).transpose()?,
         area_by_area: p.area_by_area,
+        power_bound: data.notes.contains(&AutoNote::PowerLimited),
         ..ClearParams::default()
     };
     let entry = Entry {
