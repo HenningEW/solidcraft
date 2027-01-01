@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clear::ClearParams;
 use crate::cutting::{feed_rate, spindle_speed};
-use crate::load::{engagement_for, mean_chip};
+use crate::load::{engagement_for, feed_factor, mean_chip};
 use crate::material::{Material, MaterialGroup};
 use crate::stiffness::{MAX_DEFLECTION, bending_length, deflection};
 use crate::tool::{CuttingPreset, Tool};
@@ -24,6 +24,8 @@ const LEAST_FEED: f64 = 0.001;
 const POWER: f64 = 0.8;
 /// The smallest engagement angle the power limit goes down to (radians).
 const LEAST_ANGLE: f64 = 0.26;
+/// The smallest engagement angle the power limit may go down to (radians, about 0.01 of the cutter's diameter).
+const MIN_ANGLE: f64 = 0.05;
 
 /// What the machine can do, as far as it is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -65,7 +67,7 @@ pub enum AutoNote {
     HardnessOutside,
     RpmLimited,
     FeedLimited,
-    /// The spindle's power lowered the engagement or the speed.
+    /// The spindle's power lowered the engagement or the feed per tooth.
     PowerLimited,
     /// The material has no cutting force: power and force are unknown.
     NoForce,
@@ -100,6 +102,9 @@ pub struct AutoData {
     pub force: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub power: Option<f64>,
+    /// What roughing may ask of the spindle at this speed (kW): [`POWER`] of its rating, less below its rated speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_budget: Option<f64>,
     /// How far the cutter bends under that force (mm), and the limit it was held to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deflection: Option<f64>,
@@ -256,20 +261,46 @@ pub fn rough_data(
     if material.is_some() && asks(chip, angle, rpm).is_none() {
         notes.push(AutoNote::NoForce);
     }
-    if let (Some((_, power)), Some(spindle)) = (asks(chip, angle, rpm), limits.power)
-        && power > POWER * spindle
+    // Power. The spindle gives what it is rated for at its rated speed and, with constant torque, less below it
+    // (the machine data holds no torque curve: this is the safe reading). The cutter works with the feed the machine
+    // really runs, which is capped (`max_feed`): a thinner chip than the maker's, with a higher specific force. The
+    // speed is not lowered for power: at a capped feed a slower spindle only makes the chip thicker. What power
+    // cannot hold is taken off the engagement first, then off the feed per tooth.
+    let cap = limits.max_feed.unwrap_or(f64::INFINITY);
+    let teeth = f64::from(tool.flutes);
+    let chip_at = |fz: f64, angle: f64, rpm: f64| {
+        let half = feed_rate(fz, tool.flutes, rpm)?.min(cap);
+        let along = (half * params.chip() * feed_factor(angle, params.thickest())).min(cap);
+        Some(mean_chip(along / (teeth * rpm), angle))
+    };
+    let power_at = |fz: f64, angle: f64, rpm: f64| {
+        let force = force_at(chip_at(fz, angle, rpm)?, angle)?;
+        Some(Material::power(force, turned(rpm)))
+    };
+    let budget = limits.power.map(|p| POWER * p * limits.max_rpm.map_or(1.0, |most| (rpm / most).min(1.0)));
+    if let Some(budget) = budget
+        && power_at(feed_per_tooth, angle, rpm).is_some_and(|p| p > budget)
     {
-        // The force grows with the angle: a smaller one first, then a slower spindle.
         notes.push(AutoNote::PowerLimited);
         if typed.angle.is_none() {
-            angle = (angle * POWER * spindle / power).max(LEAST_ANGLE.min(angle));
+            let (mut lo, mut hi) = (MIN_ANGLE.min(angle), angle);
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi);
+                if power_at(feed_per_tooth, mid, rpm).is_some_and(|p| p > budget) { hi = mid } else { lo = mid }
+            }
+            angle = lo;
         }
-        if let Some((_, power)) = asks(chip, angle, rpm)
-            && power > POWER * spindle
-        {
-            rpm *= POWER * spindle / power;
+        if typed.feed_per_tooth.is_none() && power_at(feed_per_tooth, angle, rpm).is_some_and(|p| p > budget) {
+            let (mut lo, mut hi) = (LEAST_FEED * d, feed_per_tooth);
+            for _ in 0..48 {
+                let mid = 0.5 * (lo + hi);
+                if power_at(mid, angle, rpm).is_some_and(|p| p > budget) { hi = mid } else { lo = mid }
+            }
+            feed_per_tooth = lo;
         }
     }
+    // What the cutter really cuts with at the engagement that stays.
+    chip = chip_at(feed_per_tooth, angle, rpm).unwrap_or(chip);
     let mut feed = feed_rate(feed_per_tooth, tool.flutes, rpm).ok_or_else(|| CamError::Invalid("the feed must be above 0".into()))?;
     if let Some(most) = limits.max_feed
         && feed > most
@@ -315,6 +346,7 @@ pub fn rough_data(
         chip,
         force: found.map(|f| f.0),
         power: found.map(|f| f.1),
+        power_budget: budget,
         deflection: bends(chip, angle),
         deflection_limit: limit,
         entry_speed: turned(entry_rpm),
@@ -444,5 +476,71 @@ mod tests {
         // A typed angle stays; what cannot be held is said.
         let typed = run(&tool(), 15.0, &Typed { angle: Some(1.5), feed_per_tooth: Some(0.05), ..Default::default() });
         assert!((typed.angle - 1.5).abs() < 1e-12 && typed.notes.contains(&AutoNote::DeflectionExceeded), "{typed:?}");
+    }
+
+    /// The machine chosen in the setup reaches the cutting data: the same tool on a 0.3 kW engraver and on a 22.4 kW
+    /// machining centre. The engraver's power and feed limit cut the engagement and the feed; the centre's do not.
+    #[test]
+    fn the_machine_changes_the_cutting_data() {
+        let library = MaterialLibrary::default();
+        let alu = library.find("Aluminium");
+        assert!(alu.is_some());
+        let mut tool = Tool::new(5, ToolKind::FlatEndmill, 10.0, 25.0);
+        tool.flutes = 3;
+        tool.overhang = Some(20.0);
+        tool.presets = vec![CuttingPreset {
+            name: "Alu".into(),
+            material: Some("aluminium".into()),
+            cutting_speed: Some(400.0),
+            feed_per_tooth: Some(0.12),
+            ..Default::default()
+        }];
+        let mini = MachineLimits { max_rpm: Some(12000.0), max_feed: Some(2000.0), power: Some(0.3) };
+        let haas = MachineLimits { max_rpm: Some(12000.0), max_feed: Some(21200.0), power: Some(22.4) };
+        let run = |limits: &MachineLimits, depth: f64| rough_data(&tool, alu, None, 0.5, depth, &Typed::default(), limits).unwrap();
+        for depth in [5.0, 11.0, 16.0] {
+            let (a, b) = (run(&mini, depth), run(&haas, depth));
+            println!(
+                "ap {depth}: mini angle {:.3} rpm {:.0} feed {:.0} power {:?}/{:?} {:?} | haas angle {:.3} rpm {:.0} feed {:.0} power {:?} {:?}",
+                a.angle, a.rpm, a.feed, a.power, a.power_budget, a.notes, b.angle, b.rpm, b.feed, b.power, b.notes
+            );
+            assert!((a.rpm - 12000.0).abs() < 1e-6, "the speed is not lowered for power: {}", a.rpm);
+            assert!(a.feed <= 2000.0 + 1e-9 && b.feed > 2000.0, "{} {}", a.feed, b.feed);
+            assert!(a.angle <= b.angle + 1e-12, "the engraver never takes more engagement: {} {}", a.angle, b.angle);
+            if let (Some(p), Some(budget)) = (a.power, a.power_budget) {
+                assert!(p <= budget * (1.0 + 1e-6), "the engraver is held to its power budget: {p} > {budget}");
+            }
+        }
+        // A shallower pass takes more engagement from the engraver's budget.
+        assert!(run(&mini, 5.0).angle > run(&mini, 16.0).angle);
+        // Without a machine nothing limits by power: the engagement is the material's or the bend's.
+        let free = run(&MachineLimits::default(), 16.0);
+        assert!(!free.notes.contains(&AutoNote::PowerLimited) && free.power_budget.is_none() && free.angle >= run(&haas, 16.0).angle - 1e-12);
+    }
+
+    /// Test.sc's cutter (D10, 3 flutes, 35 mm out of the holder, 16 mm deep, stock to leave 0): the bend limit of 0.01 mm
+    /// holds the engagement down on any machine, so a machine with more power only cuts faster, not wider.
+    #[test]
+    fn a_long_cutter_is_held_by_its_bend_on_every_machine() {
+        let library = MaterialLibrary::default();
+        let alu = library.find("Aluminium");
+        let mut tool = Tool::new(5, ToolKind::FlatEndmill, 10.0, 25.0);
+        tool.flutes = 3;
+        tool.overhang = Some(35.0);
+        tool.presets = vec![CuttingPreset {
+            name: "Alu".into(),
+            material: Some("aluminium".into()),
+            cutting_speed: Some(400.0),
+            feed_per_tooth: Some(0.12),
+            ..Default::default()
+        }];
+        let mini = MachineLimits { max_rpm: Some(12000.0), max_feed: Some(2000.0), power: Some(0.3) };
+        let haas = MachineLimits { max_rpm: Some(12000.0), max_feed: Some(21200.0), power: Some(22.4) };
+        let a = rough_data(&tool, alu, None, 0.5, 16.0, &Typed::default(), &mini).unwrap();
+        let b = rough_data(&tool, alu, None, 0.5, 16.0, &Typed::default(), &haas).unwrap();
+        println!("mini {a:?}\nhaas {b:?}");
+        assert!(a.notes.contains(&AutoNote::DeflectionAngle) && b.notes.contains(&AutoNote::DeflectionAngle));
+        assert!((a.angle - b.angle).abs() < 0.05, "{} {}", a.angle, b.angle);
+        assert!(b.feed > 1.5 * a.feed, "{} {}", b.feed, a.feed);
     }
 }

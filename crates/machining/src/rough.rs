@@ -4,6 +4,8 @@
 //! only the stretches that meet material are kept, so a smaller cutter goes straight to the corners
 //! a larger one left.
 
+use std::collections::HashMap;
+
 use cad_values::{Loop2, Region2, Vec2, Vec3};
 use solidcraft_geom::prelude::*;
 
@@ -44,6 +46,8 @@ pub struct RoughLevel {
     /// What stays, for clearing from the outside of the stock; only with `open`.
     pub parts: Vec<Region2>,
     pub open: bool,
+    /// The largest engagement angle (radians) for this depth, worked out for its own depth of cut; `None`: the operation's.
+    pub angle: Option<f64>,
 }
 
 /// A roughing path and what it asks of the cutter.
@@ -102,6 +106,9 @@ pub fn rough(
             return invalid("cancelled");
         }
         let Some(level) = levels.get(item.level) else { continue };
+        // Every depth is cleared with the engagement its own depth of cut allows.
+        let level_params = ClearParams { max_angle: level.angle.or(params.max_angle), ..*params };
+        let params = &level_params;
         let one = Cut {
             heights: Heights { top: level.above.min(heights.retract), bottom: level.z, ..heights },
             stepdown: (level.above - level.z) * 1.001,
@@ -1122,10 +1129,7 @@ fn trim(
     let mut seen = stock.clone();
     let mut out: Vec<Move> = Vec::new();
     let mut at: Option<Vec3> = None;
-    for i in 0..n {
-        if !keep[i] {
-            continue;
-        }
+    for i in pieces_in_reach_order(&keep, &starts, path, r) {
         let m = path.moves[i];
         if m.target().is_none() && !out.is_empty() {
             out.push(m);
@@ -1198,6 +1202,99 @@ fn trim(
         at = m.target().or(at).or(starts[i]);
     }
     Some(Toolpath { moves: out })
+}
+
+/// The kept moves in the order of the path, except that whole pieces (runs of kept moves, each driven as one) are taken
+/// nearest first: the next piece is the one whose start is nearest to where the cutter stands, among those that may
+/// come next. A piece may come next when every earlier piece that lies within reach of it (nearer than two cutter
+/// diameters and a little over, so that the cutters could share material) is done: what a cut meets is then what the
+/// planned order left, and pieces that cannot touch each other are free to swap. Without it the cutter crosses the
+/// part between the two sides of every loop.
+fn pieces_in_reach_order(keep: &[bool], starts: &[Option<Vec3>], path: &Toolpath, r: f64) -> Vec<usize> {
+    let n = keep.len();
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if keep[i] {
+            let end = (i..n).find(|&k| !keep[k]).unwrap_or(n);
+            pieces.push((i, end));
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    let count = pieces.len();
+    let plain = || (0..n).filter(|&i| keep[i]).collect::<Vec<usize>>();
+    if count < 3 {
+        return plain();
+    }
+    // Which earlier pieces each piece has to wait for: a hash of the pieces' points in cells one reach wide.
+    let reach = 2.0 * r + 0.6;
+    // Cells wider than the test distance (a stored point stands for a sixth of a reach of its piece).
+    let wide = 1.25 * reach;
+    let cell = |p: Vec2| ((p.x / wide).floor() as i64, (p.y / wide).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<(usize, Vec2)>> = HashMap::new();
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut firsts: Vec<Option<Vec2>> = Vec::with_capacity(count);
+    for (k, &(a, b)) in pieces.iter().enumerate() {
+        let mut pts: Vec<Vec2> = (a..b).filter_map(|m| path.moves[m].target()).map(|t| Vec2::new(t.x, t.y)).collect();
+        if let Some(s) = starts[a] {
+            pts.push(Vec2::new(s.x, s.y));
+        }
+        let mut waits: Vec<usize> = Vec::new();
+        for p in &pts {
+            let (cx, cy) = cell(*p);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for &(other, q) in grid.get(&(cx + dx, cy + dy)).into_iter().flatten() {
+                        if other != k && q.dist(*p) < 1.2 * reach && !waits.contains(&other) {
+                            waits.push(other);
+                        }
+                    }
+                }
+            }
+        }
+        needs[k] = waits;
+        // One point in a sixth of a reach is enough to see a piece that comes this near.
+        let mut last: Option<Vec2> = None;
+        for p in &pts {
+            if last.is_none_or(|l| l.dist(*p) > reach / 6.0) {
+                grid.entry(cell(*p)).or_default().push((k, *p));
+                last = Some(*p);
+            }
+        }
+        firsts.push(pts.first().copied());
+    }
+    let start_of = |k: usize| starts[pieces[k].0].map(|s| Vec2::new(s.x, s.y)).or_else(|| firsts[k]);
+    let end_of = |k: usize| path.moves[..pieces[k].1].iter().rev().find_map(Move::target).map(|t| Vec2::new(t.x, t.y));
+    let mut done = vec![false; count];
+    let mut left_waiting: Vec<usize> = needs.iter().map(Vec::len).collect();
+    let mut later: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (k, w) in needs.iter().enumerate() {
+        for &o in w {
+            later[o].push(k);
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut cur: Option<Vec2> = None;
+    for _ in 0..count {
+        // The first piece is the first of the path; then the nearest ready one (ties: the earlier).
+        let pick = (0..count).filter(|&k| !done[k] && left_waiting[k] == 0).min_by(|&a, &b| {
+            let d = |k: usize| match (cur, start_of(k)) {
+                (Some(c), Some(s)) => c.dist(s),
+                _ => 0.0,
+            };
+            d(a).total_cmp(&d(b)).then(a.cmp(&b))
+        });
+        let Some(k) = pick else { return plain() };
+        done[k] = true;
+        for &l in &later[k] {
+            left_waiting[l] = left_waiting[l].saturating_sub(1);
+        }
+        order.extend(pieces[k].0..pieces[k].1);
+        cur = end_of(k).or(cur);
+    }
+    order
 }
 
 /// Takes away what a move at depth `z` cuts.
@@ -1296,7 +1393,7 @@ mod tests {
     }
 
     fn pocket_level(region: Region2) -> RoughLevel {
-        RoughLevel { z: -10.0, above: 0.0, pockets: vec![region], parts: Vec::new(), open: false }
+        RoughLevel { z: -10.0, above: 0.0, pockets: vec![region], parts: Vec::new(), open: false, angle: None }
     }
 
     fn feed_length(path: &Toolpath) -> f64 {
@@ -1331,8 +1428,8 @@ mod tests {
         let part = rect(20.0, 15.0, 60.0, 35.0);
         let outline = rect(0.0, 0.0, 80.0, 50.0);
         let mut field = stock(5.0);
-        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true };
-        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts: vec![part.clone()], open: true };
+        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true, angle: None };
+        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts: vec![part.clone()], open: true, angle: None };
         let made = rough(&[top, side], Some(&outline), &mut field, &mill(10.0), &ClearParams::default(), &Entry::default(), &cut(-12.0)).unwrap();
         println!("peak {:.0}°, {:.1} min, {} moves", made.peak.to_degrees(), made.minutes, made.path.moves.len());
         if let Some(dir) = std::env::var_os("CAM_DUMP") {
@@ -1367,7 +1464,7 @@ mod tests {
             let solid = || Field::new(Vec3::new(-1.0, -1.0, -3.0), Vec3::new(61.0, 51.0, 23.0), 5.0).unwrap();
             let heights = Heights { clearance: 33.0, retract: 25.0, top: 23.0, bottom: deep };
             let one = Cut { heights, ..cut(deep) };
-            let level = RoughLevel { z: deep, above: 23.0, pockets: vec![], parts: vec![part], open: true };
+            let level = RoughLevel { z: deep, above: 23.0, pockets: vec![], parts: vec![part], open: true, angle: None };
             let mut field = solid();
             let made = rough(&[level], Some(&outline), &mut field, &mill(10.0), &ClearParams::default(), &Entry::default(), &one).unwrap();
             println!("{deep}: {:?}", &made.path.moves[..8.min(made.path.moves.len())]);
@@ -1500,8 +1597,8 @@ mod tests {
         let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: -0.5 };
         let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 24.0, link: Default::default() };
         let levels = [
-            RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true },
-            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base.clone()], open: true },
+            RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true, angle: None },
+            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base.clone()], open: true, angle: None },
         ];
         let mut field = Field::new(Vec3::new(-5.0, -5.0, -1.5), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
         let params = ClearParams { max_angle: Some(42.5_f64.to_radians()), ..Default::default() };
@@ -1539,7 +1636,7 @@ mod tests {
         let outline = round_rect(0.0, 0.0, 800.0, 600.0, 0.5);
         let heights = Heights { clearance: 20.0, retract: 12.0, top: 5.0, bottom: 0.0 };
         let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 6.0, link: Default::default() };
-        let levels = [RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![part.clone()], open: true }];
+        let levels = [RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![part.clone()], open: true, angle: None }];
         let mut field = Field::new(Vec3::new(0.0, 0.0, -1.0), Vec3::new(800.0, 600.0, 5.0), 3.0).unwrap();
         let params = ClearParams { max_angle: Some(90.0_f64.to_radians()), ..Default::default() };
         let made = rough(&levels, Some(&outline), &mut field, &tool, &params, &Entry::default(), &one).unwrap();
@@ -1581,7 +1678,7 @@ mod tests {
         let tool = mill(10.0);
         let pockets = vec![rect(5.0, 5.0, 35.0, 45.0), rect(45.0, 5.0, 75.0, 45.0)];
         let levels: Vec<RoughLevel> = [(-4.0, 0.0), (-8.0, -4.0), (-12.0, -8.0)]
-            .map(|(z, above)| RoughLevel { z, above, pockets: pockets.clone(), parts: Vec::new(), open: false })
+            .map(|(z, above)| RoughLevel { z, above, pockets: pockets.clone(), parts: Vec::new(), open: false, angle: None })
             .to_vec();
         for area_by_area in [false, true] {
             let params = ClearParams { area_by_area, ..Default::default() };
@@ -1607,7 +1704,7 @@ mod tests {
         let outline = rect(0.0, 0.0, 80.0, 50.0);
         let part = rect(20.0, 10.0, 60.0, 40.0);
         let pocket = rect(28.0, 16.0, 52.0, 34.0);
-        let level = |z: f64, above: f64, parts: Vec<Region2>, pockets: Vec<Region2>| RoughLevel { z, above, pockets, parts, open: true };
+        let level = |z: f64, above: f64, parts: Vec<Region2>, pockets: Vec<Region2>| RoughLevel { z, above, pockets, parts, open: true, angle: None };
         let levels = [
             level(-2.0, 0.0, vec![], vec![]),
             level(-6.0, -2.0, vec![part.clone()], vec![pocket.clone()]),
@@ -1674,9 +1771,9 @@ mod tests {
         let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: -0.5 };
         let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 24.0, link: Default::default() };
         let levels = [
-            RoughLevel { z: 20.0, above: 21.0, pockets: vec![], parts: vec![], open: true },
-            RoughLevel { z: 10.0, above: 20.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true },
-            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base], open: true },
+            RoughLevel { z: 20.0, above: 21.0, pockets: vec![], parts: vec![], open: true, angle: None },
+            RoughLevel { z: 10.0, above: 20.0, pockets: vec![], parts: vec![boss_disc.clone(), boss_block.clone()], open: true, angle: None },
+            RoughLevel { z: -0.5, above: 10.0, pockets: vec![], parts: vec![base], open: true, angle: None },
         ];
         let mut field = Field::new(Vec3::new(-5.0, -5.0, -1.5), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
         let params = ClearParams {
@@ -1762,7 +1859,7 @@ mod tests {
         let parts = vec![disc(55.0, 15.0, 7.5), round_rect(7.5, 25.0, 24.5, 40.0, 2.0)];
         let heights = Heights { clearance: 31.0, retract: 23.0, top: 21.0, bottom: 10.0 };
         let one = Cut { heights, feeds: Feeds { cut: 4000.0, plunge: 500.0 }, stepdown: 11.0, link: Default::default() };
-        let level = RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts, open: true };
+        let level = RoughLevel { z: 10.0, above: 21.0, pockets: vec![], parts, open: true, angle: None };
         let mut field = Field::new(Vec3::new(-5.0, -5.0, 0.0), Vec3::new(80.0, 55.0, 21.0), 6.0).unwrap();
         let params = ClearParams { max_angle: Some(42.5_f64.to_radians()), ..Default::default() };
         let made = rough(&[level], Some(&outline), &mut field, &mill(12.0), &params, &Entry::default(), &one).unwrap();
@@ -1796,8 +1893,8 @@ mod tests {
         let outline = rect(0.0, 0.0, 80.0, 50.0);
         let parts = vec![rect(10.0, 10.0, 30.0, 40.0), rect(50.0, 10.0, 70.0, 40.0)];
         let solid = || Field::new(Vec3::new(0.0, 0.0, -20.0), Vec3::new(80.0, 50.0, 0.0), 5.0).unwrap();
-        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true };
-        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts, open: true };
+        let top = RoughLevel { z: -2.0, above: 0.0, pockets: vec![], parts: vec![], open: true, angle: None };
+        let side = RoughLevel { z: -12.0, above: -2.0, pockets: vec![], parts, open: true, angle: None };
         let near = 1.0;
         let params = ClearParams { stay_down: 0.0, link_distance: Some(near), ..Default::default() };
         let mut field = solid();
@@ -1859,10 +1956,10 @@ mod tests {
     fn the_plate_with_two_pins_passes_the_safety_check() {
         let outline = rect(-2.5, -2.5, 47.5, 22.5);
         let plate = rect(0.0, 0.0, 45.0, 20.0);
-        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true };
+        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true, angle: None };
         let mid =
-            RoughLevel { z: 5.0, above: 15.0, pockets: vec![], parts: vec![plate.clone(), disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true };
-        let low = RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![plate], open: true };
+            RoughLevel { z: 5.0, above: 15.0, pockets: vec![], parts: vec![plate.clone(), disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0)], open: true, angle: None };
+        let low = RoughLevel { z: 0.0, above: 5.0, pockets: vec![], parts: vec![plate], open: true, angle: None };
         let heights = Heights { clearance: 26.0, retract: 18.0, top: 16.0, bottom: 0.0 };
         let one = Cut { heights, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown: 20.0, link: Default::default() };
         let params = ClearParams {
@@ -2015,7 +2112,7 @@ mod tests {
                 holes: vec![],
             };
             let mut field = Field::new(Vec3::new(-rim, -rim, -20.0), Vec3::new(60.0 + rim, 40.0 + rim, 1.0), 5.0).unwrap();
-            let level = RoughLevel { z: -14.8, above: 1.0, pockets: vec![], parts: vec![part], open: true };
+            let level = RoughLevel { z: -14.8, above: 1.0, pockets: vec![], parts: vec![part], open: true, angle: None };
             let heights = Heights { clearance: 10.0, retract: 3.0, top: 1.0, bottom: -14.8 };
             let params = ClearParams { stock_to_leave: 0.2, ..Default::default() };
             let made = rough(&[level], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &Cut { heights, ..cut(-14.8) }).unwrap();
@@ -2025,5 +2122,36 @@ mod tests {
                 assert!((field.height(p) + 14.8).abs() < 1e-3, "rim {rim}: {} stands at {p:?}", field.height(p));
             }
         }
+    }
+
+    /// Pieces far apart swap to the nearest first; pieces that could share material keep the order of the path.
+    #[test]
+    fn pieces_are_visited_nearest_first_and_only_where_they_cannot_touch() {
+        // Four pieces of two moves each, separated by moves that are not kept: A (x 0), B (x 50), C (beside A), D (beside B), E (beside A and C, last).
+        let at = |x: f64, y: f64| Vec3::new(x, y, -10.0);
+        let centres = [(0.0, 0.0), (50.0, 0.0), (0.0, 3.0), (50.0, 3.0), (0.0, 6.0)];
+        let (mut moves, mut keep, mut starts): (Vec<Move>, Vec<bool>, Vec<Option<Vec3>>) = (Vec::new(), Vec::new(), Vec::new());
+        let mut pos: Option<Vec3> = None;
+        for (x, y) in centres {
+            // The way to the piece (not kept), then its two moves.
+            starts.push(pos);
+            moves.push(Move::Feed { to: at(x, y), feed: 100.0 });
+            keep.push(false);
+            pos = Some(at(x, y));
+            for dx in [1.0, 2.0] {
+                starts.push(pos);
+                moves.push(Move::Feed { to: at(x + dx, y), feed: 100.0 });
+                keep.push(true);
+                pos = Some(at(x + dx, y));
+            }
+        }
+        let order = pieces_in_reach_order(&keep, &starts, &Toolpath { moves }, 2.0);
+        let first_of_piece: Vec<usize> = order.chunks(2).map(|c| c[0] / 3).collect();
+        // A, then C and E (both within reach of A or of each other), before the far ones B and D (which keep their order).
+        assert_eq!(first_of_piece, vec![0, 2, 4, 1, 3], "{order:?}");
+        // Every kept move comes exactly once.
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..15).filter(|i| keep[*i]).collect::<Vec<_>>());
     }
 }

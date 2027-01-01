@@ -137,10 +137,15 @@ fn angle(s: &Session, e: &Expr, key: &str) -> Found<f64> {
 
 /// The cutting data of a roughing operation, `depth` mm per pass.
 fn data(s: &Session, setup: &CamSetup, tool: &Tool, p: &CamRoughParams, depth: f64) -> Found<AutoData> {
+    data_at(s, setup, tool, p, depth, None)
+}
+
+/// [`data`] with the speed (m/min) and the feed per tooth another depth of the same operation runs at.
+fn data_at(s: &Session, setup: &CamSetup, tool: &Tool, p: &CamRoughParams, depth: f64, held: Option<(f64, f64)>) -> Found<AutoData> {
     let material = setup_material(s, setup, &super::machining_materials::library().materials);
     let typed = Typed {
-        speed: p.cutting_speed,
-        feed_per_tooth: p.feed_per_tooth,
+        speed: held.map(|h| h.0).or(p.cutting_speed),
+        feed_per_tooth: held.map(|h| h.1).or(p.feed_per_tooth),
         entry_speed: p.entry_speed,
         entry_feed_per_tooth: p.entry_feed_per_tooth,
         entry_angle: p.entry_angle.as_ref().map(|e| angle(s, e, "entry_angle").map(f64::to_degrees)).transpose()?,
@@ -190,6 +195,8 @@ pub(super) struct Made {
     pub rate_mean: f64,
     pub rate_peak: f64,
     pub warnings: Vec<String>,
+    /// The engagement each depth of cut was planned with and what limited it.
+    pub engagement: Value,
 }
 
 /// Plans a roughing operation in what `done` has left of the stock.
@@ -271,6 +278,7 @@ pub(super) fn build(
     };
 
     let model = *geometry == CamGeometry::Model;
+    let mut table: Vec<Value> = Vec::new();
     let outline = if model || p.region == CamClearRegion::Outside {
         Some(match &raw {
             Some(m) => m.outline(),
@@ -290,10 +298,31 @@ pub(super) fn build(
                 let up = std::mem::replace(&mut above, *z);
                 let open = p.region == CamClearRegion::Outside;
                 let (pockets, parts) = if open { (Vec::new(), regions.clone()) } else { (regions.clone(), Vec::new()) };
-                RoughLevel { z: *z, above: up, pockets, parts, open }
+                RoughLevel { z: *z, above: up, pockets, parts, open, angle: None }
             })
             .collect()
     };
+    // Every depth of cut gets the engagement its own depth allows (speed and feed per tooth stay those of the operation).
+    let mut levels = levels;
+    let held = Some((data.speed, data.feed_per_tooth));
+    for level in &mut levels {
+        let ap = level.above - level.z;
+        let one = if (ap - depth).abs() < 1e-6 { data.clone() } else { data_at(s, setup, tool, p, ap, held)? };
+        level.angle = Some(one.angle);
+        if !table.iter().any(|t| t["ap"].as_f64().is_some_and(|a| (a - ap).abs() < 1e-6)) {
+            let limit = if one.notes.contains(&AutoNote::PowerLimited) {
+                "power"
+            } else if one.notes.contains(&AutoNote::DeflectionAngle) || one.notes.contains(&AutoNote::DeflectionFeed) {
+                "deflection"
+            } else {
+                "material data"
+            };
+            table.push(json!({
+                "ap": ap, "ae": tool.radius() * (1.0 - one.angle.cos()), "angle_deg": one.angle.to_degrees(), "feed": one.feed,
+                "power_kw": one.power, "power_budget_kw": one.power_budget, "deflection_mm": one.deflection, "limited_by": limit,
+            }));
+        }
+    }
     let mut field = if p.rest || model {
         let (lo, hi) = stock.ok_or("the setup has no stock (machining.setup with a stock first)")?;
         Field::new(Vec3::new(lo[0], lo[1], lo[2].min(floor) - 1.0), Vec3::new(hi[0], hi[1], hi[2]), tool.radius()).map_err(text)?
@@ -346,6 +375,15 @@ pub(super) fn build(
         return Err("there is no material left that this tool reaches".into());
     }
     let mut warnings: Vec<String> = data.notes.iter().filter_map(|n| note(*n)).map(String::from).collect();
+    // A machine that was chosen but cannot be read (not in the list, no copy in the design) or has no spindle power:
+    // nothing limits the engagement by power. Said, never silent.
+    if let Some(id) = &setup.machine {
+        match super::machining_machines::for_setup(setup) {
+            None => warnings.push(format!("the machine `{id}` of the setup is not in the machine list and the design has no copy of it: its power and feed limits are not used")),
+            Some(m) if m.spindle_power.is_none() => warnings.push(format!("the machine `{id}` has no spindle power: power does not limit the engagement")),
+            Some(_) => {}
+        }
+    }
     warnings.extend(raw.iter().flat_map(|m| m.notes.iter().cloned()));
     if let Some(first) = made.tight.first() {
         warnings.push(format!(
@@ -369,7 +407,8 @@ pub(super) fn build(
     // mm³ and mm³/min to cm³ and cm³/min.
     let (removed, rate_peak) = (taken.volume / 1000.0, taken.peak / 1000.0);
     let rate_mean = if taken.minutes > 0.0 { removed / taken.minutes } else { 0.0 };
-    Ok(Made { path: made.path, rpm: data.rpm, peak: made.peak, minutes: made.minutes, removed, rate_mean, rate_peak, warnings })
+    let engagement = json!({"rpm": data.rpm, "levels": table, "machine_found": machine(setup).0.power.is_some()});
+    Ok(Made { path: made.path, rpm: data.rpm, peak: made.peak, minutes: made.minutes, removed, rate_mean, rate_peak, warnings, engagement })
 }
 
 /// [`rough`], with the last plans kept.
@@ -430,7 +469,7 @@ fn part_levels(s: &Session, setup: &CamSetup, frame: &WorkFrame, top: f64, main:
         let (z, above) = order[i];
         shadow.down_to(z - axial + BESIDE)?;
         let (parts, pockets) = nested(&shadow.regions);
-        levels[i] = Some(RoughLevel { z, above, pockets, parts, open: true });
+        levels[i] = Some(RoughLevel { z, above, pockets, parts, open: true, angle: None });
     }
     Ok(levels.into_iter().flatten().collect())
 }
@@ -571,6 +610,7 @@ pub(super) fn reply(made: &Made) -> Value {
         "minutes": made.minutes, "peak_angle": made.peak.to_degrees(), "spindle_rpm": made.rpm,
         "removed_volume": made.removed,
         "removal_rate": {"mean": made.rate_mean, "peak": made.rate_peak},
+        "engagement": made.engagement,
     })
 }
 
