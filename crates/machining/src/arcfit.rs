@@ -208,4 +208,18 @@ mod tests {
         fit_arcs(&mut path, 0.003, 0.02, &Limits::default());
         assert_eq!(path, keep);
     }
+
+    /// The arc bulges away from its chords by their sagitta: with a small bulge only chords that follow the circle closely
+    /// (`L²/8R` within it) are joined, so the arc never leaves the polyline by more than that, toward the part or away.
+    #[test]
+    fn an_arc_leaves_its_chords_by_the_bulge_at_most() {
+        // R = 9: a chord of 0.5 mm has a sagitta of 0.0035 mm, one of 1.2 mm of 0.02 mm.
+        let fine = |n: usize, sweep: f64| circle_path(n, 9.0, sweep);
+        let mut short = fine(36, 2.0);
+        fit_arcs(&mut short, 0.003, 0.004, &Limits::default());
+        assert!(short.moves.iter().any(|m| matches!(m, Move::Arc { .. })), "{:?}", short.moves.len());
+        let mut long = fine(15, 2.0);
+        fit_arcs(&mut long, 0.003, 0.004, &Limits::default());
+        assert!(!long.moves.iter().any(|m| matches!(m, Move::Arc { .. })), "{:?}", long.moves.len());
+    }
 }

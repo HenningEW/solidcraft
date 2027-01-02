@@ -900,7 +900,7 @@ mod tests {
         // k = 3·600000·64π/20³ = 45 239 N/mm, 452 N for 0.01 mm. If that is not enough the engagement and then the
         // chip get smaller, and whatever is said is about the bend.
         assert!(data.notes.iter().all(|n| matches!(n, AutoNote::DeflectionAngle | AutoNote::DeflectionFeed)), "{data:?}");
-        assert!(data.deflection.is_some_and(|b| b <= 0.01 + 1e-9) && data.force.is_some_and(|f| f <= 452.4), "{data:?}");
+        assert!(data.deflection.is_some_and(|b| b <= solidcraft_machining::ROUGH_DEFLECTION + 1e-9) && data.force.is_some_and(|f| f <= 5.0 * 452.4), "{data:?}");
         // The design keeps the operation.
         run(&mut s, "machining.op.rough", op("ramp"));
         let text = s.doc.to_json();

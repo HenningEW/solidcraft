@@ -117,7 +117,7 @@ pub use program::{
 };
 pub use readback::{Readback, allowed_deviation, readback, turn_mismatches};
 pub use rough::{RoughLevel, Roughed, rough};
-pub use stiffness::{CORE, MAX_DEFLECTION, ToolMaterial, bending_length, core_moment, deflection, force_limit, stiffness};
+pub use stiffness::{CORE, MAX_DEFLECTION, ROUGH_DEFLECTION, ToolMaterial, bending_length, core_moment, deflection, force_limit, stiffness};
 pub use thin::{ThinLimits, Thinned, thin_path};
 pub use thread::{ISO_COARSE, ThreadParams, ThreadTarget, iso_coarse_pitch, minor_external, minor_internal, teeth_of, thread_mill};
 pub use tool::{CuttingPreset, MAX_PRESETS, Tool, ToolKind};

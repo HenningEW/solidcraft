@@ -26,6 +26,10 @@ use cad_geom::det::DetMath;
 /// Less engagement than this is not worth a visit: the rest of a wall already cut (radians, about
 /// 0.5 % of the cutter's diameter).
 const RUN: f64 = 0.15;
+/// A stretch between two cuts that takes less than this (radians of engagement times cutter radii of way) is not driven
+/// as the loop has it: a skim of a few hundredths of a millimetre along a wall is not worth a walk of many millimetres
+/// (on the real Test.sc such skims made up ways of up to 256 mm that cut almost nothing).
+const THIN: f64 = 0.3;
 /// A cut this small altogether (radians of engagement times cutter radii of way) is none.
 const GRAIN: f64 = 0.5;
 /// The same for a second visit to a level where more than that was left.
@@ -638,7 +642,7 @@ fn planned(
         Err(CamError::Invalid(_)) if !fresh || shape.offset(r).is_ok_and(|walls| walls.is_empty()) => return Ok(None),
         Err(e) => return Err(e),
     };
-    finish(path, own.then_some(&[][..]), &|q| shape.clear(q, r), stock, tool, params, entry, cut, grain, tight)
+    finish(path, own.then_some(&[][..]), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), stock, tool, params, entry, cut, grain, tight)
 }
 
 /// Where the cutter may go on an open level.
@@ -693,7 +697,7 @@ fn around(
             let made = match looped {
                 // These loops are clean cuts along edges: even a light one over a short way is material (with the planner's
                 // coarser grain a thin strip was left standing in the middle of a face).
-                Some((path, between)) => finish(path, Some(&between), &|q| shape.clear(q, r), &stock, tool, params, entry, cut, FINE, tight)?,
+                Some((path, between)) => finish(path, Some(&between), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), &stock, tool, params, entry, cut, FINE, tight)?,
                 None => None,
             };
             match made {
@@ -705,6 +709,153 @@ fn around(
     Ok(out)
 }
 
+/// How far into a part a cut at depth may go, in tolerances: what the chords of a loop round a part keep to (0.8 were
+/// measured on the real Test.sc), with a little room.
+const WALL_BAND: f64 = 1.2;
+
+/// The end of a piece of cutting at depth never lies deeper in a part than `wall` allows. Where the last move of a piece ends in
+/// the part (a lead-out that cut 0.13 mm into a pin on the real Test.sc showed that the loops alone do not keep that), the end is
+/// taken back to the last place that is on the ground (every 0.1 mm is tested; a move that cannot leave its start is left out),
+/// and the lift that follows goes straight up from there. A piece that is not left by a straight lift is not touched.
+fn keep_out_of_walls(path: &mut Toolpath, z: f64, wall: &dyn Fn(Vec2) -> bool, push: &dyn Fn(Vec2) -> Option<Vec2>) {
+    let level = |from: Option<Vec3>, m: &Move| match (from, m) {
+        (Some(f), Move::Feed { to, .. }) => (f.z - z).abs() < 1e-6 && (to.z - z).abs() < 1e-6 && f.dist(*to) > 1e-9,
+        _ => false,
+    };
+    let mut moves = std::mem::take(&mut path.moves);
+    // Where each move starts.
+    let mut starts = Vec::with_capacity(moves.len());
+    let mut pos: Option<Vec3> = None;
+    for m in &moves {
+        starts.push(pos);
+        pos = m.target().or(pos);
+    }
+    let mut i = moves.len();
+    while i > 0 {
+        i -= 1;
+        // `i` is the last move of a piece: level, and not followed by another level feed.
+        if !level(starts[i], &moves[i]) || moves.get(i + 1).is_some_and(|n| level(moves[i].target(), n)) {
+            continue;
+        }
+        let Some(end) = moves[i].target() else { continue };
+        let lift = moves.get(i + 1);
+        let straight = match lift {
+            None => true,
+            Some(Move::Rapid { to }) => Vec2::new(to.x, to.y).dist(Vec2::new(end.x, end.y)) < 1e-6 && to.z > z,
+            Some(_) => false,
+        };
+        if !straight || wall(Vec2::new(end.x, end.y)) {
+            continue;
+        }
+        // Back over the moves of the piece until one starts on the ground.
+        let mut k = i;
+        let (a, b) = loop {
+            let (Some(from), Some(to)) = (starts[k], moves[k].target()) else { return };
+            let (a, b) = (Vec2::new(from.x, from.y), Vec2::new(to.x, to.y));
+            if wall(a) && !matches!(moves[k], Move::Arc { .. }) {
+                break (a, b);
+            }
+            if k == 0 || !level(starts[k - 1], &moves[k - 1]) || !matches!(moves[k - 1], Move::Feed { .. }) {
+                // The start of the piece is in the part itself: nothing to keep.
+                break (a, a);
+            }
+            k -= 1;
+        };
+        let steps = (a.dist(b) / 0.1).ceil().max(1.0) as usize;
+        let good = (0..=steps).take_while(|j| wall(a.lerp(b, *j as f64 / steps as f64))).count().saturating_sub(1);
+        let q = a.lerp(b, good as f64 / steps as f64);
+        let feed = if let Move::Feed { feed, .. } = moves[k] { feed } else { 1.0 };
+        let cut_to = Vec3::new(q.x, q.y, z);
+        // The moves k..=i are replaced by the part of move k that is on the ground (none when it goes nowhere).
+        let mut replace = Vec::new();
+        if good > 0 {
+            replace.push(Move::Feed { to: cut_to, feed });
+        }
+        let lift_at = Vec2::new(q.x, q.y);
+        let mut tail = Vec::new();
+        if let Some(Move::Rapid { to }) = lift {
+            tail.push(Move::Rapid { to: Vec3::new(lift_at.x, lift_at.y, to.z) });
+        }
+        let upto = if lift.is_some() { i + 2 } else { i + 1 };
+        let mut put = replace;
+        put.extend(tail);
+        moves.splice(k..upto, put);
+        // Positions of the moves after the change are no longer needed: the scan goes on towards the start.
+        starts.truncate(k);
+        starts.resize(moves.len(), None);
+        i = k;
+    }
+    // A corner inside a piece that stands too deep in a part is pushed back out, along the way away from the wall, to where
+    // the cutter just keeps to the band (the move before and the move after follow it).
+    for i in 0..moves.len().saturating_sub(1) {
+        let mut at = None;
+        if let (Move::Feed { to, feed }, Some(from)) = (moves[i], if i == 0 { None } else { moves[..i].iter().rev().find_map(Move::target) })
+            && (to.z - z).abs() < 1e-6
+            && (from.z - z).abs() < 1e-6
+            && let Move::Feed { to: next, .. } = moves[i + 1]
+            && (next.z - z).abs() < 1e-6
+            && next.dist(to) > 1e-9
+            && let Some(p) = push(Vec2::new(to.x, to.y))
+            && p.dist(Vec2::new(to.x, to.y)) <= MOST_PUSH
+        {
+            at = Some((Vec3::new(p.x, p.y, z), feed));
+        }
+        if let Some((to, feed)) = at {
+            moves[i] = Move::Feed { to, feed };
+        }
+    }
+    // A long chord between two corners on the ground can still cut across a curve of the wall (the chord's middle lies inside the
+    // exact offset by `L²/8R`): where a sample of it is too deep, the worst sample is pushed out and becomes a corner itself.
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    let mut pos: Option<Vec3> = None;
+    for m in moves {
+        if let (Move::Feed { to, feed }, Some(from)) = (m, pos)
+            && (from.z - z).abs() < 1e-6
+            && (to.z - z).abs() < 1e-6
+        {
+            let mut corners = Vec::new();
+            refine(Vec2::new(from.x, from.y), Vec2::new(to.x, to.y), wall, push, 0, &mut corners);
+            out.extend(corners.into_iter().map(|p| Move::Feed { to: Vec3::new(p.x, p.y, z), feed }));
+            out.push(m);
+        } else {
+            out.push(m);
+        }
+        pos = m.target().or(pos);
+    }
+    path.moves = out;
+}
+
+/// The corners to put between `a` and `b` so that no sample of the way is deeper in a part than `wall` allows (`b` itself is not
+/// among them). The worst sample is pushed out and both halves are looked at again, a few times at most.
+fn refine(a: Vec2, b: Vec2, wall: &dyn Fn(Vec2) -> bool, push: &dyn Fn(Vec2) -> Option<Vec2>, depth: usize, out: &mut Vec<Vec2>) {
+    let len = a.dist(b);
+    if depth >= 6 || len < 0.2 {
+        return;
+    }
+    let steps = (len / 0.1).ceil().max(1.0) as usize;
+    let Some(bad) = (1..steps).map(|k| a.lerp(b, k as f64 / steps as f64)).find(|q| !wall(*q)) else { return };
+    let Some(p) = push(bad).filter(|p| p.dist(bad) <= MOST_PUSH) else { return };
+    refine(a, p, wall, push, depth + 1, out);
+    out.push(p);
+    refine(p, b, wall, push, depth + 1, out);
+}
+
+/// The farthest a corner of a piece is pushed out of a part (mm): a larger miss is not a corner that sits a little too deep.
+const MOST_PUSH: f64 = 0.2;
+
+/// Where a cutter centred on `q` (inside the ground of `shape`) stands at distance `keep` from the parts' walls when it is closer
+/// than that: moved straight away from the nearest wall. `None` where it keeps the distance, or is not on the ground at all.
+fn pushed_off(shape: &Shape, q: Vec2, keep: f64) -> Option<Vec2> {
+    if shape.clear(q, keep) || !shape.inside(q, keep.max(1e-6)) {
+        return None;
+    }
+    let d = shape.dist(q);
+    let h = 1e-4;
+    let grad = Vec2::new(shape.dist(q + Vec2::new(h, 0.0)) - shape.dist(q - Vec2::new(h, 0.0)), shape.dist(q + Vec2::new(0.0, h)) - shape.dist(q - Vec2::new(0.0, h)));
+    let len = grad.len();
+    (len > 1e-9 && d.is_finite()).then(|| q + grad * ((keep - d + 1e-4) / len))
+}
+
 /// Keeps what cuts, with gentle ways down (`own`: the path has them already) and feeds that follow the load.
 #[allow(clippy::too_many_arguments)]
 fn finish(
@@ -712,6 +863,10 @@ fn finish(
     // `Some` for a path with its own way down; `None` for a path that needs one.
     own: Option<&[bool]>,
     free: &dyn Fn(Vec2) -> bool,
+    // Whether the cutter may stand at a point at depth: not deeper into a part than the tolerance allows (`free`, but with
+    // the band of the tolerance; the chords of a loop round a part lie inside the exact offset by up to that).
+    wall: &dyn Fn(Vec2) -> bool,
+    push: &dyn Fn(Vec2) -> Option<Vec2>,
     stock: &Stock,
     tool: &Tool,
     params: &ClearParams,
@@ -763,8 +918,11 @@ fn finish(
     }
     set_feeds(&mut path, &angles, cut.feeds.cut, (params.chip(), params.thickest()), params.angle() * 1.2, link, &limits(params));
     join(&mut path);
-    // Chords on a curve become arcs (a part of the tolerance off the circle at most).
-    crate::arcfit::fit_arcs(&mut path, 0.3 * params.tolerance, 2.0 * params.tolerance, &limits(params));
+    keep_out_of_walls(&mut path, z, wall, push);
+    // Chords on a curve become arcs. An arc leaves its chords by their sagitta, and toward the part that is a cut into it
+    // (measured: a bulge of 2·tolerance cut 0.025 mm into a boss on the real Test.sc), so the bulge is a part of the
+    // tolerance only: the arc stays within the band the chords already keep.
+    crate::arcfit::fit_arcs(&mut path, 0.3 * params.tolerance, 0.4 * params.tolerance, &limits(params));
     report.minutes = minutes(&path, params.rapid.unwrap_or(5000.0));
     Ok(Some((path, report)))
 }
@@ -1045,7 +1203,7 @@ fn trim(
             if holds(lengths[l + 1..i].iter().sum::<f64>()) {
                 keep[l + 1..i].fill(true);
                 held[l + 1..i].fill(true);
-            } else if (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > 0.01 * r {
+            } else if (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > THIN * r {
                 // A stretch that still takes some material (below the grain of a cut) is cut as the path has it, unless
                 // the cutter finds nothing there once it is its turn (a second pass along a wall).
                 keep[l + 1..i].fill(true);
@@ -1952,6 +2110,102 @@ mod tests {
         println!("{along_walls:.0} mm of idle feed along the walls");
         assert!(along_walls <= 2.0 * 262.0, "{along_walls:.0} mm of idle feed along the walls");
         assert!(rapids > 0);
+    }
+
+    /// A corner or an end that stands too deep in a part is put back on the ground, and the lift after a piece starts where the
+    /// piece now ends: no point of a cut at depth is deeper in the part than the band allows.
+    #[test]
+    fn a_cut_never_stands_deeper_in_a_part_than_the_band_allows() {
+        let hole = disc(20.0, 20.0, 5.0).outer;
+        let ground = Region2 { outer: rect(0.0, 0.0, 40.0, 40.0).outer, holes: vec![hole] };
+        let shape = Shape::from_regions(std::slice::from_ref(&ground), 0.01).unwrap();
+        let (z, keep) = (-3.0, 5.0 - 0.012);
+        let wall = |q: Vec2| shape.clear(q, keep);
+        let push = |q: Vec2| pushed_off(&shape, q, keep);
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        // Round the pin at 10: a corner at 9.95, an end at 9.90 (lift straight up from there).
+        let mut path = Toolpath {
+            moves: vec![
+                Move::Rapid { to: v(20.0, 30.0, 5.0) },
+                Move::Feed { to: v(20.0, 30.0, z), feed: 200.0 },
+                Move::Feed { to: v(27.0, 27.0, z), feed: 1000.0 },
+                Move::Feed { to: v(29.95, 20.0, z), feed: 1000.0 },
+                Move::Feed { to: v(27.0, 13.0, z), feed: 1000.0 },
+                Move::Feed { to: v(25.0, 10.1, z), feed: 1000.0 },
+                Move::Feed { to: v(25.0, 10.0 + 0.02, z), feed: 1000.0 },
+                Move::Rapid { to: v(25.0, 10.02, 5.0) },
+                Move::Rapid { to: v(5.0, 5.0, 5.0) },
+            ],
+        };
+        keep_out_of_walls(&mut path, z, &wall, &push);
+        for m in &path.moves {
+            if let Move::Feed { to, .. } = m
+                && (to.z - z).abs() < 1e-9
+            {
+                let d = Vec2::new(to.x, to.y).dist(Vec2::new(20.0, 20.0));
+                assert!(d >= 5.0 + keep - 0.003, "{to:?} stands {d} from the pin's axis");
+            }
+        }
+        // The lift is straight up from where the piece ends.
+        let n = path.moves.len();
+        let (Move::Rapid { to: up }, Some(end)) = (path.moves[n - 2], path.moves[n - 3].target()) else { panic!("{:?}", path.moves) };
+        assert!((up.x - end.x).abs() < 1e-9 && (up.y - end.y).abs() < 1e-9 && up.z > z, "{up:?} {end:?}");
+    }
+
+    /// The connections of the Test.sc-like plan (the non-cutting runs between two cuts): count, sum and longest of those above
+    /// 10 mm in the XY plane. Printed for development (`-- --nocapture`); the limits are the acceptance targets.
+    #[test]
+    fn the_connections_of_the_two_pin_plate_are_short() {
+        let (outline, plate) = (rect(-2.5, -2.5, 47.5, 22.5), rect(0.0, 0.0, 45.0, 20.0));
+        let (d10, d8) = (disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0));
+        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![d10.clone(), d8.clone()], open: true, angle: Some(1.0) };
+        let mid = RoughLevel { z: 5.0, above: 16.0, pockets: vec![], parts: vec![plate.clone(), d10, d8], open: true, angle: Some(0.26) };
+        let low = RoughLevel { z: 0.0, above: 16.0, pockets: vec![], parts: vec![plate], open: true, angle: Some(0.26) };
+        let heights = Heights { clearance: 26.0, retract: 18.0, top: 16.0, bottom: 0.0 };
+        let one = Cut { heights, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown: 20.0, link: Default::default() };
+        let params = ClearParams {
+            stay_down: 0.8,
+            link_distance: Some(1.0),
+            max_feed: Some(2000.0),
+            rapid: Some(2000.0),
+            link_feed: Some(5000.0),
+            max_angle: Some(0.26),
+            ..Default::default()
+        };
+        let mut field = Field::new(Vec3::new(-2.5, -2.5, -5.0), Vec3::new(47.5, 22.5, 16.0), 5.0).unwrap();
+        let made = rough(&[top, mid, low], Some(&outline), &mut field, &mill(10.0), &params, &Entry::default(), &one).unwrap();
+        let (mut at, mut run, mut cutting): (Option<Vec3>, f64, Option<Vec3>) = (None, 0.0, None);
+        let (mut count, mut sum, mut longest, mut all, mut n_all) = (0, 0.0_f64, 0.0_f64, 0.0_f64, 0);
+        for m in &made.path.moves {
+            let Some(to) = m.target() else { continue };
+            let plain = match m {
+                Move::Rapid { .. } => true,
+                Move::Feed { feed, .. } => (feed - 5000.0).abs() < 1.0 || (feed - 200.0).abs() < 1.0 || (feed - 600.0).abs() < 1.0 && false,
+                _ => false,
+            };
+            if let Some(from) = at {
+                let xy = Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y));
+                if plain {
+                    run += xy;
+                } else {
+                    if cutting.is_some() && run + xy > 0.0 {
+                        // `run` holds the non-cutting way since the last cut; the step onto the cut's start counts too.
+                        let total = run;
+                        n_all += 1;
+                        all += total;
+                        if total > 10.0 {
+                            count += 1;
+                            sum += total;
+                            longest = longest.max(total);
+                        }
+                    }
+                    run = 0.0;
+                    cutting = Some(to);
+                }
+            }
+            at = Some(to);
+        }
+        println!("Verbindungen {n_all}, Summe {all:.0} mm; >10 mm: {count}, Summe {sum:.0} mm, laengste {longest:.1} mm");
     }
 
     /// Test.sc: a plate 45x20x5 with two pins (diameter 10 and 8, up to 15) in a block of 50x25 from z -4 to 16, cutter 10,

@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 
 /// The share of the diameter the stiff core of a fluted cutter has.
 pub const CORE: f64 = 0.8;
-/// How far the cutter may bend sideways when nobody says (mm).
+/// How far the cutter may bend sideways when a pass has to hold a finished size (mm).
 pub const MAX_DEFLECTION: f64 = 0.01;
+/// How far a roughing pass lets the cutter bend when nobody says (mm). Roughing leaves stock, so the bend is not
+/// a size error; 0.01 mm (the finishing figure) held a 10 mm cutter to 1.7 % of its diameter in the cut. The
+/// measurement for this choice is in BERICHT.md; the value is open to the user in the step.
+pub const ROUGH_DEFLECTION: f64 = 0.05;
 
 /// What the cutter is made of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

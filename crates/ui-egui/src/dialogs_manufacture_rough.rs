@@ -43,7 +43,7 @@ pub(crate) struct RoughUi {
     entry_feed_per_tooth: String,
     link_feed: String,
     link_distance: String,
-    /// How far the cutter may bend (mm); empty: 0.01.
+    /// How far the cutter may bend (mm); empty: 0.05 (roughing).
     max_deflection: String,
     /// Percent, from lifting to staying down.
     pub(crate) stay_down: f64,
@@ -272,7 +272,7 @@ pub(crate) fn tool_rows(app: &SolveApp, host: &mut impl ToolBody, c: &mut Operat
                 .with_help(tr!(app, "manufacture.rough_auto_help")),
         );
         fields.push(
-            Field::expr("manufacture_max_deflection", tr!(app, "manufacture.max_deflection"), &mut r.max_deflection, "0.01 mm")
+            Field::expr("manufacture_max_deflection", tr!(app, "manufacture.max_deflection"), &mut r.max_deflection, "0.05 mm")
                 .with_help(tr!(app, "manufacture.max_deflection_help")),
         );
     }
@@ -490,6 +490,7 @@ mod tests {
         let Some((Kind::Manufacture(mut c), inputs)) = start(&h.app, "ui.manufacture.op.rough") else { panic!("no window") };
         assert!(!c.detail, "a window starts simple");
         c.rough.pace = 100.0;
+        c.rough.max_deflection = "0.01".into();
         refresh(&h.app, &mut c);
         let held = c.rough.data.clone().unwrap().unwrap();
         // Ø10 carbide, 40 mm out of the holder, flutes 22 mm, standard depth per pass ap = 20 mm (the window's
