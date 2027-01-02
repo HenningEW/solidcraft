@@ -612,7 +612,48 @@ pub(super) fn reply(made: &Made) -> Value {
         "removed_volume": made.removed,
         "removal_rate": {"mean": made.rate_mean, "peak": made.rate_peak},
         "engagement": made.engagement,
+        "counters": counters(&made.path),
     })
+}
+
+/// What the path does besides cutting, counted: ways down (a straight feed down), lifts (a rapid straight up), and the
+/// connections between two cuts, taken as the runs of rapids that lie between feeds (their count, the way in the plane of
+/// them all and of those above 10 mm, the longest). The clean-up of what a first visit leaves is planned as part of the
+/// same path and is not told apart here.
+fn counters(path: &Toolpath) -> Value {
+    let (mut descents, mut lifts, mut links, mut long, mut sum, mut long_sum, mut longest) = (0u32, 0u32, 0u32, 0u32, 0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut run, mut pos): (Option<f64>, Option<Vec3>) = (None, None);
+    for m in &path.moves {
+        let Some(to) = m.target() else { continue };
+        if let Some(from) = pos {
+            let xy = Vec2::new(from.x, from.y).dist(Vec2::new(to.x, to.y));
+            match m {
+                solidcraft_machining::Move::Rapid { .. } => {
+                    if xy < 1e-9 && to.z > from.z {
+                        lifts += 1;
+                    }
+                    *run.get_or_insert(0.0) += xy;
+                }
+                solidcraft_machining::Move::Feed { .. } => {
+                    if xy < 1e-9 && to.z < from.z {
+                        descents += 1;
+                    }
+                    if let Some(d) = run.take().filter(|d| *d > 0.0) {
+                        links += 1;
+                        sum += d;
+                        if d > 10.0 {
+                            long += 1;
+                            long_sum += d;
+                        }
+                        longest = longest.max(d);
+                    }
+                }
+                _ => {}
+            }
+        }
+        pos = Some(to);
+    }
+    json!({"descents": descents, "lifts": lifts, "links": links, "links_mm": sum, "links_over_10mm": long, "links_over_10mm_mm": long_sum, "longest_link_mm": longest})
 }
 
 #[cfg(test)]
@@ -1066,6 +1107,10 @@ mod tests {
         let rate = if rate.is_null() { reply["removal_rate"].clone() } else { rate };
         let (mean, peak) = (rate["mean"].as_f64().unwrap(), rate["peak"].as_f64().unwrap());
         assert!(mean > 0.0 && peak >= mean, "{rate}");
+        // The path's own counters: it goes down and lifts at least once, and the connections add up.
+        let counters = if reply["rough"]["counters"].is_null() { reply["counters"].clone() } else { reply["rough"]["counters"].clone() };
+        let n = |k: &str| counters[k].as_f64().unwrap_or(-1.0);
+        assert!(n("descents") >= 1.0 && n("lifts") >= 1.0 && n("links_mm") >= n("links_over_10mm_mm") && n("longest_link_mm") >= 0.0, "{counters}");
     }
 
     /// Sideways feed moves of the first roughing operation of the setup that run higher than `limit` (work Z).

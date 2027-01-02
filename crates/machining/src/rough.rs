@@ -26,10 +26,13 @@ use cad_geom::det::DetMath;
 /// Less engagement than this is not worth a visit: the rest of a wall already cut (radians, about
 /// 0.5 % of the cutter's diameter).
 const RUN: f64 = 0.15;
-/// A stretch between two cuts that takes less than this (radians of engagement times cutter radii of way) is not driven
-/// as the loop has it: a skim of a few hundredths of a millimetre along a wall is not worth a walk of many millimetres
-/// (on the real Test.sc such skims made up ways of up to 256 mm that cut almost nothing).
-const THIN: f64 = 0.3;
+/// A stretch between two cuts that takes less than this area altogether (mm² in the plan: stepover times way) is not driven as
+/// the loop has it: a skim of a few hundredths of a millimetre along a wall is not worth a walk of many millimetres (on the
+/// real Test.sc such skims made up ways of up to 256 mm that cut almost nothing).
+const THIN_AREA: f64 = 1.0;
+/// A run of cuts that takes less than this area altogether (mm² in the plan) is not worth a lift and a way across: the tips the
+/// first loops cut off the corners of the stock are such runs, far from each other; the loops that follow cut them on the way.
+const TIP_AREA: f64 = 1.0;
 /// A cut this small altogether (radians of engagement times cutter radii of way) is none.
 const GRAIN: f64 = 0.5;
 /// The same for a second visit to a level where more than that was left.
@@ -642,7 +645,7 @@ fn planned(
         Err(CamError::Invalid(_)) if !fresh || shape.offset(r).is_ok_and(|walls| walls.is_empty()) => return Ok(None),
         Err(e) => return Err(e),
     };
-    finish(path, own.then_some(&[][..]), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), stock, tool, params, entry, cut, grain, tight)
+    finish(path, own.then_some(&[][..]), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), &|q| !shape.clear(q, r + 0.5), stock, tool, params, entry, cut, grain, tight)
 }
 
 /// Where the cutter may go on an open level.
@@ -697,7 +700,7 @@ fn around(
             let made = match looped {
                 // These loops are clean cuts along edges: even a light one over a short way is material (with the planner's
                 // coarser grain a thin strip was left standing in the middle of a face).
-                Some((path, between)) => finish(path, Some(&between), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), &stock, tool, params, entry, cut, FINE, tight)?,
+                Some((path, between)) => finish(path, Some(&between), &|q| shape.clear(q, r), &|q| shape.clear(q, r - WALL_BAND * params.tolerance), &|q| pushed_off(&shape, q, r - WALL_BAND * params.tolerance), &|q| !shape.clear(q, r + 0.5), &stock, tool, params, entry, cut, FINE, tight)?,
                 None => None,
             };
             match made {
@@ -867,6 +870,7 @@ fn finish(
     // the band of the tolerance; the chords of a loop round a part lie inside the exact offset by up to that).
     wall: &dyn Fn(Vec2) -> bool,
     push: &dyn Fn(Vec2) -> Option<Vec2>,
+    at_wall: &dyn Fn(Vec2) -> bool,
     stock: &Stock,
     tool: &Tool,
     params: &ClearParams,
@@ -898,6 +902,7 @@ fn finish(
         &must,
         stock,
         free,
+        at_wall,
         grain,
         r,
         cut,
@@ -1131,6 +1136,8 @@ fn trim(
     must: &[bool],
     stock: &Stock,
     free: &dyn Fn(Vec2) -> bool,
+    // Whether the cutter's centre is at a wall (within half a millimetre of standing against it).
+    at_wall: &dyn Fn(Vec2) -> bool,
     grain: f64,
     r: f64,
     cut: &Cut,
@@ -1160,13 +1167,21 @@ fn trim(
             && path.moves[i].target().is_some_and(|t| (t.z - z).abs() < 1e-6)
             && starts[i].is_some_and(|s| (s.z - z).abs() < 1e-6)
     };
+    // A move is at a wall when it starts or ends standing against one: what it cuts there is a pass along a part, which
+    // is never dropped for being small.
+    let near_wall = |k: usize| starts[k].is_some_and(|p| at_wall(Vec2::new(p.x, p.y))) || path.moves[k].target().is_some_and(|p| at_wall(Vec2::new(p.x, p.y)));
     let cuts: Vec<bool> = (0..n).map(|i| must[i] || (level(i) && angles[i].is_some_and(|a| a > RUN))).collect();
     // A light touch over a short way is the grain of the material's picture, not material.
     let mut cuts = cuts;
     let mut i = 0;
     while i < n {
         let end = (i..n).find(|k| !cuts[*k]).unwrap_or(n);
-        if end > i && !must[i..end].contains(&true) && (i..end).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() < grain * r {
+        if end > i
+            && !must[i..end].contains(&true)
+            && ((i..end).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() < grain * r
+                || ((i..end).map(|k| r * (1.0 - angles[k].unwrap_or(0.0).det_cos()) * lengths[k]).sum::<f64>() < TIP_AREA
+                    && !(i..end).any(near_wall)))
+        {
             cuts[i..end].fill(false);
         }
         i = end + 1;
@@ -1203,7 +1218,7 @@ fn trim(
             if holds(lengths[l + 1..i].iter().sum::<f64>()) {
                 keep[l + 1..i].fill(true);
                 held[l + 1..i].fill(true);
-            } else if (l + 1..i).map(|k| angles[k].unwrap_or(0.0) * lengths[k]).sum::<f64>() > THIN * r {
+            } else if (l + 1..i).map(|k| r * (1.0 - angles[k].unwrap_or(0.0).det_cos()) * lengths[k]).sum::<f64>() > THIN_AREA {
                 // A stretch that still takes some material (below the grain of a cut) is cut as the path has it, unless
                 // the cutter finds nothing there once it is its turn (a second pass along a wall).
                 keep[l + 1..i].fill(true);
@@ -2158,8 +2173,8 @@ mod tests {
     fn the_connections_of_the_two_pin_plate_are_short() {
         let (outline, plate) = (rect(-2.5, -2.5, 47.5, 22.5), rect(0.0, 0.0, 45.0, 20.0));
         let (d10, d8) = (disc(10.0, 10.0, 5.0), disc(35.0, 10.0, 4.0));
-        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![d10.clone(), d8.clone()], open: true, angle: Some(1.0) };
-        let mid = RoughLevel { z: 5.0, above: 16.0, pockets: vec![], parts: vec![plate.clone(), d10, d8], open: true, angle: Some(0.26) };
+        let top = RoughLevel { z: 15.0, above: 16.0, pockets: vec![], parts: vec![d10.clone(), d8.clone()], open: true, angle: Some(0.74) };
+        let mid = RoughLevel { z: 5.0, above: 16.0, pockets: vec![], parts: vec![d10, d8], open: true, angle: Some(0.26) };
         let low = RoughLevel { z: 0.0, above: 16.0, pockets: vec![], parts: vec![plate], open: true, angle: Some(0.26) };
         let heights = Heights { clearance: 26.0, retract: 18.0, top: 16.0, bottom: 0.0 };
         let one = Cut { heights, feeds: Feeds { cut: 600.0, plunge: 200.0 }, stepdown: 20.0, link: Default::default() };
@@ -2204,6 +2219,23 @@ mod tests {
                 }
             }
             at = Some(to);
+        }
+        if let Some(file) = std::env::var_os("CAM_DUMP") {
+            let mut text = String::new();
+            let mut pos: Option<Vec3> = None;
+            for m in &made.path.moves {
+                let kind = match m {
+                    Move::Rapid { .. } => "R",
+                    Move::Feed { .. } => "F",
+                    Move::Arc { .. } => "A",
+                    _ => continue,
+                };
+                if let (Some(to), Some(from)) = (m.target(), pos) {
+                    text.push_str(&format!("{kind} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}\n", from.x, from.y, from.z, to.x, to.y, to.z));
+                }
+                pos = m.target().or(pos);
+            }
+            let _ = std::fs::write(file, text);
         }
         println!("Verbindungen {n_all}, Summe {all:.0} mm; >10 mm: {count}, Summe {sum:.0} mm, laengste {longest:.1} mm");
     }
